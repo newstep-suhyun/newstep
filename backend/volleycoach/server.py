@@ -161,8 +161,8 @@ class Jobs:
                          lambda: self._finish(job_id, video, choice, chosen_by_user=True, point=point, precise=precise),
                          back={"state": "choose", "stage": "선수 선택", "progress": 0.85})
 
-    def reanalyze(self, job_id: str):
-        """끝난 분석을 같은 선수로, 고정밀 모델로 다시 한다."""
+    def reanalyze(self, job_id: str, skill: str | None = None):
+        """끝난 분석을 같은 선수로 다시 한다. skill이 없으면 고정밀 모델로, 있으면 그 기술로(정밀도는 그대로)."""
         st = self.read(job_id)
         video = next(self.dir(job_id).glob("input.*"), None)
         if not st or st.get("state") != "done":
@@ -171,11 +171,13 @@ class Jobs:
             raise HTTPException(410, "원본 영상이 지워져서(분석 후 1시간 보관) 다시 분석할 수 없습니다. 영상을 다시 올려 주세요.")
         point = tuple(st["point"]) if st.get("point") else None
         choice = st.get("choice") or 0
-        prev = {k: st.get(k) for k in ("precise", "finished")}
-        self.write(job_id, state="queued", stage="대기 중", progress=0.86, error=None, created=time.time())
-        # 고정밀로도 선수를 못 따라가면 기존 결과를 그대로 두고 알려 준다
+        prev = {k: st.get(k) for k in ("precise", "finished", "skill")}
+        precise = bool(st.get("precise")) if skill else True
+        self.write(job_id, state="queued", stage="대기 중", progress=0.86, error=None, created=time.time(),
+                   **({"skill": skill} if skill else {}))
+        # 다시 분석하다 선수를 못 따라가면 기존 결과를 그대로 두고 알려 준다
         self.pool.submit(self._safe, job_id, video,
-                         lambda: self._finish(job_id, video, choice, chosen_by_user=True, point=point, precise=True),
+                         lambda: self._finish(job_id, video, choice, chosen_by_user=True, point=point, precise=precise),
                          back={"state": "done", "stage": "완료", "progress": 1.0, **prev})
 
     def result_dir(self, job_id: str) -> Path:
@@ -484,10 +486,12 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
         return {"ok": True}
 
     @app.post("/api/jobs/{job_id}/reanalyze")
-    def reanalyze(request: Request, job_id: str):
+    def reanalyze(request: Request, job_id: str, skill: str | None = Body(None, embed=True)):
         gate.check(request)
         check_id(job_id)
-        jobs.reanalyze(job_id)
+        if skill is not None:
+            check_skill(skill)
+        jobs.reanalyze(job_id, skill)
         return {"ok": True}
 
     def image_file(job_id: str, name: str):

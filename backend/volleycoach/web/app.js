@@ -710,6 +710,13 @@ function renderResult(id, data, stored = false, shared = null) {
 
   app.replaceChildren(...[
     shared ? el("p", { class: "shared-note" }, "📩 공유받은 배구 분석 결과예요.") : null,
+    !shared && report.guess && !(report.guess.fits || []).includes(report.skill || "spike") ? el("section", { class: "card guess" },
+      el("p", {}, "🤔 이 영상은 ", el("b", {}, report.guess.name), " 동작으로 보여요. ", report.guess.reason,
+        " 지금 결과는 ", el("b", {}, report.skill_name || skillOf(report.skill).name), " 기준이라 맞지 않을 수 있어요."),
+      el("div", {},
+        el("button", { class: "btn", type: "button", onclick: (e) => reanalyze(id, e.currentTarget, report.guess.skill) },
+          `${report.guess.name}(으)로 다시 분석`),
+        el("button", { class: "btn ghost", type: "button", onclick: (e) => e.currentTarget.closest(".guess").remove() }, "이대로 볼게요"))) : null,
     el("section", { class: "card summary" },
       el("h2", {}, "코치 총평"),
       el("p", {}, coach.summary),
@@ -933,14 +940,17 @@ async function showCoach(msg) {
   ].filter(Boolean));
 }
 
-async function reanalyze(id, button) {
+async function reanalyze(id, button, skill = null) {
   button.disabled = true;
   try {
-    const { res, body } = await api(`api/jobs/${id}/reanalyze`, { method: "POST" });
+    const { res, body } = await api(`api/jobs/${id}/reanalyze`, skill
+      ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ skill }) }
+      : { method: "POST" });
     if (!res.ok) throw new Error(body.error || "다시 분석하지 못했어요.");
     await localDel(id);                  // 이 기기에 저장된 예전 결과 대신 새 결과를 받도록
+    if (skill) remember(id, skill);
     app.replaceChildren(fromTemplate("tpl-progress"));
-    setProgress("고정밀로 다시 분석하는 중…", 0.86);
+    setProgress(skill ? `${skillOf(skill).name}(으)로 다시 분석하는 중…` : "고정밀로 다시 분석하는 중…", 0.86);
     pollTimer = setTimeout(() => showJob(id).catch(handleError), 800);
   } catch (e) {
     if (e instanceof NeedCode) return handleError(e);
@@ -963,7 +973,7 @@ async function exportHtml(data, button) {
   try {
     const css = await fetch("style.css").then((r) => r.text()).catch(() => "");
     const page = app.cloneNode(true);
-    page.querySelectorAll(".actions, .saved, .motion, .reanalyze, .vote, .share, .shared-note").forEach((n) => n.remove());
+    page.querySelectorAll(".actions, .saved, .motion, .reanalyze, .vote, .share, .shared-note, .guess").forEach((n) => n.remove());
     for (const im of page.querySelectorAll("img")) {
       im.src = await toDataUrl(im.src);
       im.removeAttribute("loading");

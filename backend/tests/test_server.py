@@ -395,3 +395,13 @@ def test_share_link_shows_result_without_code(tmp_path, monkeypatch):
     assert c.delete(f"/api/jobs/{job}/share").json()["ok"]
     assert friend.get(f"/api/shared/{tok}").status_code == 404               # 공유 중지
     assert c.post(f"/api/jobs/{job}/share").json()["token"] != tok
+
+
+def test_reanalyze_with_another_skill(client):
+    job = client.post("/api/analyze?skill=spike", files={"video": ("s.mp4", b"v", "video/mp4")}).json()["job_id"]
+    assert wait(client, job)["skill"] == "spike"
+    assert client.post(f"/api/jobs/{job}/reanalyze", json={"skill": "dance"}).status_code == 400
+    assert client.post(f"/api/jobs/{job}/reanalyze", json={"skill": "toss"}).json()["ok"]
+    time.sleep(0.1)
+    body = wait(client, job, pick=False)
+    assert body["skill"] == "toss" and body["report"]["skill"] == "toss" and not body["report"]["precise"]

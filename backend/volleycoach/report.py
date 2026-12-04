@@ -129,6 +129,12 @@ def _finish_report(seq, frames, truncated: bool, out_dir: Path, progress, precis
     report = build_report(analysis, seq, images)
     report["precise"] = precise
     report["skill_name"] = skill_name(analysis.skill, analysis.kind)
+    try:                       # 고른 기술과 동작이 달라 보이면 결과 화면에서 안내
+        from .skill_guess import guess_sequence
+
+        report["guess"] = guess_sequence(seq)
+    except Exception:
+        report["guess"] = None
     progress("슬로우 영상 만드는 중", 0.98)
     try:
         report["motion"] = save_motion_video(clip, seq, analysis, out_dir)

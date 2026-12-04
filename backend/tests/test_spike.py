@@ -120,3 +120,21 @@ def test_skill_guess_is_right_or_silent():
         dets = [[(s.points[i], s.visibility[i])] for i in range(len(s))]
         g = guess_skill(rank_candidates(dets, s.fps, s.width, s.height)[0], s.fps)
         assert g is None or s is None
+
+
+def test_toss_with_small_jump_and_result_sequence_guess():
+    """점프하며 토스해도(손은 뛰기 전부터 이마 위) 토스로 본다. 분석한 자세 기록으로도 추정한다."""
+    from volleycoach.pose import rank_candidates
+    from volleycoach.skill_guess import guess_sequence, guess_skill
+    from .synthetic import make_set
+    s = make_set(True)
+    n = len(s)
+    lift = np.zeros(n)
+    from volleycoach.setting import find_set_phases
+    c = find_set_phases(s)[0].contact
+    lift[c - 4:c + 5] = 70 * np.sin(np.linspace(0, np.pi, 9))      # 공 받는 순간 앞뒤로 살짝 점프
+    s.points[:, :, 1] -= lift[:, None]
+    dets = [[(s.points[i], s.visibility[i])] for i in range(n)]
+    cand = rank_candidates(dets, s.fps, s.width, s.height)[0]
+    assert guess_skill(cand, s.fps)["skill"] == "toss"
+    assert guess_sequence(s)["skill"] == "toss"
