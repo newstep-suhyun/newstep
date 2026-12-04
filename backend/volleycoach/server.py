@@ -26,6 +26,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from .knowledge import REASONS, Knowledge, catalog
+from .pose import cut_clip
 from .report import analyze_player, find_players
 from .skills import DEFAULT as DEFAULT_SKILL, SKILLS
 
@@ -117,12 +118,22 @@ class Jobs:
         finally:
             if not keep:                 # 실패하면 원본 영상 바로 삭제 (개인정보·용량)
                 video.unlink(missing_ok=True)
+                for f in [*self.dir(job_id).glob("input.*"), self.dir(job_id) / "clip.mp4"]:
+                    f.unlink(missing_ok=True)
                 (self.dir(job_id) / "out" / "detections.pkl").unlink(missing_ok=True)
 
     def _run(self, job_id: str, video: Path):
+        start = float((self.read(job_id) or {}).get("start_sec") or 0)
+
         def step():
             self.write(job_id, state="running", stage="분석 시작", progress=0.01)
-            found = find_players(video, self.dir(job_id) / "out", on_progress=self.progress(job_id))
+            src = video
+            if start > 0:                # 긴 영상: 고른 구간만 잘라 두고 원본은 바로 지운다
+                self.write(job_id, stage="고른 구간 자르는 중", progress=0.01)
+                tmp = cut_clip(video, self.dir(job_id) / "clip.mp4", start)
+                video.unlink(missing_ok=True)
+                src = tmp.replace(self.dir(job_id) / "input.mp4")
+            found = find_players(src, self.dir(job_id) / "out", on_progress=self.progress(job_id))
             # 후보가 한 명이어도 엉뚱한 사람일 수 있으니 항상 확인받는다(추천 선수는 미리 표시)
             self.write(job_id, state="choose", stage="선수 선택", progress=0.85, **found)
             return True
@@ -133,6 +144,10 @@ class Jobs:
         self.write(job_id, state="running", stage="동작 분석 중", progress=0.86)
         report = analyze_player(video, out, choice, chosen_by_user, on_progress=self.progress(job_id),
                                 point=point, precise=precise, skill=(self.read(job_id) or {}).get("skill") or DEFAULT_SKILL)
+        start = (self.read(job_id) or {}).get("clip_start")
+        if start:                        # 긴 영상에서 고른 구간: 결과에 원래 영상 기준 시작 시각 표시
+            report["clip_start"] = start
+            (out / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
         self.write(job_id, stage="코치 피드백 작성 중", progress=0.97)
         coach = make_coach(report, out, self.coach)
         (out / "coach.json").write_text(json.dumps(coach, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -329,9 +344,12 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
     # --- 나눠 올리기: 시작 → 조각들 → 완료 ---
     @app.post("/api/uploads")
     def upload_start(request: Request, filename: str = Body(...), size: int = Body(...),
-                     skill: str = Body(DEFAULT_SKILL)):
+                     skill: str = Body(DEFAULT_SKILL), start_sec: float = Body(0.0),
+                     source_start: float = Body(0.0)):
         gate.check(request)
         check_skill(skill)
+        if not (0 <= start_sec <= 6 * 3600 and 0 <= source_start <= 6 * 3600):
+            raise HTTPException(400, "구간 시작 시각이 올바르지 않습니다.")
         ext = check_ext(filename)
         if size <= 0:
             raise HTTPException(400, "빈 파일입니다.")
@@ -340,7 +358,8 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
         job_id = uuid.uuid4().hex
         jobs.dir(job_id).mkdir(parents=True)
         (jobs.dir(job_id) / "upload.part").touch()
-        jobs.write(job_id, state="uploading", size=size, ext=ext, skill=skill, created=time.time())
+        jobs.write(job_id, state="uploading", size=size, ext=ext, skill=skill, created=time.time(),
+                   start_sec=round(start_sec, 2), clip_start=round(start_sec or source_start, 2))
         return {"upload_id": job_id, "chunk_size": 4 * 1024 * 1024}   # Firebase Hosting 경유 시 요청당 60초 제한 → 작은 조각
 
     @app.put("/api/uploads/{job_id}")

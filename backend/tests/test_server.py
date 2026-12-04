@@ -405,3 +405,54 @@ def test_reanalyze_with_another_skill(client):
     time.sleep(0.1)
     body = wait(client, job, pick=False)
     assert body["skill"] == "toss" and body["report"]["skill"] == "toss" and not body["report"]["precise"]
+
+
+def test_upload_with_start_cuts_clip(client, monkeypatch, tmp_path):
+    """긴 영상에서 고른 구간: 서버가 그 구간만 잘라 분석하고, 원본은 지우고, 결과에 시작 시각을 남긴다."""
+    cuts = []
+
+    def fake_cut(src, dst, start, seconds=15):
+        cuts.append((src.name, start))
+        dst.write_bytes(b"clip of " + src.read_bytes())
+        return dst
+
+    monkeypatch.setattr(server, "cut_clip", fake_cut)
+    data = b"long match video"
+    r = client.post("/api/uploads", json={"filename": "m.mov", "size": len(data), "start_sec": 200.5})
+    uid = r.json()["upload_id"]
+    client.put(f"/api/uploads/{uid}?offset=0", content=data)
+    job = client.post(f"/api/uploads/{uid}/complete").json()["job_id"]
+    body = wait(client, job)
+    assert body["state"] == "done" and cuts == [("input.mov", 200.5)]
+    assert body["report"]["clip_start"] == 200.5
+    files = [f.name for f in (tmp_path / "jobs" / job).glob("input.*")]
+    assert files == ["input.mp4"]                                  # 원본(mov)은 지우고 잘린 구간만 보관
+    assert client.post("/api/uploads", json={"filename": "m.mp4", "size": 4, "start_sec": -1}).status_code == 400
+
+
+def test_cut_clip_and_time_based_reading(tmp_path):
+    import cv2
+    from volleycoach.pose import cut_clip, read_frames
+
+    src = tmp_path / "long.mp4"
+    w = cv2.VideoWriter(str(src), cv2.VideoWriter_fourcc(*"mp4v"), 30, (160, 48))
+    for i in range(30 * 20):                       # 20초, 흰 상자 위치(8px)가 몇 초인지 표시
+        im = np.zeros((48, 160, 3), np.uint8)
+        im[:, (i // 30) * 8:(i // 30) * 8 + 8] = 255
+        w.write(im)
+    w.release()
+    out = cut_clip(src, tmp_path / "clip.mp4", 12.0)
+    frames, fps, truncated = read_frames(out)
+    assert abs(fps - 30) < 0.5 and 7.5 <= len(frames) / fps <= 8.1 and not truncated
+    assert int(np.argmax(frames[0][24, :, 0])) // 8 == 12       # 12초 장면부터
+    with pytest.raises(ValueError):
+        cut_clip(src, tmp_path / "x.mp4", 30.0)
+    # fps 정보가 이상한 영상(브라우저에서 자른 webm 등)은 프레임 시각으로 읽는다
+    wb = tmp_path / "rec.webm"
+    w = cv2.VideoWriter(str(wb), cv2.VideoWriter_fourcc(*"VP80"), 30, (64, 48))
+    if w.isOpened():
+        for i in range(60):
+            w.write(np.full((48, 64, 3), i * 4, np.uint8))
+        w.release()
+        frames, fps, _ = read_frames(wb)
+        assert abs(fps - 30) < 1 and 55 <= len(frames) <= 61

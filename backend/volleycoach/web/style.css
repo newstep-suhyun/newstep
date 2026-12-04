@@ -234,3 +234,12 @@ dialog#viewer .close { position: absolute; right: .5rem; top: .5rem; background:
 .film-list .mark { position: absolute; left: 0; width: 1.2rem; height: 1.2rem; border-radius: 50%; text-align: center; font-weight: 700; font-size: .8rem; line-height: 1.2rem; }
 .film-list li.ok .mark { background: var(--good); color: #fff; }
 .film-list li.bad .mark { background: #f5a524; color: #fff; }
+
+/* 구간 고르기 */
+.trim-video { width: 100%; max-height: 50vh; background: #000; border-radius: 10px; margin: .6rem 0; display: block; }
+.trim-row { display: flex; gap: .5rem; flex-wrap: wrap; margin: .5rem 0; }
+.trim-bar { position: relative; height: 10px; border-radius: 5px; background: color-mix(in srgb, currentColor 15%, transparent); margin: .6rem 0 .2rem; }
+.trim-bar span { position: absolute; top: 0; bottom: 0; border-radius: 5px; background: #f5a524; min-width: 4px; }
+.trim-range { width: 100%; }
+.trim-label { margin: .3rem 0; font-size: 1.05rem; }
+.btn.small { padding: .35rem .7rem; font-size: .9rem; }

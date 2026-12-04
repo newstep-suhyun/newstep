@@ -91,9 +91,11 @@ def read_frames(video_path: str | Path, max_side: int = 960, max_seconds: float 
     cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
         raise ValueError("영상을 열 수 없습니다. mp4/mov 형식인지 확인해 주세요.")
-    src_fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-    if not (1 <= src_fps <= 1000):
-        src_fps = 30.0
+    src_fps = cap.get(cv2.CAP_PROP_FPS) or 0.0
+    if not (5 <= src_fps <= 240) or Path(video_path).suffix.lower() == ".webm":
+        # 브라우저에서 잘라 만든 영상(webm 등)은 fps 정보가 없거나 틀리다 → 프레임 시각으로 30fps에 맞춰 뽑는다
+        cap.release()
+        return _read_by_time(video_path, max_side, max_seconds)
     step = max(1, round(src_fps / TARGET_FPS))
     fps = src_fps / step
     max_frames = int(max_seconds * fps)
@@ -119,6 +121,79 @@ def read_frames(video_path: str | Path, max_side: int = 960, max_seconds: float 
     if not frames:
         raise ValueError("영상에서 프레임을 읽지 못했습니다. 다른 영상으로 시도해 주세요.")
     return frames, float(fps), truncated
+
+
+def _fit(frame: np.ndarray, max_side: int) -> np.ndarray:
+    h, w = frame.shape[:2]
+    scale = max_side / max(h, w)
+    if scale < 1:
+        frame = cv2.resize(frame, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
+    return frame
+
+
+def _read_by_time(video_path, max_side: int, max_seconds: float):
+    """프레임마다 재생 시각을 보고 TARGET_FPS 간격으로 고른다(가변 프레임·fps 정보 없는 영상용)."""
+    cap = cv2.VideoCapture(str(video_path))
+    frames, times = [], []
+    first = None
+    while True:
+        ok, frame = cap.read()
+        if not ok:
+            break
+        t = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000.0
+        first = t if first is None else first
+        times.append(t - first)
+        frames.append(_fit(frame, max_side))
+        if times[-1] > max_seconds + 1:
+            break
+    cap.release()
+    if not frames:
+        raise ValueError("영상에서 프레임을 읽지 못했습니다. 다른 영상으로 시도해 주세요.")
+    times = np.array(times)
+    if len(frames) < 2 or not np.all(np.diff(times) >= 0) or times[-1] <= 0:
+        return frames[:int(max_seconds * TARGET_FPS)], TARGET_FPS, len(frames) > max_seconds * TARGET_FPS
+    span = times[-1]
+    if span / len(frames) > 1 / 20:          # 원래 프레임이 듬성하면(20fps 미만) 그 간격 그대로
+        fps = len(frames) / span
+        n = min(len(frames), int(max_seconds * fps))
+        return frames[:n], float(fps), n < len(frames)
+    grid = np.arange(0, min(span, max_seconds), 1 / TARGET_FPS)
+    idx = np.clip(np.searchsorted(times, grid), 0, len(frames) - 1)
+    return [frames[i] for i in idx], TARGET_FPS, span > max_seconds + 0.5
+
+
+def cut_clip(src: str | Path, dst: str | Path, start_sec: float, seconds: float = MAX_SECONDS,
+             max_side: int = 1920) -> Path:
+    """긴 영상에서 start_sec부터 seconds초만 잘라 mp4로 저장한다(경기 영상의 한 장면 분석용)."""
+    cap = cv2.VideoCapture(str(src))
+    if not cap.isOpened():
+        raise ValueError("영상을 열 수 없습니다. mp4/mov 형식인지 확인해 주세요.")
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    if not (5 <= fps <= 240):
+        fps = 30.0
+    total = cap.get(cv2.CAP_PROP_FRAME_COUNT) / fps if cap.get(cv2.CAP_PROP_FRAME_COUNT) > 0 else None
+    if total is not None and start_sec >= total:
+        cap.release()
+        raise ValueError(f"고른 시작 시각({start_sec:.0f}초)이 영상 길이({total:.0f}초)보다 뒤입니다.")
+    cap.set(cv2.CAP_PROP_POS_MSEC, start_sec * 1000)
+    out, n = None, 0
+    while n < seconds * fps:
+        ok, frame = cap.read()
+        if not ok:
+            break
+        if cap.get(cv2.CAP_PROP_POS_MSEC) / 1000.0 < start_sec - 0.05:   # 키프레임 탐색이 앞에서 멈춘 경우
+            continue
+        frame = _fit(frame, max_side)
+        if out is None:
+            h, w = frame.shape[:2]
+            out = cv2.VideoWriter(str(dst), cv2.VideoWriter_fourcc(*"mp4v"), fps, (w, h))
+        out.write(frame)
+        n += 1
+    cap.release()
+    if out is None:
+        raise ValueError("고른 구간에서 영상을 읽지 못했습니다. 다른 시작 시각을 골라 주세요.")
+    out.release()
+    return Path(dst)
 
 
 def _interpolate_missing(arr: np.ndarray, detected: np.ndarray) -> np.ndarray:

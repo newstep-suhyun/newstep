@@ -253,21 +253,141 @@ function showHome() {
   }
 }
 
+const CLIP_SEC = 15;          // 서버가 분석하는 최대 길이
+const fmtTime = (t) => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, "0")}`;
+
+// 영상 길이 알아내기 (브라우저가 못 읽는 형식이면 null)
+function videoDuration(file) {
+  return new Promise((resolve) => {
+    const v = document.createElement("video");
+    const url = URL.createObjectURL(file);
+    const done = (d) => { URL.revokeObjectURL(url); resolve(d); };
+    v.preload = "metadata"; v.muted = true;
+    v.onloadedmetadata = () => done(Number.isFinite(v.duration) ? v.duration : null);
+    v.onerror = () => done(null);
+    setTimeout(() => done(null), 8000);
+    v.src = url;
+  });
+}
+
 async function upload(file) {
   const err = document.getElementById("upload-error");
   const limit = session.max_upload_mb || 200;
   if (!file.type.startsWith("video/") && !/\.(mp4|mov|m4v|webm|avi|3gp|mkv)$/i.test(file.name)) {
     err.textContent = "영상 파일만 올릴 수 있어요."; err.hidden = false; return;
   }
+  const dur = await videoDuration(file);
+  if (dur && dur > CLIP_SEC + 1) return showTrim(file, dur);       // 긴 영상: 분석할 구간부터 고른다
   if (file.size > limit * 1024 * 1024) {
-    err.textContent = `영상이 너무 커요. ${limit}MB 이하로 올려 주세요.`; err.hidden = false; return;
+    err.textContent = `영상이 너무 커요. ${limit}MB 이하로 올리거나, 보고 싶은 장면만 잘라서 올려 주세요.`; err.hidden = false; return;
   }
+  return send(file, 0);
+}
+
+// ---------- 긴 영상(경기 영상 등): 분석할 15초 구간 고르기 ----------
+function showTrim(file, dur) {
+  const limit = (session.max_upload_mb || 200) * 1024 * 1024;
+  const url = URL.createObjectURL(file); objectUrls.push(url);
+  const len = Math.min(CLIP_SEC, dur);
+  const maxStart = Math.max(0, dur - len);
+  let start = 0;
+  const video = el("video", { src: url, controls: true, playsinline: true, muted: true, preload: "auto", class: "trim-video" });
+  video.muted = true;
+  const range = el("input", { type: "range", min: 0, max: maxStart.toFixed(1), step: 0.1, value: 0, class: "trim-range", "aria-label": "구간 시작" });
+  const label = el("p", { class: "trim-label" });
+  const bar = el("div", { class: "trim-bar" }, el("span"));
+  const set = (t, seek = true) => {
+    start = Math.min(maxStart, Math.max(0, Math.round(t * 10) / 10));
+    range.value = start;
+    label.replaceChildren(el("b", {}, `${fmtTime(start)} ~ ${fmtTime(start + len)}`), ` (${len.toFixed(0)}초)`);
+    bar.firstChild.style.left = `${(start / dur) * 100}%`;
+    bar.firstChild.style.width = `${(len / dur) * 100}%`;
+    if (seek) video.currentTime = start;
+  };
+  range.addEventListener("input", () => set(Number(range.value)));
+  let previewEnd = null;
+  video.addEventListener("timeupdate", () => {
+    if (previewEnd != null && video.currentTime >= previewEnd) { video.pause(); previewEnd = null; }
+  });
+  const big = file.size > limit;
+  app.replaceChildren(el("section", { class: "card trim" },
+    el("h2", {}, "✂ 분석할 구간 고르기"),
+    el("p", { class: "muted small" }, `영상이 ${fmtTime(dur)}로 길어요. 한 번에 ${CLIP_SEC}초까지 분석할 수 있어요. `,
+      "영상을 재생하다가 ", el("b", {}, "보고 싶은 동작(공을 때리거나 받는 순간)에서 멈추고"), " '이 장면으로'를 누르세요."),
+    video,
+    el("div", { class: "trim-row" },
+      el("button", { class: "btn", type: "button", onclick: () => set(video.currentTime - 5, false) }, "📍 이 장면으로"),
+      el("button", { class: "btn ghost", type: "button", onclick: () => { set(start); previewEnd = start + len; video.play().catch(() => {}); } }, "▶ 구간 미리보기")),
+    bar, range, label,
+    el("div", { class: "trim-row" },
+      el("button", { class: "btn ghost small", type: "button", onclick: () => set(start - 1) }, "◀ 1초"),
+      el("button", { class: "btn ghost small", type: "button", onclick: () => set(start + 1) }, "1초 ▶")),
+    el("p", { class: "muted small" }, "'이 장면으로'를 누르면 멈춘 장면 5초 전부터 잡아서, 도움닫기·준비 동작까지 들어가요.",
+      big ? " 영상이 커서 이 기기에서 고른 구간만 잘라 올려요(구간 길이만큼 재생하며 잘라요)." : ""),
+    el("p", { class: "error", id: "trim-error", hidden: true }),
+    el("div", { class: "actions" },
+      el("button", { class: "btn", type: "button", onclick: async (e) => {
+        e.currentTarget.disabled = true; video.pause();
+        if (!big) return send(file, start);
+        try { send(await cutInBrowser(file, start, len), 0, start); }
+        catch (x) {
+          const m = document.getElementById("trim-error");
+          if (m) { m.textContent = x.message || "구간을 자르지 못했어요."; m.hidden = false; e.target.disabled = false; }
+          else showError(x.message || "구간을 자르지 못했어요.", "구간을 자르지 못했어요");
+        }
+      } }, "이 구간 분석하기"),
+      el("a", { class: "btn ghost", href: "#/", onclick: () => showHome() }, "취소"))));
+  set(0);
+}
+
+// 큰 영상: 업로드 전에 브라우저에서 고른 구간만 다시 녹화해 작은 파일로 만든다
+async function cutInBrowser(file, start, len) {
+  if (!window.MediaRecorder) throw new Error("이 브라우저는 영상 자르기를 지원하지 않아요. 크롬에서 열거나, 장면만 잘라서 올려 주세요.");
+  app.replaceChildren(fromTemplate("tpl-progress"));
+  setProgress("고른 구간 자르는 중…", 0.01);
+  const v = el("video", { playsinline: true, muted: true, class: "trim-video" });
+  v.muted = true;
+  const note = document.getElementById("progress-note");
+  note.hidden = false; note.textContent = "고른 구간을 재생하면서 잘라요. 화면을 끄거나 다른 앱으로 옮기지 말아 주세요.";
+  note.after(v);
+  const url = URL.createObjectURL(file); objectUrls.push(url);
+  const wait = (ev) => new Promise((ok, bad) => { v.addEventListener(ev, ok, { once: true }); v.addEventListener("error", () => bad(new Error("이 기기에서 열 수 없는 영상이에요. 장면만 잘라서 올려 주세요.")), { once: true }); });
+  v.src = url; await wait("loadedmetadata");
+  v.currentTime = start; await wait("seeked");
+  const cap = v.captureStream || v.mozCaptureStream;
+  if (!cap) throw new Error("이 브라우저는 영상 자르기를 지원하지 않아요. 크롬에서 열거나, 장면만 잘라서 올려 주세요.");
+  const mime = ["video/mp4;codecs=avc1", "video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm"].find((t) => MediaRecorder.isTypeSupported(t));
+  const stream = cap.call(v);
+  const parts = [];
+  const rec = new MediaRecorder(new MediaStream(stream.getVideoTracks().length ? stream.getVideoTracks() : stream.getTracks()),
+    { mimeType: mime, videoBitsPerSecond: 10_000_000 });
+  rec.ondataavailable = (e) => e.data.size && parts.push(e.data);
+  const stopped = new Promise((ok) => { rec.onstop = ok; });
+  await v.play();
+  rec.start(500);
+  await new Promise((ok) => {
+    const tick = () => {
+      const t = v.currentTime - start;
+      setProgress(`고른 구간 자르는 중… ${Math.min(100, Math.round((t / len) * 100))}%`, 0.01 + 0.04 * Math.min(1, t / len));
+      if (t >= len || v.ended) { v.pause(); ok(); } else requestAnimationFrame(tick);
+    };
+    tick();
+  });
+  rec.stop(); await stopped;
+  v.remove();
+  const type = (mime || "video/webm").split(";")[0];
+  return new File(parts, `clip.${type.endsWith("mp4") ? "mp4" : "webm"}`, { type });
+}
+
+async function send(file, start, sourceStart = 0) {
+  const limit = session.max_upload_mb || 200;
+  if (file.size > limit * 1024 * 1024) return showError(`영상이 너무 커요. ${limit}MB 이하로 올려 주세요.`);
   app.replaceChildren(fromTemplate("tpl-progress"));
   try {
     // 큰 영상도 올라가도록 4MB씩 나눠 보내고, 끊기면 받은 곳부터 이어서 보낸다
     let { res, body } = await api("api/uploads", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ filename: file.name || "video.mp4", size: file.size, skill: currentSkill() }),
+      body: JSON.stringify({ filename: file.name || "video.mp4", size: file.size, skill: currentSkill(), start_sec: start, source_start: sourceStart }),
     });
     if (!res.ok) return showError(body.error || "업로드를 시작하지 못했어요.");
     const id = body.upload_id, chunk = body.chunk_size;
@@ -765,6 +885,7 @@ function renderResult(id, data, stored = false, shared = null) {
       el("h2", {}, "코치 총평"),
       el("p", {}, coach.summary),
       el("div", { class: "meta" }, el("b", {}, report.skill_name || skillOf(report.skill).name), skillOf(report.skill).arms ? "" : ` · 때리는 팔: ${arm}`, contactT != null ? ` · ${(report.phase_order || []).find((p) => p.key === "contact")?.label || "타점"} ${contactT}초` : "",
+        report.clip_start ? ` · 원본 ${fmtTime(report.clip_start)}부터 (시각은 이 구간 기준)` : "",
         when ? ` · ${when}` : "", report.precise ? " · 🔍 고정밀" : "",
         stored ? el("span", { class: "saved" }, "✓ 이 기기에 저장됨") : null)),
 
