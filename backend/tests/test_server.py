@@ -29,13 +29,15 @@ def fake_find(video, out, on_progress=None):
             "scenes": [{"image": "scene_1.jpg", "frame": 12, "time_sec": 0.4}]}
 
 
-def fake_analyze(video, out, choice=0, chosen_by_user=False, on_progress=None, point=None):
+def fake_analyze(video, out, choice=0, chosen_by_user=False, on_progress=None, point=None, precise=False):
     seq = make_spike(good=False)
     a = analyze_spike(seq)
     frames = [np.full((seq.height, seq.width, 3), 90, np.uint8) for _ in range(len(seq))]
     report = build_report(a, seq, save_keyframes(frames, seq, a, out))
     report["choice"] = choice
     report["point"] = point
+    report["precise"] = precise
+    (out / "detections.pkl").write_bytes(b"x")
     (out / "report.json").write_text(json.dumps(report, ensure_ascii=False), "utf-8")
     on_progress and on_progress("완료", 1.0)
     return report
@@ -75,7 +77,15 @@ def test_upload_analyze_and_fetch_result(client, tmp_path):
     name = body["report"]["images"]["contact"]
     img = client.get(f"/api/jobs/{job}/images/{name}")
     assert img.status_code == 200 and img.headers["content-type"] == "image/jpeg"
-    assert not list((tmp_path / "jobs" / job).glob("input.*"))      # 원본 영상은 삭제됨
+    assert body["can_reanalyze"]                                       # 다시 분석용으로 잠시 보관
+    server.REANALYZE_TTL, ttl = -1, server.REANALYZE_TTL
+    try:
+        client.app.state.jobs.cleanup()
+    finally:
+        server.REANALYZE_TTL = ttl
+    assert not list((tmp_path / "jobs" / job).glob("input.*"))      # 보관 시간이 지나면 원본 영상 삭제
+    assert client.get(f"/api/jobs/{job}").json()["can_reanalyze"] is False
+    assert client.post(f"/api/jobs/{job}/reanalyze").status_code == 410
 
 
 def test_bad_video_reports_error(client):
@@ -190,7 +200,6 @@ def test_choose_player_when_several_people(client, tmp_path):
     assert client.post(f"/api/jobs/{job}/choose", json={"candidate": 2}).status_code == 200
     done = wait(client, job)
     assert done["state"] == "done" and done["report"]["choice"] == 2
-    assert not list((tmp_path / "jobs" / job).glob("input.*"))       # 분석 후 삭제
     assert client.post(f"/api/jobs/{job}/choose", json={"candidate": 0}).status_code == 409
 
 
@@ -207,3 +216,28 @@ def test_pick_player_by_tapping_scene(client):
     assert client.post(f"/api/jobs/{job}/choose", json={"frame": 12, "x": 0.25, "y": 0.6}).status_code == 200
     done = wait(client, job)
     assert done["state"] == "done" and done["report"]["point"] == [12, 0.25, 0.6]
+
+
+def test_reanalyze_with_precise_model(client):
+    job = client.post("/api/analyze", files={"video": ("s.mp4", b"crowd", "video/mp4")}).json()["job_id"]
+    for _ in range(100):
+        if client.get(f"/api/jobs/{job}").json()["state"] == "choose":
+            break
+        time.sleep(0.05)
+    assert client.post(f"/api/jobs/{job}/choose", json={"frame": 12, "x": 0.3, "y": 0.5}).status_code == 200
+    first = wait(client, job)
+    assert first["report"]["precise"] is False and first["can_reanalyze"]
+    assert client.post(f"/api/jobs/{job}/reanalyze").status_code == 200
+    again = wait(client, job)
+    assert again["report"]["precise"] is True and again["report"]["point"] == [12, 0.3, 0.5]   # 같은 선수
+
+
+def test_choose_with_precise_option(client):
+    job = client.post("/api/analyze", files={"video": ("s.mp4", b"crowd", "video/mp4")}).json()["job_id"]
+    for _ in range(100):
+        if client.get(f"/api/jobs/{job}").json()["state"] == "choose":
+            break
+        time.sleep(0.05)
+    client.post(f"/api/jobs/{job}/choose", json={"candidate": 1, "precise": True})
+    done = wait(client, job)
+    assert done["report"]["precise"] is True and done["report"]["choice"] == 1

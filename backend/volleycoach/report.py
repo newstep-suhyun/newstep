@@ -7,7 +7,7 @@ import pickle
 from pathlib import Path
 
 from .annotate import save_candidate_images, save_keyframes, save_scene_images
-from .pose import detect_people, rank_candidates, read_frames, sequence_for, track_from_point
+from .pose import _center_scale, detect_people, ensure_model, rank_candidates, read_frames, sequence_for, track_from_point
 from .spike import analyze_spike
 
 
@@ -61,10 +61,11 @@ def find_players(video_path: str | Path, out_dir: str | Path, on_progress=None) 
 
 
 def analyze_player(video_path: str | Path, out_dir: str | Path, choice: int = 0, chosen_by_user: bool = False,
-                   on_progress=None, point: tuple[int, float, float] | None = None) -> dict:
+                   on_progress=None, point: tuple[int, float, float] | None = None, precise: bool = False) -> dict:
     """2단계: 고른 선수의 스파이크를 분석해 리포트와 이미지를 만든다.
 
     choice: 후보 번호(0부터). point=(프레임, x비율, y비율)이면 그 위치를 누른 선수를 직접 따라가 분석한다.
+    precise: 고정밀 모델로 선수 주변을 확대해 다시 인식한다(더 정확하지만 느림).
     """
     def progress(stage: str, frac: float):
         if on_progress:
@@ -75,15 +76,24 @@ def analyze_player(video_path: str | Path, out_dir: str | Path, choice: int = 0,
         saved = pickle.load(f)
     fps, (w, h) = saved["fps"], saved["size"]
     frames, _, _ = read_frames(video_path)
+    if precise and point is None:
+        # 후보 선수: 점프 최고점 근처에서 그 선수 위치를 시작점으로 삼아 고정밀로 다시 따라간다
+        cand = rank_candidates(saved["detections"], fps, w, h)[choice]
+        f = min(cand["track"], key=lambda k: abs(k - cand["peak"]))
+        cx, cy = _center_scale(cand["track"][f][0])[0]
+        point = (f, cx / w, cy / h)
     if point is not None:
-        progress("선택한 선수 따라가는 중", 0.86)
+        stage = "고정밀로 선수 인식 중" if precise else "선택한 선수 따라가는 중"
+        progress(stage, 0.86)
         f, x, y = point
-        cand = track_from_point(frames, fps, int(f), (x * w, y * h),
-                                on_progress=lambda r: progress("선택한 선수 따라가는 중", 0.86 + 0.08 * r))
-        seq = sequence_for(cand, fps, w, h, "직접 지정한 선수를 분석했습니다")
+        model = ensure_model(variant="heavy") if precise else None
+        cand = track_from_point(frames, fps, int(f), (x * w, y * h), model_path=model,
+                                on_progress=lambda r: progress(stage, 0.86 + 0.08 * r))
+        seq = sequence_for(cand, fps, w, h, "고정밀 모드로 선택한 선수를 분석했습니다" if precise
+                           else "직접 지정한 선수를 분석했습니다")
     else:
         seq = _candidate_sequence(saved, choice, chosen_by_user)
-    return _finish_report(seq, frames, saved["truncated"], out_dir, progress)
+    return _finish_report(seq, frames, saved["truncated"], out_dir, progress, precise)
 
 
 def _candidate_sequence(saved: dict, choice: int, chosen_by_user: bool):
@@ -100,7 +110,7 @@ def _candidate_sequence(saved: dict, choice: int, chosen_by_user: bool):
     return sequence_for(cands[choice], fps, w, h, prefix)
 
 
-def _finish_report(seq, frames, truncated: bool, out_dir: Path, progress) -> dict:
+def _finish_report(seq, frames, truncated: bool, out_dir: Path, progress, precise: bool = False) -> dict:
     progress("동작 분석 중", 0.95)
     analysis = analyze_spike(seq)
     if truncated:
@@ -109,8 +119,8 @@ def _finish_report(seq, frames, truncated: bool, out_dir: Path, progress) -> dic
     clip = frames[seq.offset:seq.offset + len(seq)]
     images = save_keyframes(clip, seq, analysis, out_dir)
     report = build_report(analysis, seq, images)
+    report["precise"] = precise
     (out_dir / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-    (out_dir / "detections.pkl").unlink(missing_ok=True)
     progress("완료", 1.0)
     return report
 

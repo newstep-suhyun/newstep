@@ -230,8 +230,9 @@ async function showJob(id) {
 
 // ---------- 선수 고르기: 여러 명이 찍혔을 때 ----------
 async function sendChoice(id, payload) {
+  const precise = document.getElementById("precise")?.checked || false;
   const { res, body } = await api(`api/jobs/${id}/choose`, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...payload, precise }),
   });
   if (!res.ok) throw new Error(body.error || "선택하지 못했어요. 다시 해 주세요.");
   app.replaceChildren(fromTemplate("tpl-progress"));
@@ -254,11 +255,14 @@ function renderChoose(id, candidates, scenes) {
     }
   };
   const manual = scenes.length ? renderManualPick(id, scenes) : null;
+  const preciseBox = el("label", { class: "precise" },
+    el("input", { type: "checkbox", id: "precise" }),
+    el("span", {}, el("b", {}, "🔍 고정밀 모드"), " — 선수가 작거나 팔이 잘 안 잡히는 영상에 써 보세요. 더 정확하지만 시간이 1.5~2배 걸려요."));
   if (!candidates.length) {
     return app.replaceChildren(el("section", { class: "card choose" },
       el("h2", {}, "선수를 직접 지정해 주세요"),
       el("p", { class: "muted small" }, "자동으로 선수를 찾지 못했어요. 장면을 넘겨 선수가 잘 보이는 장면에서 선수 몸을 눌러 주세요."),
-      manual));
+      preciseBox, manual));
   }
   const manualCard = manual ? el("section", { class: "card choose", hidden: true }, manual) : null;
   const toggle = manual ? el("button", { class: "btn ghost manual-toggle", type: "button", onclick: () => {
@@ -274,6 +278,7 @@ function renderChoose(id, candidates, scenes) {
           el("b", {}, "추천"), "은 점프와 팔 동작을 보고 고른 선수예요."),
       el("button", { class: "overview", type: "button", onclick: () => openViewer(img("people.jpg"), "번호가 붙은 사람이 후보예요") },
         el("img", { src: img("people.jpg"), alt: "후보 선수 위치" })),
+      preciseBox,
       el("div", { class: "cands" }, candidates.map((c) =>
         el("button", { class: `cand ${c.recommended ? "rec" : ""}`, type: "button", onclick: (e) => pick(c.n, e.currentTarget) },
           el("img", { src: img(c.image), alt: `${c.n}번 선수` }),
@@ -391,7 +396,8 @@ function renderResult(id, data, stored = false) {
       el("h2", {}, "코치 총평"),
       el("p", {}, coach.summary),
       el("div", { class: "meta" }, `때리는 팔: ${arm}`, contactT != null ? ` · 타점 ${contactT}초` : "",
-        when ? ` · ${when}` : "", stored ? el("span", { class: "saved" }, "✓ 이 기기에 저장됨") : null)),
+        when ? ` · ${when}` : "", report.precise ? " · 🔍 고정밀" : "",
+        stored ? el("span", { class: "saved" }, "✓ 이 기기에 저장됨") : null)),
 
     frames.length ? el("section", { class: "card" },
       el("h2", {}, "동작 단계별 장면"),
@@ -418,10 +424,29 @@ function renderResult(id, data, stored = false) {
       coach.filming_tips.length ? el("ul", { class: "notes camera", style: "margin-top:.5rem" },
         coach.filming_tips.map((t) => el("li", {}, "📷 ", t))) : null) : null,
 
+    report.precise || data.can_reanalyze === false ? null : el("section", { class: "card reanalyze" },
+      el("p", {}, el("b", {}, "뼈대가 선수 몸과 잘 안 맞나요?"), " 고정밀 모델로 같은 선수를 다시 분석할 수 있어요. (분석 후 1시간 안에만 가능, 1~2분 걸려요)"),
+      el("button", { class: "btn", type: "button", onclick: (e) => reanalyze(id, e.currentTarget) }, "🔍 고정밀로 다시 분석")),
     el("div", { class: "actions" },
       el("button", { class: "btn ghost", type: "button", onclick: (e) => exportHtml(data, e.currentTarget) }, "⬇ 파일로 저장"),
       el("a", { class: "btn", href: "#/" }, "새 영상 분석하기")),
   ].filter(Boolean));   // 빈 섹션(null)이 "null" 글자로 보이지 않게
+}
+
+async function reanalyze(id, button) {
+  button.disabled = true;
+  try {
+    const { res, body } = await api(`api/jobs/${id}/reanalyze`, { method: "POST" });
+    if (!res.ok) throw new Error(body.error || "다시 분석하지 못했어요.");
+    await localDel(id);                  // 이 기기에 저장된 예전 결과 대신 새 결과를 받도록
+    app.replaceChildren(fromTemplate("tpl-progress"));
+    setProgress("고정밀로 다시 분석하는 중…", 0.86);
+    pollTimer = setTimeout(() => showJob(id).catch(handleError), 800);
+  } catch (e) {
+    if (e instanceof NeedCode) return handleError(e);
+    button.disabled = false;
+    alert(e.message);
+  }
 }
 
 // ---------- 파일로 저장: 사진까지 들어간 HTML 한 파일 (어느 기기에서나 브라우저로 열림, 카톡 등으로 공유 가능) ----------

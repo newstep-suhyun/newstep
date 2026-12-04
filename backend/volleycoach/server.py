@@ -36,6 +36,7 @@ KEEP_JOBS = 50          # 오래된 분석 결과는 이 개수만 남기고 삭
 CHUNK_MAX = 10 * 1024 * 1024   # 나눠 올리기 한 조각 최대 크기 (Cloud Run 요청 한도 32MB 아래)
 UPLOAD_TTL = 3600       # 끝내지 않은 업로드는 1시간 뒤 정리
 CHOOSE_TTL = 86400      # 선수를 고르지 않고 둔 작업은 하루 뒤 정리
+REANALYZE_TTL = 3600    # 분석이 끝난 원본 영상은 '고정밀로 다시 분석'용으로 1시간만 보관
 COOKIE = "__session"   # Firebase Hosting을 거칠 때 전달되는 유일한 쿠키 이름
 RESULT_FILES = ("coach.json", "report.json")   # report.json을 마지막에 복사: 있으면 보관 완료
 
@@ -92,7 +93,7 @@ class Jobs:
         return lambda stage, frac: self.write(job_id, stage=stage, progress=round(frac, 3))
 
     def _safe(self, job_id: str, video: Path, step):
-        """step()이 True를 돌려주면(선수 선택 대기) 영상을 남기고, 끝나거나 실패하면 지운다."""
+        """step()이 True를 돌려주면(선수 선택 대기·다시 분석 대기) 영상을 남기고, 실패하면 지운다."""
         keep = False
         try:
             keep = bool(step())
@@ -102,7 +103,7 @@ class Jobs:
             traceback.print_exc()
             self.write(job_id, state="error", error="분석 중 오류가 났습니다. 다른 영상으로 다시 시도해 주세요.")
         finally:
-            if not keep:                 # 원본 영상은 분석 후 바로 삭제 (개인정보·용량)
+            if not keep:                 # 실패하면 원본 영상 바로 삭제 (개인정보·용량)
                 video.unlink(missing_ok=True)
                 (self.dir(job_id) / "out" / "detections.pkl").unlink(missing_ok=True)
 
@@ -115,17 +116,20 @@ class Jobs:
             return True
         self._safe(job_id, video, step)
 
-    def _finish(self, job_id: str, video: Path, choice: int, chosen_by_user: bool, point=None):
+    def _finish(self, job_id: str, video: Path, choice: int, chosen_by_user: bool, point=None, precise=False):
         out = self.dir(job_id) / "out"
         self.write(job_id, state="running", stage="동작 분석 중", progress=0.86)
-        report = analyze_player(video, out, choice, chosen_by_user, on_progress=self.progress(job_id), point=point)
+        report = analyze_player(video, out, choice, chosen_by_user, on_progress=self.progress(job_id),
+                                point=point, precise=precise)
         self.write(job_id, stage="코치 피드백 작성 중", progress=0.97)
         coach = make_coach(report, out, self.coach)
         (out / "coach.json").write_text(json.dumps(coach, ensure_ascii=False, indent=2), encoding="utf-8")
         self.save_to_archive(job_id, out)
-        self.write(job_id, state="done", stage="완료", progress=1.0, candidates=None, scenes=None)
+        self.write(job_id, state="done", stage="완료", progress=1.0, precise=precise, finished=time.time())
+        return True                      # 영상은 '고정밀로 다시 분석'용으로 잠시 보관 (cleanup이 정리)
 
-    def choose(self, job_id: str, choice: int | None = None, point: tuple[int, float, float] | None = None):
+    def choose(self, job_id: str, choice: int | None = None, point: tuple[int, float, float] | None = None,
+               precise: bool = False):
         st = self.read(job_id)
         if not st or st.get("state") != "choose":
             raise HTTPException(409, "이미 분석 중이거나 끝난 작업입니다.")
@@ -141,7 +145,21 @@ class Jobs:
             raise HTTPException(404, "영상이 지워졌습니다. 다시 올려 주세요.")
         self.write(job_id, state="queued", stage="대기 중", progress=0.86, choice=choice, point=point, created=time.time())
         self.pool.submit(self._safe, job_id, video,
-                         lambda: self._finish(job_id, video, choice, chosen_by_user=True, point=point))
+                         lambda: self._finish(job_id, video, choice, chosen_by_user=True, point=point, precise=precise))
+
+    def reanalyze(self, job_id: str):
+        """끝난 분석을 같은 선수로, 고정밀 모델로 다시 한다."""
+        st = self.read(job_id)
+        video = next(self.dir(job_id).glob("input.*"), None)
+        if not st or st.get("state") != "done":
+            raise HTTPException(409, "분석이 끝난 결과만 다시 분석할 수 있습니다.")
+        if video is None or not (self.dir(job_id) / "out" / "detections.pkl").exists():
+            raise HTTPException(410, "원본 영상이 지워져서(분석 후 1시간 보관) 다시 분석할 수 없습니다. 영상을 다시 올려 주세요.")
+        point = tuple(st["point"]) if st.get("point") else None
+        choice = st.get("choice") or 0
+        self.write(job_id, state="queued", stage="대기 중", progress=0.86, created=time.time())
+        self.pool.submit(self._safe, job_id, video,
+                         lambda: self._finish(job_id, video, choice, chosen_by_user=True, point=point, precise=True))
 
     def result_dir(self, job_id: str) -> Path:
         out = self.dir(job_id) / "out"
@@ -174,6 +192,10 @@ class Jobs:
             age = time.time() - st.get("updated", 0)
             if (st.get("state") == "uploading" and age > UPLOAD_TTL) or (st.get("state") == "choose" and age > CHOOSE_TTL):
                 shutil.rmtree(d, ignore_errors=True)
+            elif st.get("state") in ("done", "error") and age > REANALYZE_TTL:
+                for f in d.glob("input.*"):
+                    f.unlink(missing_ok=True)
+                (d / "out" / "detections.pkl").unlink(missing_ok=True)
 
 
 def make_coach(report: dict, out_dir: Path, mode: str) -> dict:
@@ -338,6 +360,9 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
         if st is None or st.get("state") == "uploading":
             raise HTTPException(404, "분석 결과를 찾을 수 없습니다.")
         body = {k: st.get(k) for k in ("state", "stage", "progress", "error")}
+        if st["state"] == "done":
+            video = next(jobs.dir(job_id).glob("input.*"), None)
+            body["can_reanalyze"] = bool(video and (jobs.dir(job_id) / "out" / "detections.pkl").exists())
         if st["state"] == "queued":
             body["queue_position"] = jobs.queue_position(job_id)
         if st["state"] == "choose":
@@ -351,14 +376,21 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
 
     @app.post("/api/jobs/{job_id}/choose")
     def choose(request: Request, job_id: str, candidate: int | None = Body(None), frame: int | None = Body(None),
-               x: float | None = Body(None), y: float | None = Body(None)):
+               x: float | None = Body(None), y: float | None = Body(None), precise: bool = Body(False)):
         """후보 번호(candidate, 0부터) 또는 장면 사진에서 누른 위치(frame, x, y 비율)로 선수를 정한다."""
         gate.check(request)
         check_id(job_id)
         if frame is not None and x is not None and y is not None:
-            jobs.choose(job_id, point=(frame, x, y))
+            jobs.choose(job_id, point=(frame, x, y), precise=precise)
         else:
-            jobs.choose(job_id, choice=candidate)
+            jobs.choose(job_id, choice=candidate, precise=precise)
+        return {"ok": True}
+
+    @app.post("/api/jobs/{job_id}/reanalyze")
+    def reanalyze(request: Request, job_id: str):
+        gate.check(request)
+        check_id(job_id)
+        jobs.reanalyze(job_id)
         return {"ok": True}
 
     @app.get("/api/jobs/{job_id}/images/{name}")
@@ -391,6 +423,7 @@ def main():
     from .pose import ensure_model
 
     ensure_model()
+    ensure_model(variant="heavy")
     if os.environ.get("VOLLEYCOACH_ARCHIVE_DIR"):
         print(f"  분석 결과 보관 폴더: {os.environ['VOLLEYCOACH_ARCHIVE_DIR']}")
     if os.environ.get("VOLLEYCOACH_ACCESS_CODE"):

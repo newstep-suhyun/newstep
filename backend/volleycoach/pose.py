@@ -12,7 +12,7 @@ import numpy as np
 
 MODEL_URL = (
     "https://storage.googleapis.com/mediapipe-models/pose_landmarker/"
-    "pose_landmarker_full/float16/latest/pose_landmarker_full.task"
+    "pose_landmarker_{v}/float16/latest/pose_landmarker_{v}.task"
 )
 DEFAULT_MODEL_DIR = Path(
     os.environ.get("VOLLEYCOACH_MODEL_DIR", Path(__file__).resolve().parent.parent / "models")
@@ -70,12 +70,14 @@ class PoseSequence:
         return float(self.detected.mean()) if len(self.detected) else 0.0
 
 
-def ensure_model(model_dir: Path = DEFAULT_MODEL_DIR) -> Path:
-    path = Path(model_dir) / "pose_landmarker_full.task"
+def ensure_model(model_dir: Path = DEFAULT_MODEL_DIR, variant: str = "full") -> Path:
+    """자세 인식 모델 파일. variant: full(일반) 또는 heavy(고정밀: 더 정확하지만 느림)."""
+    assert variant in ("full", "heavy")
+    path = Path(model_dir) / f"pose_landmarker_{variant}.task"
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".part")
-        urllib.request.urlretrieve(MODEL_URL, tmp)
+        urllib.request.urlretrieve(MODEL_URL.format(v=variant), tmp)
         tmp.rename(path)
     return path
 

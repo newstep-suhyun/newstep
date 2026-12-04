@@ -142,3 +142,7 @@ dialog#viewer .close { position: absolute; right: .5rem; top: .5rem; background:
 .scene-nav { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
 .scene-nav .btn { min-width: 3.2rem; }
 .scene-time { font-weight: 600; color: var(--navy); font-variant-numeric: tabular-nums; }
+.precise { display: flex; gap: .6rem; align-items: flex-start; margin: 0 0 .9rem; padding: .8rem .9rem; background: #f8faff; border: 1px solid #dbe4ff; border-radius: 12px; font-size: .92rem; line-height: 1.5; cursor: pointer; }
+.precise input { width: 1.2rem; height: 1.2rem; margin-top: .15rem; flex: none; accent-color: var(--blue); }
+.reanalyze { background: #f8faff; border: 1px solid #dbe4ff; }
+.reanalyze p { margin: 0 0 .7rem; }

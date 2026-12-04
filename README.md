@@ -73,7 +73,7 @@ python -m volleycoach 내_스파이크.mp4 -o out --coach claude   # AI 코치 (
 - 서버 `volleycoach/server.py` (FastAPI): 업로드 → 백그라운드 분석(한 번에 하나) → 진행률·결과 API
   - `POST /api/uploads` → `PUT /api/uploads/{id}?offset=` (4MB 조각) → `POST /api/uploads/{id}/complete` 조각 업로드(200MB 이하, 이어 올리기)
   - `POST /api/analyze` 작은 영상 한 번에 업로드 · `GET /api/jobs/{id}` 진행/결과 · `GET /api/jobs/{id}/images/{name}` 장면 이미지
-  - 원본 영상은 분석이 끝나면 바로 삭제, 결과는 최근 50개만 보관 (`backend/data/`)
+  - 원본 영상은 분석 후 1시간 보관(고정밀 재분석용) 뒤 삭제, 결과는 최근 50개만 보관 (`backend/data/`)
   - 15초보다 긴 영상은 앞 15초만, 60fps 영상은 30fps로 솎아서 분석
 - 화면 `volleycoach/web/` (HTML/CSS/JS, 빌드 불필요, PWA): 업로드 → 진행 표시 → 결과(총평, 단계별 장면, 잘한 점,
   개선점과 드릴·유튜브 링크, 다음 연습 포인트, 측정값, 촬영 팁), 최근 분석 기록
@@ -86,3 +86,4 @@ PC 없이 `https://….run.app` 주소로 누구나 접속하게 하려면 **[do
 - 분석 결과는 브라우저(IndexedDB)에 자동 보관되고, **⬇ 파일로 저장**으로 HTML 한 파일로 내려받을 수 있습니다.
 - `VOLLEYCOACH_ARCHIVE_DIR`를 지정하면 결과를 그 폴더(예: Cloud Storage 연결 폴더)에도 복사해 서버가 꺼져도 남습니다.
 - 영상에 여러 명이 있으면 **선수 고르기** 화면이 나옵니다. 점프·팔 동작·크기·위치로 고른 **추천** 선수가 미리 표시되고, 다른 선수를 누르면 그 선수를 분석합니다(후보가 1명이어도 확인 화면이 나옵니다). 후보에 없으면 **직접 지정하기**로 장면을 넘겨 선수를 누르면, 그 주변을 확대해 인식하고 옷 색으로 같은 선수를 끝까지 따라갑니다.
+- **고정밀 모드**: 선수 고르기 화면에서 체크하거나, 결과 화면의 **🔍 고정밀로 다시 분석**(분석 후 1시간 안)을 누르면 MediaPipe heavy 모델로 선수 주변을 확대해 다시 인식합니다(약 1.7배 시간).
