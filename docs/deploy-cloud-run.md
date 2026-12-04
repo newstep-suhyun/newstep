@@ -122,12 +122,41 @@ Firebase Hosting이 받은 요청을 그대로 Cloud Run 서버로 넘겨 줍니
 - 앞으로 서버 새 버전은 2단계 `gcloud run deploy`만 하면 되고, Firebase는 다시 할 필요가 없습니다.
 - `firebase: command not found` 가 나오면 `npm install -g firebase-tools` 후 다시 하세요.
 
+## 6. 자동 배포 (한 번 설정하면 끝)
+GitHub의 `claude/spike-analyzer` 브랜치에 새 코드가 올라오면 Cloud Build가 저장소의 `cloudbuild.yaml`대로
+서버를 새로 만들어 배포합니다. 이후로는 `gcloud run deploy`를 직접 할 필요가 없습니다.
+접속 코드·메모리·결과 보관 같은 설정은 그대로 유지됩니다.
+
+1. Cloud Shell에서 배포 권한 주기 (차례로):
+   ```bash
+   PROJECT=$(gcloud config get-value project); PN=$(gcloud projects describe $PROJECT --format='value(projectNumber)'); SA=$PN-compute@developer.gserviceaccount.com
+   ```
+   ```bash
+   gcloud projects add-iam-policy-binding $PROJECT --member=serviceAccount:$SA --role=roles/run.developer
+   ```
+   ```bash
+   gcloud projects add-iam-policy-binding $PROJECT --member=serviceAccount:$SA --role=roles/iam.serviceAccountUser
+   ```
+2. 콘솔 검색창에 **Cloud Build** → 왼쪽 **트리거** → 위쪽 **트리거 만들기**
+   - 이름: `auto-deploy`, 리전: `global`
+   - 이벤트: **브랜치로 푸시**
+   - 소스: **1세대** → 저장소: **새 저장소 연결** → **GitHub (Cloud Build GitHub 앱)** → 로그인·승인 →
+     `newstep-suhyun/newstep` 선택 → 연결
+   - 브랜치: `^claude/spike-analyzer$`
+   - 구성: **Cloud Build 구성 파일(yaml 또는 json)**, 위치: `/cloudbuild.yaml`
+   - 서비스 계정: `…-compute@developer.gserviceaccount.com` 선택 → **만들기**
+3. 트리거 목록에서 `auto-deploy` 오른쪽 **실행** → 브랜치 그대로 **트리거 실행**.
+   왼쪽 **기록**에서 초록 체크(약 5~10분)가 뜨면 성공.
+
+- 배포가 잘못되면: 콘솔 **Cloud Run → spike-coach → 버전** 탭에서 이전 버전에 트래픽 100%를 주면 바로 되돌아갑니다.
+- 비용: Cloud Build는 매달 무료 사용량(빌드 2,500분)이 있어서 이 정도는 0원입니다.
+
 ## 운영
 - **접속 코드 바꾸기** (기존 기기들은 새 코드를 다시 입력해야 함):
   ```bash
   gcloud run services update spike-coach --region asia-northeast3 --update-env-vars VOLLEYCOACH_ACCESS_CODE=새코드
   ```
-- **새 버전 반영**: Cloud Shell에서
+- **새 버전 반영**: 6단계 자동 배포를 켰다면 할 일 없음. 안 켰다면 Cloud Shell에서
   ```bash
   cd ~/newstep && git pull && cd backend
   ```

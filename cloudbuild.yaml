@@ -1,0 +1,22 @@
+# GitHub에 새 코드가 올라오면 Cloud Build 트리거가 이 파일대로 서버를 새로 만들어 배포한다.
+# 접속 코드·메모리·CPU·결과 보관 같은 설정은 서비스에 남아 있는 값을 그대로 쓴다(--image만 바꿈).
+substitutions:
+  _REGION: asia-northeast3
+  _SERVICE: spike-coach
+  _IMAGE: asia-northeast3-docker.pkg.dev/${PROJECT_ID}/cloud-run-source-deploy/spike-coach
+
+steps:
+  - id: build
+    name: gcr.io/cloud-builders/docker
+    args: ["build", "-t", "${_IMAGE}:${SHORT_SHA}", "-t", "${_IMAGE}:latest", "backend"]
+  - id: push
+    name: gcr.io/cloud-builders/docker
+    args: ["push", "--all-tags", "${_IMAGE}"]
+  - id: deploy
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+    entrypoint: gcloud
+    args: ["run", "deploy", "${_SERVICE}", "--image", "${_IMAGE}:${SHORT_SHA}", "--region", "${_REGION}", "--quiet"]
+
+options:
+  logging: CLOUD_LOGGING_ONLY
+timeout: 1800s
