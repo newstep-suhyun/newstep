@@ -71,3 +71,36 @@ def test_tracker_keeps_identity_when_two_people():
     dets = [[(b.points[i], b.visibility[i]), (a.points[i], a.visibility[i])] for i in range(len(a))]
     long = [t for t in track_people(dets) if len(t) > 30]
     assert len(long) == 2
+
+
+def test_one_server_split_and_duplicated_is_one_candidate():
+    """서브 한 명이 인식 끊김·중복 인식·상체만 잡힌 인식으로 여러 조각이 나도 후보 하나로 합친다."""
+    from volleycoach.pose import rank_candidates, track_people
+    from .synthetic import make_serve
+    a = make_serve(good=True, jump=True)
+    n = len(a)
+    dets = []
+    for i in range(n):
+        people = []
+        if not (18 <= i < 30):                     # 스윙 중 12프레임 인식 실패 → 두 조각
+            people.append((a.points[i], a.visibility[i]))
+        if i % 3 == 0:                             # 같은 사람을 한 번 더(조금 어긋나게) 인식
+            people.append((a.points[i] + 4, a.visibility[i] * 0.8))
+        if 35 <= i < 50:                           # 상체만 잡힌 반쪽 인식
+            v = a.visibility[i].copy(); v[23:] = 0.05
+            people.append((a.points[i] + 2, v))
+        dets.append(people)
+    long = [t for t in track_people(dets, fps=a.fps) if len(t) >= 12]
+    assert len(long) == 1 and len(long[0]) >= n - 12
+    assert len(rank_candidates(dets, a.fps, a.width, a.height)) == 1
+
+
+def test_two_people_side_by_side_stay_separate_after_stitching():
+    from volleycoach.pose import track_people
+    a = make_spike(good=True)
+    b = make_spike(good=False)
+    b.points[:, :, 0] += 300
+    dets = [[(b.points[i], b.visibility[i])] + ([(a.points[i], a.visibility[i])] if not 20 <= i < 26 else [])
+            for i in range(len(a))]
+    long = [t for t in track_people(dets) if len(t) > 30]
+    assert len(long) == 2

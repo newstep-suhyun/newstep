@@ -186,13 +186,100 @@ def _center_scale(pts: np.ndarray) -> tuple[np.ndarray, float]:
     return (lo + hi) / 2, max(float(hi[1] - lo[1]), float(hi[0] - lo[0]), 20.0)
 
 
-def track_people(detections, max_gap: int = 8, gate: float = 0.8) -> list[dict[int, tuple[np.ndarray, np.ndarray]]]:
+_CORE = [LM[k] for k in ("nose", "l_shoulder", "r_shoulder", "l_hip", "r_hip")]
+
+
+def same_pose(a, b, tol: float = 0.2) -> bool:
+    """같은 사람을 두 번 인식한 것인지: 둘 다 잘 보이는 관절들이 거의 같은 자리에 있으면 같은 사람.
+
+    상체만 잡힌 '반쪽' 인식도 같은 사람으로 본다. 겹쳐 선 다른 두 사람은 관절 위치가 달라 구분된다.
+    """
+    (pa, va), (pb, vb) = a, b
+    ids = np.where((va > 0.4) & (vb > 0.4))[0]
+    if len(ids) < 5:
+        ids = np.array(_CORE)
+    d = float(np.median(np.linalg.norm(pa[ids] - pb[ids], axis=1)))
+    return d / max(_center_scale(pa)[1], _center_scale(pb)[1]) < tol
+
+
+def dedupe_people(people: list) -> list:
+    """한 프레임에서 같은 사람을 여러 번 인식한 것을 하나로(가장 잘 보이는 것만 남김)."""
+    kept = []
+    for p in sorted(people, key=lambda p: -float(p[1].mean())):
+        if not any(same_pose(p, k) for k in kept):
+            kept.append(p)
+    return kept
+
+
+def _end_motion(t: dict, last: bool = True):
+    """조각의 끝(또는 시작) 위치·크기·속도(프레임당)."""
+    fs = sorted(t)
+    fs = fs[-6:] if last else fs[:6]
+    cs = [_center_scale(t[f][0]) for f in fs]
+    vel = (cs[-1][0] - cs[0][0]) / max(fs[-1] - fs[0], 1) if len(fs) > 1 else np.zeros(2)
+    c, sc = cs[-1] if last else cs[0]
+    return c, sc, vel
+
+
+def stitch_tracks(tracks: list[dict], fps: float = 30.0, max_gap_sec: float = 1.0) -> list[dict]:
+    """한 사람이 여러 조각으로 끊긴 것을 다시 잇는다.
+
+    - 시간이 겹치는 두 조각: 겹친 프레임 대부분에서 같은 자세면 같은 사람(중복 인식)
+    - 앞 조각이 끝난 뒤 1초 안에 시작한 조각: 끝 위치에서 움직임을 이어 예측한 곳·비슷한 크기에서 시작하면 같은 사람
+    가장 확실한 짝부터 하나씩 합친다.
+    """
+    tracks = [dict(t) for t in tracks if t]
+    max_gap = int(max_gap_sec * fps)
+    while True:
+        best = None
+        for i, a in enumerate(tracks):
+            for j, b in enumerate(tracks):
+                if i == j or min(a) > min(b) or (min(a) == min(b) and i > j):
+                    continue
+                overlap = set(a) & set(b)
+                if overlap:
+                    fs = sorted(overlap)[:: max(1, len(overlap) // 15)]
+                    share = sum(same_pose(a[f], b[f], 0.25) for f in fs) / len(fs)
+                    if share >= 0.6:
+                        cost = 1 - share
+                    else:
+                        continue
+                else:
+                    gap = min(b) - max(a)
+                    if gap > max_gap:
+                        continue
+                    ca, sa, va = _end_motion(a, last=True)
+                    cb, sb, _ = _end_motion(b, last=False)
+                    if abs(np.log(sb / sa)) > 0.5:
+                        continue
+                    pred = ca + va * min(gap, int(0.3 * fps))
+                    dist = min(np.linalg.norm(cb - pred), np.linalg.norm(cb - ca)) / max(sa, sb)
+                    limit = min(0.5 + 0.03 * gap, 1.2)
+                    if dist > limit:
+                        continue
+                    cost = 0.5 + dist / limit
+                if best is None or cost < best[0]:
+                    best = (cost, i, j)
+        if best is None:
+            return tracks
+        _, i, j = best
+        a, b = tracks[i], tracks[j]
+        for f, p in b.items():
+            if f not in a or float(p[1].mean()) > float(a[f][1].mean()):
+                a[f] = p
+        tracks.pop(j)
+
+
+def track_people(detections, max_gap: int = 8, gate: float = 0.8,
+                 fps: float = 30.0) -> list[dict[int, tuple[np.ndarray, np.ndarray]]]:
     """프레임 간 같은 사람을 이어 붙인다.
 
     직전 두 위치로 이동 속도를 예측하고, 예측 위치와 가까운(전신 키 대비) 사람부터 탐욕 매칭한다.
+    같은 사람 중복 인식은 먼저 지우고, 끝에 끊긴 조각들을 다시 잇는다.
     """
     tracks: list[dict] = []           # {frame: (pts, vis)}
     for i, people in enumerate(detections):
+        people = dedupe_people(list(people))
         active = [t for t in tracks if i - max(t) <= max_gap]
         info = [_center_scale(p) for p, _ in people]
         pairs = []
@@ -218,7 +305,7 @@ def track_people(detections, max_gap: int = 8, gate: float = 0.8) -> list[dict[i
         for pi, person in enumerate(people):
             if pi not in used_p:
                 tracks.append({i: person})
-    return tracks
+    return stitch_tracks(tracks, fps)
 
 
 def _track_arrays(track: dict, start: int, end: int):
@@ -256,7 +343,7 @@ def rank_candidates(detections, fps: float, width: int, height: int) -> list[dic
     점프 높이 + 팔을 머리 위로 올린 정도 + 사람 크기(가까움) + 화면 중앙 + 등장 시간을 함께 본다.
     """
     n = len(detections)
-    tracks = [t for t in track_people(detections) if len(t) >= max(8, int(0.4 * fps))]
+    tracks = [t for t in track_people(detections, fps=fps) if len(t) >= max(8, int(0.4 * fps))]
     if not tracks:
         raise ValueError("영상에서 사람을 충분히 인식하지 못했습니다. 선수 전신이 보이게 찍어 주세요.")
     cands = []
