@@ -61,6 +61,8 @@ def draw_frame(frame: np.ndarray, seq: PoseSequence, i: int, analysis: SpikeAnal
             _label(img, text, (cx + 18, cy - 10 + 24 * k), color)
             k += 1
         mark = {"good": "GOOD", "ok": "OK", "improve": "FIX", "unknown": "?"}[m.status]
+        if m.confidence == "low":
+            mark += "?"
         _label(img, f"[{mark}] {m.key}", (12, y), color, 0.55)
         y += 24
 
@@ -78,14 +80,14 @@ def save_keyframes(frames: list[np.ndarray], seq: PoseSequence, analysis: SpikeA
         if i is None:
             continue
         # 지표가 다른 프레임(예: 활 당기기 최대 순간)에 기록된 경우도 해당 장면에 표시되도록
-        img = draw_frame(frames[i], seq, i, analysis, f"{label}  t={i / seq.fps:.2f}s")
+        img = draw_frame(frames[i], seq, i, analysis, f"{label}  t={(i + seq.offset) / seq.fps:.2f}s")
         path = out_dir / f"{phase}.jpg"
         cv2.imwrite(str(path), img, [cv2.IMWRITE_JPEG_QUALITY, 90])
         saved[phase] = path.name
         tiles.append(img)
     for m in analysis.metrics:
         if m.frame is not None and m.frame not in [getattr(analysis.phases, p) for p in PHASE_LABEL]:
-            img = draw_frame(frames[m.frame], seq, m.frame, analysis, f"{m.key}  t={m.frame / seq.fps:.2f}s")
+            img = draw_frame(frames[m.frame], seq, m.frame, analysis, f"{m.key}  t={(m.frame + seq.offset) / seq.fps:.2f}s")
             path = out_dir / f"{m.key}.jpg"
             cv2.imwrite(str(path), img, [cv2.IMWRITE_JPEG_QUALITY, 90])
             saved[m.key] = path.name

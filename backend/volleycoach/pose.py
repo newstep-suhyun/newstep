@@ -55,6 +55,8 @@ class PoseSequence:
     fps: float
     width: int
     height: int
+    offset: int = 0      # 원본 영상에서 이 구간이 시작하는 프레임
+    note: str = ""       # 선수 선택 관련 설명
 
     def __len__(self) -> int:
         return len(self.points)
@@ -125,7 +127,8 @@ def smooth(arr: np.ndarray, window: int = 5) -> np.ndarray:
     return res.reshape(arr.shape)
 
 
-def extract_pose(frames: list[np.ndarray], fps: float, model_path: Path | None = None) -> PoseSequence:
+def detect_people(frames: list[np.ndarray], fps: float, model_path: Path | None = None, max_people: int = 6):
+    """프레임마다 인식된 사람들의 (좌표 33x2, visibility 33) 목록."""
     import mediapipe as mp
     from mediapipe.tasks.python import BaseOptions, vision
 
@@ -133,24 +136,119 @@ def extract_pose(frames: list[np.ndarray], fps: float, model_path: Path | None =
     options = vision.PoseLandmarkerOptions(
         base_options=BaseOptions(model_asset_path=str(model_path)),
         running_mode=vision.RunningMode.VIDEO,
-        num_poses=1,
+        num_poses=max_people,
         min_pose_detection_confidence=0.5,
+        min_pose_presence_confidence=0.5,
         min_tracking_confidence=0.5,
     )
     h, w = frames[0].shape[:2]
-    n = len(frames)
-    points = np.zeros((n, 33, 2))
-    vis = np.zeros((n, 33))
-    detected = np.zeros(n, dtype=bool)
+    out: list[list[tuple[np.ndarray, np.ndarray]]] = []
     with vision.PoseLandmarker.create_from_options(options) as landmarker:
         for i, frame in enumerate(frames):
             rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
             result = landmarker.detect_for_video(image, int(i * 1000 / fps))
-            if result.pose_landmarks:
-                lms = result.pose_landmarks[0]
-                points[i] = [(lm.x * w, lm.y * h) for lm in lms]
-                vis[i] = [lm.visibility or 0.0 for lm in lms]
-                detected[i] = True
-    points = smooth(_interpolate_missing(points, detected))
-    return PoseSequence(points=points, visibility=vis, detected=detected, fps=fps, width=w, height=h)
+            people = []
+            for lms in result.pose_landmarks or []:
+                pts = np.array([(lm.x * w, lm.y * h) for lm in lms])
+                vis = np.array([lm.visibility or 0.0 for lm in lms])
+                people.append((pts, vis))
+            out.append(people)
+    return out
+
+
+def _center_scale(pts: np.ndarray) -> tuple[np.ndarray, float]:
+    """(몸 중심, 전신 키). 몸통 길이는 공중 동작에서 짧아 보이므로 전신 범위를 쓴다."""
+    body = pts[[LM[k] for k in LM]]
+    lo, hi = body.min(0), body.max(0)
+    return (lo + hi) / 2, max(float(hi[1] - lo[1]), float(hi[0] - lo[0]), 20.0)
+
+
+def track_people(detections, max_gap: int = 8, gate: float = 0.8) -> list[dict[int, tuple[np.ndarray, np.ndarray]]]:
+    """프레임 간 같은 사람을 이어 붙인다.
+
+    직전 두 위치로 이동 속도를 예측하고, 예측 위치와 가까운(전신 키 대비) 사람부터 탐욕 매칭한다.
+    """
+    tracks: list[dict] = []           # {frame: (pts, vis)}
+    for i, people in enumerate(detections):
+        active = [t for t in tracks if i - max(t) <= max_gap]
+        info = [_center_scale(p) for p, _ in people]
+        pairs = []
+        for ti, t in enumerate(active):
+            frames = sorted(t)[-2:]
+            c0, s0 = _center_scale(t[frames[-1]][0])
+            if len(frames) == 2:
+                c_prev, _ = _center_scale(t[frames[0]][0])
+                vel = (c0 - c_prev) / (frames[1] - frames[0])
+                c0 = c0 + vel * (i - frames[-1])
+            for pi, (c1, s1) in enumerate(info):
+                size_change = abs(np.log(s1 / s0))
+                cost = np.linalg.norm(c1 - c0) / max(s0, s1) + 0.5 * size_change
+                if cost < gate:
+                    pairs.append((cost, ti, pi))
+        used_t, used_p = set(), set()
+        for cost, ti, pi in sorted(pairs):
+            if ti in used_t or pi in used_p:
+                continue
+            active[ti][i] = people[pi]
+            used_t.add(ti)
+            used_p.add(pi)
+        for pi, person in enumerate(people):
+            if pi not in used_p:
+                tracks.append({i: person})
+    return tracks
+
+
+def _track_arrays(track: dict, start: int, end: int):
+    n = end - start + 1
+    pts = np.zeros((n, 33, 2))
+    vis = np.zeros((n, 33))
+    det = np.zeros(n, dtype=bool)
+    for f, (p, v) in track.items():
+        if start <= f <= end:
+            pts[f - start], vis[f - start], det[f - start] = p, v, True
+    return _interpolate_missing(pts, det), vis, det
+
+
+def jump_score(pts: np.ndarray, fps: float) -> tuple[float, int]:
+    """(점프 크기[몸통 길이 비율], 최고점 프레임). 걸어가는 움직임은 낮게 나오도록 지역 지면 기준 사용."""
+    from .geometry import local_lift, rolling_median
+
+    ankle_y = np.maximum(pts[:, LM["l_ankle"], 1], pts[:, LM["r_ankle"], 1])
+    sh = (pts[:, LM["l_shoulder"]] + pts[:, LM["r_shoulder"]]) / 2
+    hip = (pts[:, LM["l_hip"]] + pts[:, LM["r_hip"]]) / 2
+    torso = rolling_median(np.linalg.norm(sh - hip, axis=1), int(fps * 0.5))
+    lift = local_lift(ankle_y, int(0.6 * fps)) / np.maximum(torso, 1.0)
+    # 1~2프레임짜리 튐 제거: 3프레임 최솟값
+    robust = np.array([lift[max(0, i - 1):i + 2].min() for i in range(len(lift))])
+    i = int(np.argmax(robust))
+    return float(robust[i]), i
+
+
+def select_spiker(detections, fps: float, width: int, height: int) -> PoseSequence:
+    """여러 사람 중 가장 크게 점프한 사람을 고르고, 그 점프 앞뒤 구간만 잘라 반환."""
+    n = len(detections)
+    tracks = [t for t in track_people(detections) if len(t) >= max(8, int(0.4 * fps))]
+    if not tracks:
+        raise ValueError("영상에서 사람을 충분히 인식하지 못했습니다. 선수 전신이 보이게 찍어 주세요.")
+    best = None
+    for t in tracks:
+        s0, s1 = min(t), max(t)
+        pts, _, det = _track_arrays(t, s0, s1)
+        score, peak = jump_score(smooth(pts), fps)
+        if best is None or score > best[0]:
+            best = (score, t, s0, s1, s0 + peak)
+    score, t, s0, s1, peak = best
+    start = max(s0, peak - int(1.5 * fps))
+    end = min(s1, peak + int(1.2 * fps))
+    pts, vis, det = _track_arrays(t, start, end)
+    note = f"{len(tracks)}명 중 점프가 가장 큰 선수를 분석했습니다 ({start / fps:.1f}~{end / fps:.1f}초 구간)."
+    if score < 0.15:
+        note += " 뚜렷한 점프를 찾지 못했습니다."
+    return PoseSequence(points=smooth(pts), visibility=vis, detected=det, fps=fps,
+                        width=width, height=height, offset=start, note=note)
+
+
+def extract_pose(frames: list[np.ndarray], fps: float, model_path: Path | None = None) -> PoseSequence:
+    h, w = frames[0].shape[:2]
+    return select_spiker(detect_people(frames, fps, model_path), fps, w, h)

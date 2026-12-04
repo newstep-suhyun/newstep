@@ -11,7 +11,7 @@ from .spike import analyze_spike
 
 
 def build_report(analysis, seq, images: dict[str, str]) -> dict:
-    data = analysis.to_dict(seq.fps)
+    data = analysis.to_dict(seq.fps, seq.offset)
     ms = analysis.metrics
     data["video"] = {
         "fps": round(seq.fps, 2),
@@ -19,11 +19,14 @@ def build_report(analysis, seq, images: dict[str, str]) -> dict:
         "duration_sec": round(len(seq) / seq.fps, 2),
         "detection_rate": round(seq.detection_rate, 2),
     }
-    data["strengths"] = [m.feedback for m in ms if m.status == "good"]
+    def text(m):
+        return m.feedback + (" (촬영 각도 때문에 참고용)" if m.confidence == "low" else "")
+
+    data["strengths"] = [text(m) for m in ms if m.status == "good"]
     data["improvements"] = [
-        {"issue": m.feedback, "how": m.tip, "metric": m.key}
+        {"issue": text(m), "how": m.tip, "metric": m.key, "confidence": m.confidence}
         for m in sorted((m for m in ms if m.status in ("improve", "ok")),
-                        key=lambda m: (m.status != "improve", m.priority))
+                        key=lambda m: (m.confidence == "low", m.status != "improve", m.priority))
     ]
     data["images"] = images
     return data
@@ -34,7 +37,8 @@ def analyze_video(video_path: str | Path, out_dir: str | Path) -> dict:
     frames, fps = read_frames(video_path)
     seq = extract_pose(frames, fps)
     analysis = analyze_spike(seq)
-    images = save_keyframes(frames, seq, analysis, out_dir)
+    clip = frames[seq.offset:seq.offset + len(seq)]
+    images = save_keyframes(clip, seq, analysis, out_dir)
     report = build_report(analysis, seq, images)
     (out_dir / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     return report

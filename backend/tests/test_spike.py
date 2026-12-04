@@ -52,3 +52,22 @@ def test_report_and_images(tmp_path):
     r = build_report(a, seq, images)
     assert r["improvements"] and r["improvements"][0]["how"]
     assert r["phases"]["contact"]["time_sec"] is not None
+
+
+def test_local_lift_ignores_walking_away():
+    from volleycoach.geometry import local_lift
+    walking = np.linspace(600, 400, 60)          # 화면 안쪽으로 걸어가며 발이 서서히 올라감
+    assert local_lift(walking, 18).max() < 1e-6
+    jump = np.full(60, 600.0)
+    jump[25:35] = 600 - 80 * np.sin(np.linspace(0, np.pi, 10))
+    assert local_lift(jump, 18).max() > 70
+
+
+def test_tracker_keeps_identity_when_two_people():
+    from volleycoach.pose import track_people
+    a = make_spike(good=True)
+    b = make_spike(good=False)
+    b.points[:, :, 0] += 500                     # 옆에 다른 사람
+    dets = [[(b.points[i], b.visibility[i]), (a.points[i], a.visibility[i])] for i in range(len(a))]
+    long = [t for t in track_people(dets) if len(t) > 30]
+    assert len(long) == 2

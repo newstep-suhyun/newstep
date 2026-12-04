@@ -1,6 +1,6 @@
 """스파이크 동작 분석: 구간(도움닫기·도약·타점·착지) 찾기와 측정값 계산.
 
-측면에서 찍은 1인 스파이크 영상을 가정한다. 모든 길이는 선수 몸 크기(다리 길이,
+측면에서 찍은 스파이크 영상이 가장 정확하다(다른 방향은 각도 지표를 참고용으로 표시). 모든 길이는 선수 몸 크기(다리 길이,
 몸통 길이)로 나눈 비율로 다뤄서 촬영 거리와 해상도에 영향을 덜 받게 한다.
 """
 
@@ -10,7 +10,7 @@ from dataclasses import asdict, dataclass, field
 
 import numpy as np
 
-from .geometry import angle, angle_from_vertical_up, dist, midpoint
+from .geometry import angle, angle_from_vertical_up, dist, local_lift, midpoint, rolling_median
 from .pose import PoseSequence
 
 
@@ -26,6 +26,7 @@ class Metric:
     tip: str = ""        # 개선 방법 (improve/ok일 때)
     frame: int | None = None
     priority: int = 5    # 낮을수록 먼저 고칠 것
+    confidence: str = "high"  # high / low (촬영 각도·인식 품질 때문에 참고용)
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -52,14 +53,16 @@ class SpikeAnalysis:
     phases: Phases
     metrics: list[Metric]
     warnings: list[str] = field(default_factory=list)
+    view: str = "side"                   # side / oblique / front_back
 
-    def to_dict(self, fps: float) -> dict:
+    def to_dict(self, fps: float, offset: int = 0) -> dict:
         def t(i):
-            return None if i is None else round(i / fps, 2)
+            return None if i is None else round((i + offset) / fps, 2)
 
         return {
             "skill": "spike",
             "hitting_arm": self.hitting_arm,
+            "view": self.view,
             "phases": {k: {"frame": v, "time_sec": t(v)} for k, v in self.phases.to_dict().items()},
             "metrics": [m.to_dict() for m in self.metrics],
             "warnings": self.warnings,
@@ -94,20 +97,41 @@ def hitting_side(seq: PoseSequence, start: int = 0, end: int | None = None) -> s
     return "right" if max_down("r_wrist") >= max_down("l_wrist") else "left"
 
 
+def body_scale(seq: PoseSequence) -> np.ndarray:
+    """프레임별 몸통 길이(어깨 중앙~엉덩이 중앙). 선수가 카메라와 가까워지거나 멀어져도 비율 유지."""
+    mid_sh = midpoint(seq.joint("l_shoulder"), seq.joint("r_shoulder"))
+    mid_hip = midpoint(seq.joint("l_hip"), seq.joint("r_hip"))
+    return np.maximum(rolling_median(dist(mid_sh, mid_hip), int(seq.fps * 0.5)), 1.0)
+
+
+def ankle_lift(seq: PoseSequence) -> np.ndarray:
+    """프레임별 발 높이(앞뒤 지면 기준, 몸통 길이 비율)."""
+    ankle_y = np.maximum(seq.joint("l_ankle")[:, 1], seq.joint("r_ankle")[:, 1])  # 더 낮은 발
+    return local_lift(ankle_y, int(0.6 * seq.fps)) / body_scale(seq)
+
+
+def camera_view(seq: PoseSequence, frames: slice | None = None) -> str:
+    """어깨 폭/몸통 길이로 촬영 방향 추정. 측면이면 두 어깨가 겹쳐 작게 보인다."""
+    sel = frames or slice(None)
+    width = dist(seq.joint("l_shoulder")[sel], seq.joint("r_shoulder")[sel])
+    ratio = float(np.median(width / body_scale(seq)[sel]))
+    if ratio < 0.4:
+        return "side"
+    if ratio < 0.7:
+        return "oblique"
+    return "front_back"
+
+
 def find_phases(seq: PoseSequence) -> tuple[Phases, str, list[str]]:
     """점프 구간을 먼저 찾고, 그 안에서 때리는 팔과 타점을 찾는다."""
     warnings: list[str] = []
     n, fps = len(seq), seq.fps
-    hip_y = midpoint(seq.joint("l_hip"), seq.joint("r_hip"))[:, 1]
-    ankle_y = np.maximum(seq.joint("l_ankle")[:, 1], seq.joint("r_ankle")[:, 1])  # 더 낮은 발
-    leg = np.median(dist(seq.joint("l_hip"), seq.joint("l_knee")) + dist(seq.joint("l_knee"), seq.joint("l_ankle")))
-
+    lift = ankle_lift(seq)
     ph = Phases()
-    ph.peak = int(np.argmin(hip_y))
+    ph.peak = int(np.argmax(lift))
 
-    # 발이 지면 기준선보다 다리 길이의 6% 이상 떠 있으면 공중으로 본다.
-    ground = np.percentile(ankle_y, 90)
-    airborne = ankle_y < ground - 0.06 * leg
+    # 발이 앞뒤 지면보다 몸통 길이의 10% 이상 떠 있으면 공중으로 본다.
+    airborne = lift > 0.10
     if airborne[ph.peak]:
         t = ph.peak
         while t > 0 and airborne[t - 1]:
@@ -145,6 +169,8 @@ def find_phases(seq: PoseSequence) -> tuple[Phases, str, list[str]]:
 def analyze_spike(seq: PoseSequence) -> SpikeAnalysis:
     fps = seq.fps
     warnings: list[str] = []
+    if seq.note:
+        warnings.append(seq.note)
     if seq.detection_rate < 0.6:
         warnings.append(
             f"선수 인식률이 낮습니다({seq.detection_rate:.0%}). 선수 전신이 화면에 크게 나오도록 찍어 주세요."
@@ -159,8 +185,8 @@ def analyze_spike(seq: PoseSequence) -> SpikeAnalysis:
     wrist = seq.joint(f"{p}_wrist")
     mid_sh = midpoint(seq.joint("l_shoulder"), seq.joint("r_shoulder"))
     mid_hip = midpoint(seq.joint("l_hip"), seq.joint("r_hip"))
-    torso = float(np.median(dist(mid_sh, mid_hip)))
-    leg = float(np.median(dist(seq.joint("l_hip"), seq.joint("l_knee")) + dist(seq.joint("l_knee"), seq.joint("l_ankle"))))
+    scale = body_scale(seq)
+    torso = float(np.median(scale))
     knees = _knee_angles(seq)
     metrics: list[Metric] = []
 
@@ -186,7 +212,7 @@ def analyze_spike(seq: PoseSequence) -> SpikeAnalysis:
         direction = np.sign(mid_hip[ph.takeoff, 0] - mid_hip[0, 0]) or 1.0
         a = max(0, ph.load - int(0.4 * fps))
         wrists_x = (seq.joint("l_wrist")[:, 0] + seq.joint("r_wrist")[:, 0]) / 2
-        behind = -(wrists_x[a:ph.takeoff + 1] - mid_hip[a:ph.takeoff + 1, 0]) * direction / torso
+        behind = -(wrists_x[a:ph.takeoff + 1] - mid_hip[a:ph.takeoff + 1, 0]) * direction / scale[a:ph.takeoff + 1]
         v = float(behind.max())
         st = _grade(v, (0.3, 9), (0.05, 9))
         fb = ("도약 전 두 팔을 뒤로 크게 젖혀 점프에 반동을 잘 활용했습니다." if st == "good"
@@ -201,14 +227,12 @@ def analyze_spike(seq: PoseSequence) -> SpikeAnalysis:
 
     # 3) 점프 높이(발 들림 / 다리 길이)
     if ph.takeoff is not None:
-        ankle_y = np.maximum(seq.joint("l_ankle")[:, 1], seq.joint("r_ankle")[:, 1])
-        ground = np.percentile(ankle_y, 90)
-        v = float((ground - ankle_y[ph.peak]) / leg)
-        st = _grade(v, (0.30, 9), (0.18, 9))
-        fb = (f"발이 다리 길이의 {v:.0%}만큼 떠올라 점프 높이가 좋습니다." if st == "good"
-              else f"발이 다리 길이의 {v:.0%}만큼 떠올랐습니다. 점프 높이를 더 키울 여지가 있습니다.")
+        v = float(ankle_lift(seq)[ph.peak])
+        st = _grade(v, (0.45, 9), (0.27, 9))
+        fb = (f"발이 몸통 길이의 {v:.0%}만큼 떠올라 점프 높이가 좋습니다." if st == "good"
+              else f"발이 몸통 길이의 {v:.0%}만큼 떠올랐습니다. 점프 높이를 더 키울 여지가 있습니다.")
         metrics.append(Metric(
-            "jump_height", "점프 높이", v * 100, "% (다리 길이 대비)", st, "30% 이상", fb,
+            "jump_height", "점프 높이", v * 100, "% (몸통 길이 대비)", st, "45% 이상", fb,
             "도움닫기 마지막 스텝을 길고 빠르게 가져가고, 무릎 굽힘과 팔 스윙을 동시에 써서 위로 뛰세요. "
             "평소 스쿼트 점프·박스 점프로 하체 탄력을 키우면 좋습니다.",
             ph.peak, 4,
@@ -216,7 +240,7 @@ def analyze_spike(seq: PoseSequence) -> SpikeAnalysis:
 
     # 4) 타점 전 '활 당기기' 자세: 때리는 팔꿈치가 어깨 높이 이상
     if ph.takeoff is not None and ph.contact > ph.takeoff:
-        lift = (shoulder[ph.takeoff:ph.contact, 1] - elbow[ph.takeoff:ph.contact, 1]) / torso
+        lift = (shoulder[ph.takeoff:ph.contact, 1] - elbow[ph.takeoff:ph.contact, 1]) / scale[ph.takeoff:ph.contact]
         i = ph.takeoff + int(np.argmax(lift))
         v = float(lift.max())
         st = _grade(v, (0.1, 9), (-0.05, 9))
@@ -284,4 +308,29 @@ def analyze_spike(seq: PoseSequence) -> SpikeAnalysis:
             int(i), 1,
         ))
 
-    return SpikeAnalysis(hitting_arm=side, phases=ph, metrics=metrics, warnings=warnings)
+    # 촬영 방향·인식 품질에 따른 신뢰도
+    a0 = ph.takeoff if ph.takeoff is not None else 0
+    a1 = ph.landing if ph.landing is not None else len(seq) - 1
+    view = camera_view(seq, slice(a0, a1 + 1))
+    angle_keys = {"knee_load", "arm_backswing", "elbow_cocking", "elbow_contact", "arm_reach", "landing_knee"}
+    if view != "side":
+        warnings.append(
+            "측면이 아닌 방향(정면·후면·대각선)에서 찍혀 팔·무릎 각도가 실제와 다르게 보일 수 있습니다. "
+            "각도 지표는 참고용으로 보세요. 정확한 분석을 위해 네트와 나란한 옆쪽에서 찍어 주세요."
+        )
+    arm_ids = [f"{p}_shoulder", f"{p}_elbow", f"{p}_wrist"]
+    # 측면이 아니면 화면 속 높이·시점이 원근 때문에 왜곡된다: 점프 높이·타이밍·착지도 참고용
+    depth_keys = {"jump_height", "contact_timing", "landing_knee"}
+    for m in metrics:
+        if m.key == "jump_height" and m.value is not None and m.value > 150:
+            m.status = "unknown"
+            m.feedback = "선수가 카메라에서 멀어지며 점프해 점프 높이를 측정할 수 없었습니다."
+        low = view != "side" and (m.key in angle_keys or m.key in depth_keys)
+        if m.frame is not None and m.key in angle_keys:
+            from .pose import LM
+            v = seq.visibility[m.frame, [LM[j] for j in arm_ids]]
+            if seq.detected[m.frame] and v.min() < 0.5 and m.key in ("elbow_contact", "arm_reach", "elbow_cocking"):
+                low = True
+        if low:
+            m.confidence = "low"
+    return SpikeAnalysis(hitting_arm=side, phases=ph, metrics=metrics, warnings=warnings, view=view)

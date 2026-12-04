@@ -21,7 +21,8 @@ def main(argv=None) -> int:
     print("\n[측정값]")
     for m in r["metrics"]:
         val = "-" if m["value"] is None else m["value"]
-        print(f"  {STATUS[m['status']]} {m['name']}: {val} {m['unit']}  (권장 {m['reference']})")
+        low = "  ※참고용" if m["confidence"] == "low" else ""
+        print(f"  {STATUS[m['status']]} {m['name']}: {val} {m['unit']}  (권장 {m['reference']}){low}")
     print("\n[잘하고 있는 점]")
     for s in r["strengths"] or ["(아직 없음)"]:
         print(f"  • {s}")
