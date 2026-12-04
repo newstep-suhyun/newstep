@@ -152,7 +152,7 @@ async function upload(file) {
   }
   app.replaceChildren(fromTemplate("tpl-progress"));
   try {
-    // 큰 영상도 올라가도록 8MB씩 나눠 보내고, 끊기면 받은 곳부터 이어서 보낸다
+    // 큰 영상도 올라가도록 4MB씩 나눠 보내고, 끊기면 받은 곳부터 이어서 보낸다
     let { res, body } = await api("api/uploads", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ filename: file.name || "video.mp4", size: file.size }),

@@ -71,7 +71,7 @@ python -m volleycoach 내_스파이크.mp4 -o out --coach claude   # AI 코치 (
 
 ### 구성
 - 서버 `volleycoach/server.py` (FastAPI): 업로드 → 백그라운드 분석(한 번에 하나) → 진행률·결과 API
-  - `POST /api/uploads` → `PUT /api/uploads/{id}?offset=` (8MB 조각) → `POST /api/uploads/{id}/complete` 조각 업로드(200MB 이하, 이어 올리기)
+  - `POST /api/uploads` → `PUT /api/uploads/{id}?offset=` (4MB 조각) → `POST /api/uploads/{id}/complete` 조각 업로드(200MB 이하, 이어 올리기)
   - `POST /api/analyze` 작은 영상 한 번에 업로드 · `GET /api/jobs/{id}` 진행/결과 · `GET /api/jobs/{id}/images/{name}` 장면 이미지
   - 원본 영상은 분석이 끝나면 바로 삭제, 결과는 최근 50개만 보관 (`backend/data/`)
   - 15초보다 긴 영상은 앞 15초만, 60fps 영상은 30fps로 솎아서 분석

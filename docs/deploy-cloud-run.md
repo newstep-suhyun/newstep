@@ -90,6 +90,38 @@ gcloud run services update spike-coach --region asia-northeast3 --execution-envi
 - 보관된 결과는 콘솔 **Cloud Storage → 버킷**에서 볼 수 있고, 지우려면 거기서 폴더를 삭제합니다.
 - 한 번 설정하면 나중에 `gcloud run deploy`로 새 버전을 올려도 유지됩니다.
 
+## 5. 쉬운 주소 만들기 (Firebase Hosting, 무료)
+`https://spike-coach-66647738189.asia-northeast3.run.app` 대신 **`https://원하는이름.web.app`** 으로 접속하게 합니다.
+Firebase Hosting이 받은 요청을 그대로 Cloud Run 서버로 넘겨 줍니다. 기존 run.app 주소도 계속 됩니다.
+
+1. https://console.firebase.google.com 접속 → **프로젝트 추가(Firebase 시작하기)** →
+   이름 입력란 아래 **"Google Cloud 프로젝트에 Firebase 추가"** 에서 기존 프로젝트(volley-check) 선택 → 계속
+   (Google 애널리틱스는 꺼도 됩니다)
+2. Cloud Shell에서 최신 코드를 받고 서버를 다시 배포 (Firebase용 변경 포함):
+   ```bash
+   cd ~/newstep && git pull && cd backend
+   ```
+   그다음 2단계의 `gcloud run deploy ...` 명령을 다시 실행
+3. Firebase 로그인 (화면의 주소를 열어 Google 계정으로 승인 → 받은 코드를 붙여넣기):
+   ```bash
+   cd ~/newstep/firebase && firebase login --no-localhost
+   ```
+4. 원하는 이름으로 사이트 만들기 (영문 소문자·숫자·하이픈, 다른 사람이 쓰는 이름이면 다른 이름으로):
+   ```bash
+   PROJECT=$(gcloud config get-value project); SITE=volley-coach
+   ```
+   ```bash
+   firebase hosting:sites:create $SITE --project $PROJECT
+   ```
+   ```bash
+   firebase target:apply hosting coach $SITE --project $PROJECT && firebase deploy --only hosting --project $PROJECT
+   ```
+5. `Hosting URL: https://volley-coach.web.app` 이 나오면 끝. 이 주소를 공유하세요.
+
+- 쿠키 이름이 바뀌어서 이미 접속했던 기기는 접속 코드를 한 번 다시 입력해야 합니다.
+- 앞으로 서버 새 버전은 2단계 `gcloud run deploy`만 하면 되고, Firebase는 다시 할 필요가 없습니다.
+- `firebase: command not found` 가 나오면 `npm install -g firebase-tools` 후 다시 하세요.
+
 ## 운영
 - **접속 코드 바꾸기** (기존 기기들은 새 코드를 다시 입력해야 함):
   ```bash
@@ -106,7 +138,7 @@ gcloud run services update spike-coach --region asia-northeast3 --execution-envi
   `ANTHROPIC_API_KEY`를 Secret Manager로 연결합니다(그때 안내 예정). 키를 명령어나 채팅에 직접 붙여넣지 마세요.
 
 ## 기술 메모
-- 영상은 8MB 조각으로 나눠 올립니다(Cloud Run 요청 한도 32MB 회피, 끊기면 이어 올림).
+- 영상은 4MB 조각으로 나눠 올립니다(Cloud Run 요청 한도 32MB 회피, 끊기면 이어 올림).
 - 접속 코드는 서버에 환경 변수로만 있고, 브라우저에는 코드에서 만든 서명 쿠키(30일, HttpOnly)만 저장됩니다.
   잘못된 코드는 IP당 1분에 10번까지만 시도할 수 있습니다.
 - 컨테이너: `backend/Dockerfile` (Python 3.13, MediaPipe 모델을 이미지에 포함)

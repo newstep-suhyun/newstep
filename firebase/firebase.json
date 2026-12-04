@@ -1,0 +1,9 @@
+{
+  "hosting": {
+    "target": "coach",
+    "public": "public",
+    "rewrites": [
+      { "source": "**", "run": { "serviceId": "spike-coach", "region": "asia-northeast3" } }
+    ]
+  }
+}

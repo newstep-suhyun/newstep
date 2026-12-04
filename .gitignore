@@ -7,3 +7,5 @@ out/
 *.mp4
 *.mov
 backend/data/
+.firebaserc
+.firebase/

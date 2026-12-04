@@ -35,7 +35,7 @@ IMAGE_NAME = re.compile(r"^[a-z_]+\.jpg$")
 KEEP_JOBS = 50          # 오래된 분석 결과는 이 개수만 남기고 삭제
 CHUNK_MAX = 10 * 1024 * 1024   # 나눠 올리기 한 조각 최대 크기 (Cloud Run 요청 한도 32MB 아래)
 UPLOAD_TTL = 3600       # 끝내지 않은 업로드는 1시간 뒤 정리
-COOKIE = "spikecoach_access"
+COOKIE = "__session"   # Firebase Hosting을 거칠 때 전달되는 유일한 쿠키 이름
 RESULT_FILES = ("coach.json", "report.json")   # report.json을 마지막에 복사: 있으면 보관 완료
 
 
@@ -228,7 +228,7 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
         jobs.dir(job_id).mkdir(parents=True)
         (jobs.dir(job_id) / "upload.part").touch()
         jobs.write(job_id, state="uploading", size=size, ext=ext, created=time.time())
-        return {"upload_id": job_id, "chunk_size": 8 * 1024 * 1024}
+        return {"upload_id": job_id, "chunk_size": 4 * 1024 * 1024}   # Firebase Hosting 경유 시 요청당 60초 제한 → 작은 조각
 
     @app.put("/api/uploads/{job_id}")
     async def upload_chunk(request: Request, job_id: str, offset: int):
