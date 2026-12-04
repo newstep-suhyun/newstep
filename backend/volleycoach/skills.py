@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from .block import analyze_block
 from .receive import analyze_receive
+from .setting import analyze_set
 from .serve import KIND_NAME, analyze_serve
 from .spike import analyze_spike
 
@@ -10,6 +12,8 @@ SKILLS = {
     "spike": {"name": "스파이크", "analyze": analyze_spike},
     "serve": {"name": "서브", "analyze": analyze_serve},
     "receive": {"name": "리시브", "analyze": analyze_receive},
+    "block": {"name": "블로킹", "analyze": analyze_block},
+    "toss": {"name": "토스", "analyze": analyze_set},
 }
 DEFAULT = "spike"
 

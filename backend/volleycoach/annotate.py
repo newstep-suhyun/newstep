@@ -33,12 +33,17 @@ METRIC_DRAW = {
     "receive_ready_knee": ("knee", "Knee"),
     "receive_contact_knee": ("knee", "Knee"),
     "receive_platform": ("elbow", "Elbow"),
+    "block_knee": ("knee", "Knee"),
+    "block_arms": ("elbow", "Elbow"),
+    "block_landing": ("knee", "Knee"),
+    "set_elbow": ("elbow", "Elbow"),
+    "set_extension": ("elbow", "Elbow"),
 }
 
 
 def highlight_bones(analysis: SpikeAnalysis) -> set[tuple[str, str]]:
     """노란색으로 강조할 뼈: 때리는 팔. 리시브는 두 팔(플랫폼)."""
-    sides = ["l", "r"] if analysis.skill == "receive" else [analysis.hitting_arm[0]]
+    sides = ["l", "r"] if analysis.skill in ("receive", "block", "toss") else [analysis.hitting_arm[0]]
     return {b for q in sides for b in ((f"{q}_shoulder", f"{q}_elbow"), (f"{q}_elbow", f"{q}_wrist"))}
 
 

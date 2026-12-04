@@ -80,7 +80,7 @@ def analyze_player(video_path: str | Path, out_dir: str | Path, choice: int = 0,
     if precise and point is None:
         # 후보 선수: 점프 최고점 근처에서 그 선수 위치를 시작점으로 삼아 고정밀로 다시 따라간다
         cand = rank_candidates(saved["detections"], fps, w, h)[choice]
-        key = {"serve": arm_action_frame, "receive": platform_frame}.get(skill, lambda c: c["peak"])(cand)
+        key = {"serve": arm_action_frame, "toss": arm_action_frame, "receive": platform_frame}.get(skill, lambda c: c["peak"])(cand)
         f = min(cand["track"], key=lambda k: abs(k - key))
         cx, cy = _center_scale(cand["track"][f][0])[0]
         point = (f, cx / w, cy / h)

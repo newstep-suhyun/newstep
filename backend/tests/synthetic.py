@@ -182,3 +182,64 @@ def make_receive(good: bool = True, fps: float = 30.0, n: int = 55) -> PoseSeque
         pts[i, 7] = pts[i, 8] = sh + [-12, -55]
     return PoseSequence(points=pts, visibility=np.ones((n, 33)), detected=np.ones(n, bool),
                         fps=fps, width=1280, height=720)
+
+
+def _two_arm_pose(n, knee, hip_x, air, lean, upper, fore, fps, ears=True):
+    """두 팔을 같이 쓰는 동작(블로킹·토스)용: 두 팔이 같은 방향으로 움직인다. 선수는 +x 쪽을 본다."""
+    knee_a = np.radians(_lerp_keys(knee, n))
+    hx, ln = _lerp_keys(hip_x, n), _lerp_keys(lean, n)
+    up, fo = _lerp_keys(upper, n), _lerp_keys(fore, n)
+    pts = np.zeros((n, 33, 2))
+    for i in range(n):
+        d = 2 * THIGH * np.sin(knee_a[i] / 2)
+        ankle = np.array([hx[i], GROUND - air[i]])
+        hip = ankle - [0, d]
+        knee_pt = (hip + ankle) / 2 + [THIGH * np.cos(knee_a[i] / 2), 0]
+        lx = ln[i] * TORSO
+        sh = hip + [lx, -np.sqrt(max(TORSO ** 2 - lx ** 2, 1.0))]
+        el = sh + UPPER * _dir(up[i])
+        wr = el + FORE * _dir(fo[i])
+        J = {"nose": sh + [15, -60], "l_shoulder": sh, "r_shoulder": sh, "l_elbow": el, "r_elbow": el,
+             "l_wrist": wr, "r_wrist": wr, "l_hip": hip, "r_hip": hip, "l_knee": knee_pt, "r_knee": knee_pt,
+             "l_ankle": ankle, "r_ankle": ankle}
+        for name, p in J.items():
+            pts[i, LM[name]] = p
+        pts[i, 7] = pts[i, 8] = sh + [-12, -55]
+    return PoseSequence(points=pts, visibility=np.ones((n, 33)), detected=np.ones(n, bool),
+                        fps=fps, width=1280, height=720)
+
+
+def make_block(good: bool = True, fps: float = 30.0, n: int = 50) -> PoseSequence:
+    """가상 블로킹(네트는 +x 쪽). 0~12 준비, 17 앉기, 20 도약, 26 최고점, 32 착지."""
+    air = np.zeros(n)
+    h = 80.0 if good else 30.0
+    for i in range(20, 33):
+        u = (i - 20) / 12
+        air[i] = h * 4 * u * (1 - u)
+    if good:
+        knee = {0: 160, 12: 160, 17: 120, 20: 168, 32: 168, 35: 130, 42: 160, 49: 165}
+        hip_x = {0: 600, 49: 600}
+        upper = {0: 2.0, 12: 2.0, 20: np.pi - 0.4, 26: np.pi - 0.35, 32: 2.0, 49: 1.0}
+        fore = {0: np.pi - 0.2, 12: np.pi - 0.2, 20: np.pi - 0.35, 26: np.pi - 0.35, 32: 2.2, 49: 1.0}
+    else:
+        knee = {0: 168, 12: 168, 17: 160, 20: 170, 32: 170, 35: 170, 49: 170}
+        hip_x = {0: 600, 20: 600, 32: 820, 49: 820}
+        upper = {0: 0.3, 12: 0.3, 20: 2.6, 26: np.pi - 0.05, 32: 1.0, 49: 0.3}
+        fore = {0: 0.3, 12: 0.3, 20: 3.4, 26: np.pi + 1.4, 32: 1.0, 49: 0.3}
+    return _two_arm_pose(n, knee, hip_x, air, {0: 0.05, 49: 0.05}, upper, fore, fps)
+
+
+def make_set(good: bool = True, fps: float = 30.0, n: int = 45) -> PoseSequence:
+    """가상 토스(+x 쪽을 보고 받아 앞으로 보냄). 4~12 준비, 20 공 받기, 26 팔 다 뻗음."""
+    air = np.zeros(n)
+    if good:
+        knee = {0: 160, 12: 150, 20: 140, 26: 168, 44: 168}
+        lean = {0: 0.05, 44: 0.05}
+        upper = {0: 1.0, 12: 1.4, 17: 1.7, 20: 1.75, 26: np.pi - 0.5, 34: np.pi - 0.5, 44: 1.0}
+        fore = {0: 2.0, 12: 2.6, 17: np.pi - 0.15, 20: np.pi - 0.1, 26: np.pi - 0.45, 34: np.pi - 0.45, 44: 1.0}
+    else:
+        knee = {0: 165, 44: 165}
+        lean = {0: 0.2, 20: 0.5, 44: 0.3}
+        upper = {0: 1.0, 12: 1.2, 17: 2.2, 20: 2.3, 26: 2.45, 34: 2.45, 44: 1.0}
+        fore = {0: 2.0, 12: 2.4, 17: 2.6, 20: 2.6, 26: 3.25, 34: 3.25, 44: 1.0}
+    return _two_arm_pose(n, knee, {0: 600, 44: 600}, air, lean, upper, fore, fps)

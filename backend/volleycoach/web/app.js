@@ -17,8 +17,14 @@ const SKILLS = {
     tips: [["옆에서", " 공이 오는 방향과 직각인 옆쪽, 5~10m 떨어져서"], ["전신이", " 발끝부터 머리까지 화면에 들어오게"],
       ["공이 오기 전부터 받은 뒤까지", " 준비 자세 → 받기 → 마무리 한 번"], ["카메라 고정", " 삼각대나 벤치 위에 세워서"]],
     span: "준비 자세부터 마무리까지", arms: "노란 선이 두 팔(플랫폼)이에요." },
-  block: { name: "블로킹", ready: false },
-  toss: { name: "토스", ready: false },
+  block: { name: "블로킹", ready: true, hint: "5~15초, 블로킹 한 번 · 200MB 이하",
+    tips: [["옆에서", " 네트와 나란한 방향, 5~10m 떨어져서"], ["전신과 네트 위가", " 발끝부터 뻗은 손끝까지 화면에 들어오게"],
+      ["준비 자세부터 착지까지", " 한 번의 블로킹"], ["카메라 고정", " 삼각대나 벤치 위에 세워서"]],
+    span: "준비 자세부터 착지까지", arms: "노란 선이 두 팔이에요." },
+  toss: { name: "토스", ready: true, hint: "5~15초, 토스 한 번 · 200MB 이하",
+    tips: [["옆에서", " 토스를 보내는 방향과 나란한 옆쪽, 5~10m 떨어져서"], ["전신과 손 위가", " 발끝부터 머리 위 손끝까지 화면에 들어오게"],
+      ["공이 오기 전부터 보낸 뒤까지", " 준비 → 받기 → 팔 뻗기 한 번"], ["카메라 고정", " 삼각대나 벤치 위에 세워서"]],
+    span: "준비부터 팔 뻗기까지", arms: "노란 선이 두 팔이에요." },
 };
 const SKILL_KEY = "spikecoach.skill";
 const skillOf = (k) => SKILLS[k] || SKILLS.spike;
@@ -583,7 +589,7 @@ function renderResult(id, data, stored = false) {
     el("section", { class: "card summary" },
       el("h2", {}, "코치 총평"),
       el("p", {}, coach.summary),
-      el("div", { class: "meta" }, el("b", {}, report.skill_name || skillOf(report.skill).name), report.skill === "receive" ? "" : ` · 때리는 팔: ${arm}`, contactT != null ? ` · ${report.skill === "receive" ? "공 받는 순간" : "타점"} ${contactT}초` : "",
+      el("div", { class: "meta" }, el("b", {}, report.skill_name || skillOf(report.skill).name), skillOf(report.skill).arms ? "" : ` · 때리는 팔: ${arm}`, contactT != null ? ` · ${(report.phase_order || []).find((p) => p.key === "contact")?.label || "타점"} ${contactT}초` : "",
         when ? ` · ${when}` : "", report.precise ? " · 🔍 고정밀" : "",
         stored ? el("span", { class: "saved" }, "✓ 이 기기에 저장됨") : null)),
 

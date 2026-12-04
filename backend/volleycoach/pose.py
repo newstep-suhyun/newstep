@@ -469,6 +469,9 @@ def sequence_for(cand: dict, fps: float, width: int, height: int, prefix: str = 
     if skill == "serve":
         center = arm_action_frame(cand)
         start, end = max(cand["s0"], center - int(2.2 * fps)), min(cand["s1"], center + int(1.6 * fps))
+    elif skill == "toss":
+        center = arm_action_frame(cand)
+        start, end = max(cand["s0"], center - int(1.6 * fps)), min(cand["s1"], center + int(1.0 * fps))
     elif skill == "receive":
         center = platform_frame(cand)
         start, end = max(cand["s0"], center - int(1.6 * fps)), min(cand["s1"], center + int(1.2 * fps))
@@ -477,7 +480,7 @@ def sequence_for(cand: dict, fps: float, width: int, height: int, prefix: str = 
         start, end = max(cand["s0"], peak - int(1.5 * fps)), min(cand["s1"], peak + int(1.2 * fps))
     pts, vis, det = _track_arrays(t, start, end)
     note = f"{prefix} ({start / fps:.1f}~{end / fps:.1f}초 구간)." if prefix else ""
-    if cand["jump"] < 0.15 and skill == "spike":
+    if cand["jump"] < 0.15 and skill in ("spike", "block"):
         note = (note + " 뚜렷한 점프를 찾지 못했습니다.").strip()
     return PoseSequence(points=smooth(pts), visibility=vis, detected=det, fps=fps,
                         width=width, height=height, offset=start, note=note)
