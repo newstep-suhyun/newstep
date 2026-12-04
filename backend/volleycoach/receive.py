@@ -32,14 +32,19 @@ def find_receive_phases(seq: PoseSequence) -> tuple[Phases, list[str]]:
     hands = (lw + rw) / 2
     joined = np.linalg.norm(lw - rw, axis=1) / scale
     reach = np.linalg.norm(hands - sh, axis=1) / scale
-    below = (hands[:, 1] > sh[:, 1]).astype(float)
+    below = (hands[:, 1] > sh[:, 1] - 0.3 * scale).astype(float)    # 어깨 높이로 앞으로 뻗어 받는 경우 포함
     straight = np.clip((_elbows(seq) - 90) / 90, 0, 1)
-    score = below * (reach - joined) * (0.5 + 0.5 * straight)
+    score = below * (reach - joined - 2 * np.maximum(joined - 0.4, 0)) * (0.5 + 0.5 * straight)
     best = float(score.max())
     # 플랫폼 자세가 이어지는 동안 몸이 가장 낮은 순간(공 밑으로 들어간 순간)을 공 받는 순간으로 본다
     hip_y = midpoint(seq.joint("l_hip"), seq.joint("r_hip"))[:, 1] / scale
     ok = score >= 0.7 * best if best > 0 else np.ones(n, bool)
-    ph.contact = int(np.argmax(np.where(ok, hip_y, -np.inf)))
+    low = int(np.argmax(np.where(ok, hip_y, -np.inf)))
+    # 가장 낮게 기다린 뒤, 공이 맞으면서 팔이 위로 밀려 올라가기 시작한다: 0.4초 안에서 손이 가장 빠르게 올라가는 순간
+    up = np.r_[0, -np.diff(hands[:, 1])] / scale
+    e = min(n, low + int(0.4 * fps) + 1)
+    k = low + int(np.argmax(up[low:e])) if e - low >= 2 else low
+    ph.contact = k if up[k] > 0.08 and score[k] > 0 else low
     if best <= 0:
         warnings.append("두 손을 모아 팔을 뻗은 리시브 자세를 찾지 못했습니다. 공을 받는 장면이 잘 보이게 찍어 주세요.")
 

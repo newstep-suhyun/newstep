@@ -543,8 +543,10 @@ def platform_frame(cand: dict) -> int:
     lw, rw = sp[:, LM["l_wrist"]], sp[:, LM["r_wrist"]]
     joined = np.linalg.norm(lw - rw, axis=1) / torso                 # 두 손 사이 거리
     reach = np.linalg.norm((lw + rw) / 2 - sh, axis=1) / torso       # 어깨에서 손까지(팔을 뻗을수록 큼)
-    below = ((lw[:, 1] + rw[:, 1]) / 2 > sh[:, 1]).astype(float)     # 손이 어깨보다 아래
-    return cand["s0"] + int(np.argmax(below * (reach - joined)))
+    # 손이 어깨 높이 근처 아래(앞으로 쭉 뻗어 어깨 높이로 받는 경우 포함)
+    below = ((lw[:, 1] + rw[:, 1]) / 2 > sh[:, 1] - 0.3 * torso).astype(float)
+    score = below * (reach - joined - 2 * np.maximum(joined - 0.4, 0))     # 두 손이 벌어져 있으면 크게 감점
+    return cand["s0"] + int(np.argmax(score))
 
 
 def sequence_for(cand: dict, fps: float, width: int, height: int, prefix: str = "", skill: str = "spike") -> PoseSequence:
