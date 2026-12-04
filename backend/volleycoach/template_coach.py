@@ -225,8 +225,8 @@ def template_feedback(report: dict, max_improvements: int = 3) -> CoachFeedback:
     total = sum(m["status"] != "unknown" for m in metrics)
     if improvements and improvements[0].confidence == "low":
         # 확실한 지적이 없으면 단정하지 않는다
-        summary = (rng.choice(SUMMARY_OPEN).format(good=len(strengths), total=total) + " " if strengths else "") + \
-            "다만 측면 영상이 아니라서 고칠 점을 확실히 고르기 어렵습니다. 아래 개선점은 참고로 보고, " \
+        summary = (rng.choice(SUMMARY_OPEN).format(good=len(strengths), total=total) + " 다만 " if strengths else "") + \
+            "측면 영상이 아니라서 고칠 점을 확실히 고르기 어렵습니다. 아래 개선점은 참고로 보고, " \
             "옆에서 찍은 영상으로 다시 확인해 보세요."
         focus = f"옆에서 찍은 영상으로 다시 분석해 보세요. 그 전에 연습한다면 '{improvements[0].how_to_fix}'를 의식해 보세요."
     elif improvements:

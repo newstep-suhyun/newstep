@@ -285,7 +285,7 @@ function renderResult(id, data, stored = false) {
 
   const notes = [...(report.warnings || [])];
 
-  app.replaceChildren(
+  app.replaceChildren(...[
     el("section", { class: "card summary" },
       el("h2", {}, "코치 총평"),
       el("p", {}, coach.summary),
@@ -320,7 +320,7 @@ function renderResult(id, data, stored = false) {
     el("div", { class: "actions" },
       el("button", { class: "btn ghost", type: "button", onclick: (e) => exportHtml(data, e.currentTarget) }, "⬇ 파일로 저장"),
       el("a", { class: "btn", href: "#/" }, "새 영상 분석하기")),
-  );
+  ].filter(Boolean));   // 빈 섹션(null)이 "null" 글자로 보이지 않게
 }
 
 // ---------- 파일로 저장: 사진까지 들어간 HTML 한 파일 (어느 기기에서나 브라우저로 열림, 카톡 등으로 공유 가능) ----------
