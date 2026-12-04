@@ -74,3 +74,62 @@ def test_serves_web_app(client):
     r = client.get("/")
     assert r.status_code == 200 and "스파이크 코치" in r.text
     assert client.get("/manifest.webmanifest").status_code == 200
+
+
+def chunked_upload(client, data: bytes, chunk: int = 4):
+    r = client.post("/api/uploads", json={"filename": "spike.mov", "size": len(data)})
+    assert r.status_code == 200, r.text
+    uid = r.json()["upload_id"]
+    off = 0
+    while off < len(data):
+        r = client.put(f"/api/uploads/{uid}?offset={off}", content=data[off:off + chunk])
+        assert r.status_code == 200, r.text
+        off = r.json()["received"]
+    return uid, client.post(f"/api/uploads/{uid}/complete")
+
+
+def test_chunked_upload_with_resume(client):
+    data = b"fake video bytes 123"
+    r = client.post("/api/uploads", json={"filename": "a.mp4", "size": len(data)})
+    uid = r.json()["upload_id"]
+    assert client.put(f"/api/uploads/{uid}?offset=0", content=data[:8]).json()["received"] == 8
+    # 같은 조각을 다시 보내면(재시도) 현재 위치를 알려 준다
+    r = client.put(f"/api/uploads/{uid}?offset=0", content=data[:8])
+    assert r.status_code == 409 and r.json()["received"] == 8
+    # 다 올리기 전에 완료하면 거절
+    assert client.post(f"/api/uploads/{uid}/complete").status_code == 400
+    client.put(f"/api/uploads/{uid}?offset=8", content=data[8:])
+    job = client.post(f"/api/uploads/{uid}/complete").json()["job_id"]
+    assert wait(client, job)["state"] == "done"
+
+
+def test_chunked_upload_limits(client):
+    assert client.post("/api/uploads", json={"filename": "a.exe", "size": 10}).status_code == 400
+    assert client.post("/api/uploads", json={"filename": "a.mp4", "size": 10**12}).status_code == 413
+    uid = client.post("/api/uploads", json={"filename": "a.mp4", "size": 4}).json()["upload_id"]
+    assert client.put(f"/api/uploads/{uid}?offset=0", content=b"12345").status_code == 400
+    assert client.get(f"/api/jobs/{uid}").status_code == 404     # 업로드 중인 건 결과 아님
+
+
+def test_access_code(tmp_path, monkeypatch):
+    monkeypatch.setattr(server, "analyze_video", fake_analyze)
+    c = TestClient(server.create_app(data_dir=tmp_path, access_code="spike2026"))
+    assert c.get("/api/session").json() == {"needs_code": True, "ok": False, "max_upload_mb": 200}
+    assert c.post("/api/uploads", json={"filename": "a.mp4", "size": 4}).status_code == 401
+    assert c.post("/api/analyze", files={"video": ("a.mp4", b"x", "video/mp4")}).status_code == 401
+    assert c.post("/api/login", json={"code": "wrong"}).status_code == 401
+    assert c.post("/api/login", json={"code": "spike2026"}).status_code == 200
+    assert c.get("/api/session").json()["ok"] is True
+    uid, r = chunked_upload(c, b"fake video")
+    assert r.status_code == 200 and wait(c, r.json()["job_id"])["state"] == "done"
+    # 다른 기기(쿠키 없음)는 결과·이미지 접근 불가
+    other = TestClient(c.app)
+    assert other.get(f"/api/jobs/{uid}").status_code == 401
+    assert other.get(f"/api/jobs/{uid}/images/contact.jpg").status_code == 401
+    assert other.get("/").status_code == 200      # 화면 자체는 열림 (코드 입력 화면)
+
+
+def test_login_rate_limit(tmp_path):
+    c = TestClient(server.create_app(data_dir=tmp_path, access_code="abc"))
+    codes = [c.post("/api/login", json={"code": "x"}).status_code for _ in range(12)]
+    assert codes[-1] == 429

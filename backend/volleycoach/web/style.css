@@ -115,3 +115,7 @@ dialog#viewer::backdrop { background: rgba(0,0,0,.8); }
 dialog#viewer img { display: block; max-width: 96vw; max-height: 82vh; }
 dialog#viewer p { color: #fff; margin: 0; padding: .6rem .9rem; }
 dialog#viewer .close { position: absolute; right: .5rem; top: .5rem; background: rgba(0,0,0,.6); color: #fff; border: 0; border-radius: 50%; width: 2.2rem; height: 2.2rem; font-size: 1.1rem; cursor: pointer; }
+
+.login form { display: flex; gap: .5rem; margin-top: 1rem; }
+.login input { flex: 1; min-width: 0; font: inherit; padding: .75rem .9rem; border: 1.5px solid #cbd2e1; border-radius: 12px; }
+.login input:focus { outline: 2px solid var(--blue); border-color: transparent; }

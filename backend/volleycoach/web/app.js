@@ -5,6 +5,17 @@ const HISTORY_KEY = "spikecoach.history";
 const PHASES = [["load", "1. 도약 준비"], ["takeoff", "2. 도약"], ["contact", "3. 타점"], ["landing", "4. 착지"]];
 const STATUS_TEXT = { good: "좋음", ok: "보통", improve: "개선 필요", unknown: "측정 불가" };
 let pollTimer = null;
+let session = { needs_code: false, ok: true, max_upload_mb: 200 };
+
+class NeedCode extends Error {}
+
+async function api(path, options = {}) {
+  const res = await fetch(path, { credentials: "same-origin", ...options });
+  let body = {};
+  try { body = await res.json(); } catch {}
+  if (res.status === 401 && session.needs_code) throw new NeedCode();
+  return { res, body };
+}
 
 // ---------- 작은 도우미 ----------
 function el(tag, attrs = {}, ...children) {
@@ -38,10 +49,35 @@ function forget(id) {
 // ---------- 라우팅: #/ 또는 #/job/<id> ----------
 function route() {
   clearTimeout(pollTimer);
-  const m = location.hash.match(/^#\/job\/([0-9a-f]{32})$/);
-  if (m) showJob(m[1]);
-  else showHome();
   window.scrollTo(0, 0);
+  if (session.needs_code && !session.ok) return showLogin();
+  const m = location.hash.match(/^#\/job\/([0-9a-f]{32})$/);
+  if (m) showJob(m[1]).catch(handleError);
+  else showHome();
+}
+
+function handleError(e) {
+  if (e instanceof NeedCode) { session.ok = false; return showLogin(); }
+  console.error(e);
+  showError("문제가 생겼어요. 잠시 후 다시 시도해 주세요.");
+}
+
+// ---------- 접속 코드 ----------
+function showLogin() {
+  app.replaceChildren(fromTemplate("tpl-login"));
+  const form = document.getElementById("login-form"), err = document.getElementById("login-error");
+  document.getElementById("code").focus();
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    err.hidden = true;
+    const { res, body } = await fetch("api/login", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: document.getElementById("code").value }),
+    }).then(async (r) => ({ res: r, body: await r.json().catch(() => ({})) }))
+      .catch(() => ({ res: { ok: false }, body: { error: "서버에 연결하지 못했어요." } }));
+    if (res.ok) { session.ok = true; route(); }
+    else { err.textContent = body.error || "접속 코드가 맞지 않아요."; err.hidden = false; }
+  });
 }
 window.addEventListener("hashchange", route);
 
@@ -68,32 +104,46 @@ function showHome() {
   }
 }
 
-function upload(file) {
+async function upload(file) {
   const err = document.getElementById("upload-error");
+  const limit = session.max_upload_mb || 200;
   if (!file.type.startsWith("video/") && !/\.(mp4|mov|m4v|webm|avi|3gp|mkv)$/i.test(file.name)) {
     err.textContent = "영상 파일만 올릴 수 있어요."; err.hidden = false; return;
   }
-  if (file.size > 200 * 1024 * 1024) {
-    err.textContent = "영상이 너무 커요. 200MB 이하로 올려 주세요."; err.hidden = false; return;
+  if (file.size > limit * 1024 * 1024) {
+    err.textContent = `영상이 너무 커요. ${limit}MB 이하로 올려 주세요.`; err.hidden = false; return;
   }
   app.replaceChildren(fromTemplate("tpl-progress"));
-  const form = new FormData();
-  form.append("video", file);
-  const xhr = new XMLHttpRequest();
-  xhr.open("POST", "api/analyze");
-  xhr.upload.onprogress = (e) => {
-    if (e.lengthComputable) setProgress(`업로드 중… ${Math.round((e.loaded / e.total) * 100)}%`, (e.loaded / e.total) * 0.05);
-  };
-  xhr.onload = () => {
-    let body = {};
-    try { body = JSON.parse(xhr.responseText); } catch {}
-    if (xhr.status === 200 && body.job_id) {
-      remember(body.job_id);
-      location.hash = `#/job/${body.job_id}`;
-    } else showError(body.error || "업로드에 실패했어요. 잠시 후 다시 시도해 주세요.");
-  };
-  xhr.onerror = () => showError("서버에 연결하지 못했어요. 인터넷(또는 Wi-Fi) 연결을 확인해 주세요.");
-  xhr.send(form);
+  try {
+    // 큰 영상도 올라가도록 8MB씩 나눠 보내고, 끊기면 받은 곳부터 이어서 보낸다
+    let { res, body } = await api("api/uploads", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ filename: file.name || "video.mp4", size: file.size }),
+    });
+    if (!res.ok) return showError(body.error || "업로드를 시작하지 못했어요.");
+    const id = body.upload_id, chunk = body.chunk_size;
+    let offset = 0, failures = 0;
+    while (offset < file.size) {
+      setProgress(`업로드 중… ${Math.round((offset / file.size) * 100)}%`, (offset / file.size) * 0.05);
+      try {
+        ({ res, body } = await api(`api/uploads/${id}?offset=${offset}`, {
+          method: "PUT", headers: { "Content-Type": "application/octet-stream" },
+          body: file.slice(offset, offset + chunk),
+        }));
+      } catch (e) {
+        if (e instanceof NeedCode) throw e;
+        res = { ok: false, status: 0 };
+      }
+      if (res.ok) { offset = body.received; failures = 0; }
+      else if (res.status === 409 && typeof body.received === "number") offset = body.received;
+      else if (res.status === 0 && ++failures < 5) await new Promise((r) => setTimeout(r, 1500 * failures));
+      else return showError(body.error || "업로드가 끊겼어요. 인터넷 연결을 확인하고 다시 올려 주세요.");
+    }
+    ({ res, body } = await api(`api/uploads/${id}/complete`, { method: "POST" }));
+    if (!res.ok) return showError(body.error || "업로드를 마치지 못했어요.");
+    remember(body.job_id);
+    location.hash = `#/job/${body.job_id}`;
+  } catch (e) { handleError(e); }
 }
 
 // ---------- 진행 / 결과 ----------
@@ -118,19 +168,20 @@ async function showJob(id) {
   if (!document.getElementById("stage")) app.replaceChildren(fromTemplate("tpl-progress"));
   let body;
   try {
-    const res = await fetch(`api/jobs/${id}`);
-    body = await res.json();
-    if (res.status === 404) { forget(id); return showError("분석 결과를 찾을 수 없어요. 오래된 결과는 자동으로 지워져요."); }
-    if (!res.ok) throw new Error();
-  } catch {
-    pollTimer = setTimeout(() => showJob(id), 3000);
+    const r = await api(`api/jobs/${id}`);
+    body = r.body;
+    if (r.res.status === 404) { forget(id); return showError("분석 결과를 찾을 수 없어요. 오래된 결과는 자동으로 지워져요."); }
+    if (!r.res.ok) throw new Error();
+  } catch (e) {
+    if (e instanceof NeedCode) throw e;
+    pollTimer = setTimeout(() => showJob(id).catch(handleError), 3000);
     return setProgress("서버 응답을 기다리는 중…", 0.05);
   }
   if (body.state === "done") return renderResult(id, body);
   if (body.state === "error") return showError(body.error);
   const waiting = body.state === "queued" && body.queue_position > 0 ? ` (앞에 ${body.queue_position}개 대기)` : "";
   setProgress(`${body.stage || "분석 중"}…${waiting}`, 0.05 + (body.progress || 0) * 0.95);
-  pollTimer = setTimeout(() => showJob(id), 1000);
+  pollTimer = setTimeout(() => showJob(id).catch(handleError), 1000);
 }
 
 function formatValue(m) {
@@ -221,4 +272,7 @@ function renderResult(id, { report, coach }) {
 
 // ---------- 시작 ----------
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
-route();
+fetch("api/session", { credentials: "same-origin" })
+  .then((r) => r.json()).then((s) => { session = s; })
+  .catch(() => {})
+  .finally(route);

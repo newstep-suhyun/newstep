@@ -71,9 +71,15 @@ python -m volleycoach 내_스파이크.mp4 -o out --coach claude   # AI 코치 (
 
 ### 구성
 - 서버 `volleycoach/server.py` (FastAPI): 업로드 → 백그라운드 분석(한 번에 하나) → 진행률·결과 API
-  - `POST /api/analyze` 영상 업로드(200MB 이하) · `GET /api/jobs/{id}` 진행/결과 · `GET /api/jobs/{id}/images/{name}` 장면 이미지
+  - `POST /api/uploads` → `PUT /api/uploads/{id}?offset=` (8MB 조각) → `POST /api/uploads/{id}/complete` 조각 업로드(200MB 이하, 이어 올리기)
+  - `POST /api/analyze` 작은 영상 한 번에 업로드 · `GET /api/jobs/{id}` 진행/결과 · `GET /api/jobs/{id}/images/{name}` 장면 이미지
   - 원본 영상은 분석이 끝나면 바로 삭제, 결과는 최근 50개만 보관 (`backend/data/`)
   - 15초보다 긴 영상은 앞 15초만, 60fps 영상은 30fps로 솎아서 분석
 - 화면 `volleycoach/web/` (HTML/CSS/JS, 빌드 불필요, PWA): 업로드 → 진행 표시 → 결과(총평, 단계별 장면, 잘한 점,
   개선점과 드릴·유튜브 링크, 다음 연습 포인트, 측정값, 촬영 팁), 최근 분석 기록
 - AI 코치를 쓰려면 `python -m volleycoach.server --coach claude` (실패하면 자동으로 무료 템플릿 코치 사용)
+
+## 인터넷 주소로 서비스하기 (Cloud Run + 접속 코드)
+PC 없이 `https://….run.app` 주소로 누구나 접속하게 하려면 **[docs/deploy-cloud-run.md](docs/deploy-cloud-run.md)** 를 따라 하세요.
+- 환경 변수 `VOLLEYCOACH_ACCESS_CODE`를 설정하면 첫 화면에서 접속 코드를 묻습니다(맞으면 30일 유지).
+  PC에서 직접 돌릴 때도 `set VOLLEYCOACH_ACCESS_CODE=코드` 후 실행하면 같은 잠금을 쓸 수 있습니다.

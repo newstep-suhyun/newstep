@@ -49,6 +49,18 @@
     </section>
   </template>
 
+  <template id="tpl-login">
+    <section class="card login">
+      <h1>접속 코드를 입력해 주세요</h1>
+      <p class="muted">코치나 관리자에게 받은 코드를 입력하면 이 기기에서 30일 동안 다시 묻지 않아요.</p>
+      <form id="login-form">
+        <input id="code" type="password" inputmode="text" autocomplete="current-password" placeholder="접속 코드" required>
+        <button class="btn" type="submit">들어가기</button>
+      </form>
+      <p class="error" id="login-error" hidden></p>
+    </section>
+  </template>
+
   <template id="tpl-progress">
     <section class="card progress-card">
       <h2 id="stage">업로드 중…</h2>

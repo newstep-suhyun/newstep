@@ -7,6 +7,8 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import hmac
 import json
 import os
 import re
@@ -18,7 +20,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Request, UploadFile
+from fastapi import Body, FastAPI, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -31,6 +33,9 @@ ALLOWED_EXT = {".mp4", ".mov", ".m4v", ".webm", ".avi", ".3gp", ".mkv"}
 JOB_ID = re.compile(r"^[0-9a-f]{32}$")
 IMAGE_NAME = re.compile(r"^[a-z_]+\.jpg$")
 KEEP_JOBS = 50          # 오래된 분석 결과는 이 개수만 남기고 삭제
+CHUNK_MAX = 10 * 1024 * 1024   # 나눠 올리기 한 조각 최대 크기 (Cloud Run 요청 한도 32MB 아래)
+UPLOAD_TTL = 3600       # 끝내지 않은 업로드는 1시간 뒤 정리
+COOKIE = "spikecoach_access"
 
 
 class Jobs:
@@ -99,6 +104,10 @@ class Jobs:
             st = self.read(d.name) or {}
             if st.get("state") in ("done", "error"):
                 shutil.rmtree(d, ignore_errors=True)
+        for d in jobs:
+            st = self.read(d.name) or {}
+            if st.get("state") == "uploading" and time.time() - st.get("updated", 0) > UPLOAD_TTL:
+                shutil.rmtree(d, ignore_errors=True)
 
 
 def make_coach(report: dict, out_dir: Path, mode: str) -> dict:
@@ -114,20 +123,125 @@ def make_coach(report: dict, out_dir: Path, mode: str) -> dict:
     return template_feedback(report).model_dump() | {"source": "template"}
 
 
-def create_app(data_dir: Path = DATA_DIR, coach: str = "template") -> FastAPI:
+class AccessGate:
+    """접속 코드. 코드를 맞히면 30일짜리 쿠키를 준다. 코드가 바뀌면 기존 쿠키는 무효."""
+
+    def __init__(self, code: str | None):
+        self.code = (code or "").strip()
+        self.token = hmac.new(self.code.encode(), b"spikecoach-access-v1", hashlib.sha256).hexdigest() if self.code else ""
+        self.attempts: dict[str, list[float]] = {}
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.code)
+
+    def allowed(self, request: Request) -> bool:
+        if not self.enabled:
+            return True
+        return hmac.compare_digest(request.cookies.get(COOKIE, ""), self.token)
+
+    def check(self, request: Request):
+        if not self.allowed(request):
+            raise HTTPException(401, "접속 코드가 필요합니다.")
+
+    def too_many(self, ip: str) -> bool:
+        now = time.time()
+        recent = [t for t in self.attempts.get(ip, []) if now - t < 60]
+        recent.append(now)
+        self.attempts[ip] = recent[-20:]
+        return len(recent) > 10        # 1분에 10번 넘게 틀리면 잠시 막음
+
+
+def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: str | None = None) -> FastAPI:
     app = FastAPI(title="newstep 배구 코치")
     jobs = Jobs(Path(data_dir) / "jobs", coach)
+    gate = AccessGate(access_code if access_code is not None else os.environ.get("VOLLEYCOACH_ACCESS_CODE"))
     app.state.jobs = jobs
 
     def check_id(job_id: str):
         if not JOB_ID.match(job_id):
             raise HTTPException(404, "분석 결과를 찾을 수 없습니다.")
 
-    @app.post("/api/analyze")
-    async def analyze(request: Request, video: UploadFile):
-        ext = Path(video.filename or "").suffix.lower()
+    @app.get("/api/session")
+    def session(request: Request):
+        return {"needs_code": gate.enabled, "ok": gate.allowed(request), "max_upload_mb": MAX_UPLOAD_MB}
+
+    @app.post("/api/login")
+    def login(request: Request, response: Response, code: str = Body(..., embed=True)):
+        ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "").split(",")[0]
+        if gate.too_many(ip):
+            raise HTTPException(429, "시도가 너무 많습니다. 1분 뒤 다시 해 주세요.")
+        if not gate.enabled:
+            return {"ok": True}
+        if not hmac.compare_digest(code.strip().encode(), gate.code.encode()):
+            raise HTTPException(401, "접속 코드가 맞지 않습니다.")
+        https = request.headers.get("x-forwarded-proto", request.url.scheme) == "https"
+        response.set_cookie(COOKIE, gate.token, max_age=30 * 86400, httponly=True, samesite="lax", secure=https)
+        return {"ok": True}
+
+    def check_ext(filename: str) -> str:
+        ext = Path(filename or "").suffix.lower()
         if ext not in ALLOWED_EXT:
             raise HTTPException(400, "영상 파일(mp4, mov 등)만 올릴 수 있습니다.")
+        return ext
+
+    # --- 나눠 올리기: 시작 → 조각들 → 완료 ---
+    @app.post("/api/uploads")
+    def upload_start(request: Request, filename: str = Body(...), size: int = Body(...)):
+        gate.check(request)
+        ext = check_ext(filename)
+        if size <= 0:
+            raise HTTPException(400, "빈 파일입니다.")
+        if size > MAX_UPLOAD_MB * 1024 * 1024:
+            raise HTTPException(413, f"영상이 너무 큽니다. {MAX_UPLOAD_MB}MB 이하로 올려 주세요.")
+        job_id = uuid.uuid4().hex
+        jobs.dir(job_id).mkdir(parents=True)
+        (jobs.dir(job_id) / "upload.part").touch()
+        jobs.write(job_id, state="uploading", size=size, ext=ext, created=time.time())
+        return {"upload_id": job_id, "chunk_size": 8 * 1024 * 1024}
+
+    @app.put("/api/uploads/{job_id}")
+    async def upload_chunk(request: Request, job_id: str, offset: int):
+        gate.check(request)
+        check_id(job_id)
+        st = jobs.read(job_id)
+        part = jobs.dir(job_id) / "upload.part"
+        if not st or st.get("state") != "uploading" or not part.exists():
+            raise HTTPException(404, "업로드를 찾을 수 없습니다. 처음부터 다시 올려 주세요.")
+        current = part.stat().st_size
+        if offset != current:      # 재시도 등으로 어긋나면 현재 위치를 알려 줘서 이어 올리게 한다
+            return JSONResponse({"error": "offset mismatch", "received": current}, status_code=409)
+        data = bytearray()
+        async for chunk in request.stream():
+            data += chunk
+            if len(data) > CHUNK_MAX:
+                raise HTTPException(413, "조각이 너무 큽니다.")
+        if current + len(data) > st["size"]:
+            raise HTTPException(400, "파일 크기가 맞지 않습니다.")
+        with part.open("ab") as f:
+            f.write(data)
+        jobs.write(job_id, received=current + len(data))
+        return {"received": current + len(data)}
+
+    @app.post("/api/uploads/{job_id}/complete")
+    def upload_complete(request: Request, job_id: str):
+        gate.check(request)
+        check_id(job_id)
+        st = jobs.read(job_id)
+        part = jobs.dir(job_id) / "upload.part"
+        if not st or st.get("state") != "uploading" or not part.exists():
+            raise HTTPException(404, "업로드를 찾을 수 없습니다. 처음부터 다시 올려 주세요.")
+        if part.stat().st_size != st["size"]:
+            raise HTTPException(400, "영상이 끝까지 올라가지 않았습니다. 다시 올려 주세요.")
+        video = part.rename(jobs.dir(job_id) / f"input{st['ext']}")
+        jobs.submit(job_id, video)
+        return {"job_id": job_id}
+
+    # --- 한 번에 올리기 (작은 파일, 테스트·명령줄용) ---
+    @app.post("/api/analyze")
+    async def analyze(request: Request, video: UploadFile):
+        gate.check(request)
+        ext = check_ext(video.filename)
         job_id = uuid.uuid4().hex
         d = jobs.dir(job_id)
         d.mkdir(parents=True)
@@ -148,10 +262,11 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template") -> FastAPI:
         return {"job_id": job_id}
 
     @app.get("/api/jobs/{job_id}")
-    def job(job_id: str):
+    def job(request: Request, job_id: str):
+        gate.check(request)
         check_id(job_id)
         st = jobs.read(job_id)
-        if st is None:
+        if st is None or st.get("state") == "uploading":
             raise HTTPException(404, "분석 결과를 찾을 수 없습니다.")
         body = {k: st.get(k) for k in ("state", "stage", "progress", "error")}
         if st["state"] == "queued":
@@ -163,7 +278,8 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template") -> FastAPI:
         return body
 
     @app.get("/api/jobs/{job_id}/images/{name}")
-    def image(job_id: str, name: str):
+    def image(request: Request, job_id: str, name: str):
+        gate.check(request)
         check_id(job_id)
         if not IMAGE_NAME.match(name):
             raise HTTPException(404)
@@ -185,12 +301,14 @@ def main():
 
     ap = argparse.ArgumentParser(description="newstep 배구 코치 웹 서버")
     ap.add_argument("--host", default="0.0.0.0", help="0.0.0.0이면 같은 Wi-Fi의 휴대폰에서도 접속 가능")
-    ap.add_argument("--port", type=int, default=8000)
-    ap.add_argument("--coach", choices=["template", "claude"], default="template")
+    ap.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8000")))
+    ap.add_argument("--coach", choices=["template", "claude"], default=os.environ.get("VOLLEYCOACH_COACH", "template"))
     args = ap.parse_args()
     from .pose import ensure_model
 
     ensure_model()
+    if os.environ.get("VOLLEYCOACH_ACCESS_CODE"):
+        print("  접속 코드가 설정되어 있습니다.")
     print(f"\n  브라우저에서 http://localhost:{args.port} 를 여세요.")
     print("  휴대폰: 같은 Wi-Fi에서 http://<이 PC의 IP 주소>:%d\n" % args.port)
     uvicorn.run(create_app(coach=args.coach), host=args.host, port=args.port)
