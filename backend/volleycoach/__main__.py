@@ -12,7 +12,8 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="배구 스파이크 영상 분석")
     ap.add_argument("video", help="분석할 영상 파일 (측면 촬영, 1인, 5~15초 권장)")
     ap.add_argument("-o", "--out", default="out", help="결과 폴더 (기본: out)")
-    ap.add_argument("--coach", action="store_true", help="Claude AI 코치 피드백도 생성 (ANTHROPIC_API_KEY 필요)")
+    ap.add_argument("--coach", choices=["template", "claude", "none"], default="template",
+                    help="코칭 문장 작성 방식: template(무료, 기본) / claude(AI, ANTHROPIC_API_KEY 필요) / none")
     args = ap.parse_args(argv)
 
     r = analyze_video(args.video, args.out)
@@ -24,15 +25,13 @@ def main(argv=None) -> int:
         val = "-" if m["value"] is None else m["value"]
         low = "  ※참고용" if m["confidence"] == "low" else ""
         print(f"  {STATUS[m['status']]} {m['name']}: {val} {m['unit']}  (권장 {m['reference']}){low}")
-    print("\n[잘하고 있는 점]")
-    for s in r["strengths"] or ["(아직 없음)"]:
-        print(f"  • {s}")
-    print("\n[개선할 점]")
-    for k, imp in enumerate(r["improvements"], 1):
-        print(f"  {k}. {imp['issue']}\n     → {imp['how']}")
     print(f"\n결과 저장: {args.out}/report.json, 이미지 {len(r['images'])}장")
-    if args.coach:
-        from .coach import CoachError, coach_feedback, save_feedback
+    if args.coach == "none":
+        return 0
+    from .feedback import save_feedback
+
+    if args.coach == "claude":
+        from .coach import CoachError, coach_feedback
 
         print("\nAI 코치가 피드백을 작성하는 중...")
         try:
@@ -40,13 +39,17 @@ def main(argv=None) -> int:
         except CoachError as e:
             print(f"⚠  {e}")
             return 1
-        print_feedback(fb)
-        print(f"\n코치 피드백 저장: {save_feedback(fb, args.out)}")
+    else:
+        from .template_coach import template_feedback
+
+        fb = template_feedback(r)
+    print_feedback(fb)
+    print(f"\n코치 피드백 저장: {save_feedback(fb, args.out)}")
     return 0
 
 
 def print_feedback(fb) -> None:
-    print(f"\n===== AI 코치 =====\n{fb.summary}")
+    print(f"\n===== 코치 피드백 =====\n{fb.summary}")
     print("\n[잘하고 있는 점]")
     for s in fb.strengths:
         print(f"  • {s.title}: {s.detail}")

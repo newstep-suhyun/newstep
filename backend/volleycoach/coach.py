@@ -12,40 +12,10 @@ import json
 from pathlib import Path
 
 import anthropic
-from pydantic import BaseModel, Field
+from .feedback import CoachFeedback
 
 MODEL = "claude-opus-5-5"
 IMAGE_ORDER = ["load", "takeoff", "contact", "landing"]
-
-
-class Strength(BaseModel):
-    title: str = Field(description="짧은 제목")
-    detail: str = Field(description="무엇이 좋은지, 근거가 된 측정값이나 장면")
-
-
-class Drill(BaseModel):
-    name: str
-    steps: list[str] = Field(description="따라 하기 쉬운 단계별 설명")
-    dose: str = Field(description="세트·횟수 또는 시간")
-    youtube_search: str = Field(description="이 드릴 영상을 찾을 유튜브 검색어(한국어)")
-
-
-class Improvement(BaseModel):
-    title: str
-    problem: str = Field(description="무엇이 문제인지와 그 근거")
-    why_it_matters: str
-    how_to_fix: str = Field(description="동작에서 바로 고칠 수 있는 구체적 큐(cue)")
-    drill: Drill
-    related_metric: str = Field(description="관련 측정 항목 key, 없으면 빈 문자열")
-    confidence: str = Field(description="high 또는 low (촬영 각도 등으로 불확실하면 low)")
-
-
-class CoachFeedback(BaseModel):
-    summary: str = Field(description="2~3문장 총평")
-    strengths: list[Strength]
-    improvements: list[Improvement] = Field(description="중요한 순서, 최대 3개")
-    focus_next_session: str = Field(description="다음 연습에서 한 가지만 집중할 것")
-    filming_tips: list[str] = Field(description="다음 촬영 때 분석 정확도를 높이는 팁, 필요 없으면 빈 목록")
 
 
 SYSTEM_PROMPT = """당신은 경험 많은 배구 공격(스파이크) 코치입니다. 중·고등학생과 생활체육 선수에게
@@ -116,9 +86,3 @@ def coach_feedback(report: dict, image_dir: str | Path, client: anthropic.Anthro
     if response.parsed_output is None:
         raise CoachError("AI 코치 응답을 해석하지 못했습니다.")
     return response.parsed_output
-
-
-def save_feedback(feedback: CoachFeedback, out_dir: str | Path) -> Path:
-    path = Path(out_dir) / "coach.json"
-    path.write_text(feedback.model_dump_json(indent=2), encoding="utf-8")
-    return path

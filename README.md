@@ -35,13 +35,17 @@ pytest
 
 촬영 팁: 측면에서, 선수 전신(발 포함)이 보이게, 도움닫기부터 착지까지 5~15초.
 
-## 2단계: AI 코치 피드백 (Claude)
+## 2단계: 코치 피드백
 
 ```bash
-export ANTHROPIC_API_KEY=...        # console.anthropic.com 에서 발급
-python -m volleycoach 내_스파이크.mp4 -o out --coach
+python -m volleycoach 내_스파이크.mp4 -o out                  # 무료 템플릿 코치 (기본)
+python -m volleycoach 내_스파이크.mp4 -o out --coach claude   # AI 코치 (선택, ANTHROPIC_API_KEY 필요)
 ```
 
-측정 리포트와 단계별 장면 이미지(도약 준비·도약·타점·착지)를 Claude에 보내
-총평 · 잘한 점 · 개선할 점(최대 3개, 문제/이유/고치는 큐/드릴/유튜브 검색어) · 다음 연습 집중 포인트 ·
-촬영 팁을 한국어로 받아 `out/coach.json`에 저장합니다. 촬영 각도 때문에 불확실한 지적은 "참고용"으로 표시됩니다.
+결과 `out/coach.json`: 총평 · 잘한 점 · 개선할 점(최대 3개: 문제/이유/한 줄 큐/드릴/유튜브 검색어) ·
+다음 연습 집중 포인트 · 촬영 팁. 두 방식은 같은 형식이라 언제든 바꿔 쓸 수 있습니다.
+
+- **template (기본, 무료)**: 측정 항목별 코칭 문장·드릴 라이브러리(`volleycoach/template_coach.py`)로 작성.
+  AI·네트워크·비용 없음. 같은 영상이면 항상 같은 결과. 부상 위험(착지)을 우선 지적.
+- **claude (선택, 유료)**: 측정값과 장면 이미지를 Claude에 보내 더 자연스러운 문장 생성.
+- 촬영 각도 때문에 불확실한 지적은 두 방식 모두 "참고용"으로 표시합니다.
