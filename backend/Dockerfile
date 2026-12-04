@@ -3,7 +3,7 @@ FROM python:3.13-slim
 
 # MediaPipe(자세 인식)에 필요한 그래픽 라이브러리
 RUN apt-get update \
- && apt-get install -y --no-install-recommends libegl1 libgles2 libglib2.0-0 \
+ && apt-get install -y --no-install-recommends libegl1 libgles2 libglib2.0-0 libgl1 libsm6 libxext6 \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
