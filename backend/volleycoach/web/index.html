@@ -32,6 +32,9 @@
         <span class="dz-title">영상 선택 또는 촬영</span>
         <span class="muted small" id="dz-hint">5~15초, 동작 한 번 · 200MB 이하</span>
       </label>
+      <label class="player">선수 이름 <span class="muted small">(선택 · 같은 이름끼리 지난 분석과 비교해 성장을 보여 드려요)</span>
+        <input id="player" type="text" maxlength="30" placeholder="예: 김민지">
+      </label>
       <p class="error" id="upload-error" hidden></p>
     </section>
 
@@ -44,6 +47,8 @@
       <h2>최근 분석</h2>
       <ul id="history-list"></ul>
     </section>
+
+    <p class="muted small center"><a href="#/coach">🧑‍🏫 코치 화면</a></p>
   </template>
 
   <template id="tpl-login">

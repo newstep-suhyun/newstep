@@ -11,6 +11,7 @@ import json
 import random
 from dataclasses import dataclass, field
 
+from .diagnosis import cause_for, diagnose, video_links
 from .feedback import CoachFeedback, Drill, Improvement, Strength
 
 
@@ -669,16 +670,47 @@ def template_feedback(report: dict, max_improvements: int = 3) -> CoachFeedback:
         strengths.append(Strength(title=adv.strength_title, detail=detail))
 
     improvements = []
-    for m in sorted((m for m in metrics if m["status"] in ("improve", "ok")), key=_order)[:max_improvements]:
+    # 1) 원인 진단: 함께 나타난 증상들을 하나의 원인으로 묶어 설명한다
+    diag = []
+    for rule, ms in diagnose(report, _direction):
+        if not all(m["key"] in LIBRARY for m in ms):
+            continue
+        low = all(m["confidence"] == "low" for m in ms)
+        symptoms = ", ".join(f"'{m['name']}'" for m in ms)
+        problem = " ".join(m["feedback"] for m in ms)
+        if low:
+            problem += " (촬영 각도 때문에 참고용)"
+        main = LIBRARY[ms[0]["key"]]
+        diag.append((low, Improvement(
+            title=rule.title, problem=problem, why_it_matters=rule.why, how_to_fix=rule.cue,
+            drill=main.drill, related_metric=ms[0]["key"], confidence="low" if low else "high",
+            cause=rule.cause.format(symptoms=symptoms), plan=list(rule.plan), videos=video_links(rule.search),
+            key=rule.key, covers=[m["key"] for m in ms],
+        )))
+    covered = {k for _, imp in diag for k in imp.covers}
+    # 2) 진단에 묶이지 않은 개별 항목
+    single = []
+    for m in sorted((m for m in metrics if m["status"] in ("improve", "ok") and m["key"] not in covered), key=_order):
         adv = LIBRARY[m["key"]]
         cues = DIRECTIONAL_CUES.get((m["key"], _direction(m))) or adv.cues
         problem = m["feedback"]
         if m["confidence"] == "low":
             problem = problem + " (촬영 각도 때문에 참고용)"
-        improvements.append(Improvement(
+        cause = cause_for(m, _direction)
+        single.append((m, Improvement(
             title=adv.title, problem=problem, why_it_matters=adv.why, how_to_fix=rng.choice(cues),
             drill=adv.drill, related_metric=m["key"], confidence=m["confidence"],
-        ))
+            cause=cause,
+            plan=[f"{i}단계: {step}" for i, step in enumerate(adv.drill.steps, 1)] + [f"분량: {adv.drill.dose}"],
+            videos=video_links(adv.drill.youtube_search), key=m["key"], covers=[m["key"]],
+        )))
+    # 부상 위험(착지)이 확실하면 가장 먼저, 그다음 원인 진단, 그다음 개별 항목. 참고용은 뒤로.
+    urgent = [imp for m, imp in single if _order(m)[:3] == (False, False, 0)]
+    rest = [imp for m, imp in single if imp not in urgent]
+    ranked = urgent + [imp for low, imp in diag if not low] + \
+        [imp for imp in rest if imp.confidence != "low"] + [imp for low, imp in diag if low] + \
+        [imp for imp in rest if imp.confidence == "low"]
+    improvements = ranked[:max_improvements]
 
     total = sum(m["status"] != "unknown" for m in metrics)
     if improvements and improvements[0].confidence == "low":
@@ -690,6 +722,8 @@ def template_feedback(report: dict, max_improvements: int = 3) -> CoachFeedback:
     elif improvements:
         summary = rng.choice(SUMMARY_OPEN).format(good=len(strengths), total=total) if strengths else ""
         summary = (summary + " " + rng.choice(SUMMARY_FIX).format(title=improvements[0].title, skill=skill)).strip()
+        if improvements[0].cause:
+            summary += " " + improvements[0].cause
         focus = rng.choice(FOCUS).format(cue=improvements[0].how_to_fix)
     else:
         summary = rng.choice(SUMMARY_ALL_GOOD).format(skill=skill)

@@ -310,3 +310,48 @@ def test_skill_is_chosen_at_upload(client):
 def test_unknown_skill_rejected(client):
     r = client.post("/api/uploads", json={"filename": "s.mp4", "size": 5, "skill": "dance"})
     assert r.status_code == 400
+
+
+def test_coach_knowledge_and_feedback_shape_results(tmp_path, monkeypatch):
+    use_fakes(monkeypatch)
+    archive = tmp_path / "archive"
+    c = TestClient(server.create_app(data_dir=tmp_path / "a", archive_dir=archive, access_code="abc",
+                                     admin_code="coach1"))
+    c.post("/api/login", json={"code": "abc"})
+    job = c.post("/api/analyze", files={"video": ("s.mp4", b"v", "video/mp4")}).json()["job_id"]
+    body = wait(c, job)
+    imp = body["coach"]["improvements"][0]
+    assert imp["cause"] and imp["plan"] and {v["kind"] for v in imp["videos"]} == {"search", "shorts"}
+    key = imp["key"]
+
+    # 코치 화면: 코드 없이는 못 들어감
+    assert c.get("/api/coach/knowledge").status_code == 401
+    h = {"x-coach-code": "coach1"}
+    kn = c.get("/api/coach/knowledge", headers=h).json()
+    assert any(i["key"] == key for cat in kn["catalog"] for i in cat["items"]) and kn["persistent"]
+    assert c.post("/api/coach/knowledge", headers=h,
+                  json={"key": key, "video_url": "https://evil.example.com/x"}).status_code == 400
+    e = c.post("/api/coach/knowledge", headers=h, json={
+        "key": key, "note": "착지 때 시선은 앞으로", "video_title": "착지 쇼츠",
+        "video_url": "https://youtube.com/shorts/abc123"}).json()
+    imp = c.get(f"/api/jobs/{job}").json()["coach"]["improvements"][0]
+    assert "착지 때 시선은 앞으로" in imp["coach_notes"]
+    assert imp["videos"][0] == {"title": "착지 쇼츠", "url": "https://youtube.com/shorts/abc123", "kind": "coach"}
+
+    # 사용자 평가 → 집계, 내 평가 표시, '맞지 않음'이 쌓이면 참고 안내
+    assert c.post(f"/api/jobs/{job}/feedback", json={"key": key, "vote": "meh"}).status_code == 400
+    for _ in range(2):      # 같은 카드 재평가는 덮어쓰기
+        assert c.post(f"/api/jobs/{job}/feedback", json={"key": key, "vote": "down", "reason": "wrong",
+                                                         "note": "착지는 괜찮았어요"}).json()["ok"]
+    kn = c.get("/api/coach/knowledge", headers=h).json()
+    assert kn["stats"][key]["down"] == 1 and kn["recent"][0]["note"] == "착지는 괜찮았어요"
+    assert c.get(f"/api/jobs/{job}").json()["coach"]["improvements"][0]["my_vote"] == "down"
+    kv = c.app.state.knowledge
+    for j in ("1" * 32, "2" * 32):
+        kv.vote(j, key, "down", "wrong")
+    kv._stats = None
+    assert any("맞지 않다" in n for n in c.get(f"/api/jobs/{job}").json()["coach"]["improvements"][0]["coach_notes"])
+    assert (archive / "_knowledge" / "knowledge.json").exists()      # 보관 폴더에 영구 저장
+
+    assert c.delete(f"/api/coach/knowledge/{key}/{e['id']}", headers=h).json()["ok"]
+    assert not c.get(f"/api/jobs/{job}").json()["coach"]["improvements"][0]["videos"][0]["kind"] == "coach"

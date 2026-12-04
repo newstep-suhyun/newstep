@@ -169,3 +169,31 @@ dialog#viewer .close { position: absolute; right: .5rem; top: .5rem; background:
 .skills { margin-bottom: 14px; }
 .chip.soon { opacity: 0.45; cursor: not-allowed; }
 .chip.soon small { font-size: 0.72em; }
+/* 원인 진단 카드 */
+.badge.root { background: #eef4ff; color: var(--blue); }
+.fix .cause { background: #f5f3ff; border-left: 4px solid #7c3aed; border-radius: 8px; padding: .6rem .8rem; }
+.fix .cause .label { color: #6d28d9; display: block; margin-bottom: .2rem; }
+.plan, .coach-notes { background: #f8faff; border-radius: 10px; padding: .6rem .9rem; margin-top: .6rem; }
+.coach-notes { background: #f0fdf4; }
+.plan-title { font-weight: 700; color: var(--navy); margin: 0 0 .3rem; }
+.plan ol, .coach-notes ul { padding-left: 1.2rem; margin: 0; line-height: 1.6; }
+.videos { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .7rem; }
+.btn.yt.shorts { background: #111; }
+.btn.yt.coach { background: var(--good); }
+.btn.yt .vt { font-weight: 500; max-width: 14rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vote { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; margin-top: .8rem; padding-top: .7rem; border-top: 1px dashed var(--line); }
+.vote .chip { padding: .35rem .7rem; border-radius: 99px; border: 1px solid var(--line); background: #fff; font: inherit; font-size: .85rem; cursor: pointer; }
+.vote .chip.on { border-color: var(--blue); background: #eef4ff; color: var(--blue); font-weight: 700; }
+.vote.busy { opacity: .5; pointer-events: none; }
+.vote .thanks { flex-basis: 100%; margin: .2rem 0 0; }
+.vote-form, .coach-form { display: grid; gap: .5rem; width: 100%; }
+.vote-form select, .vote-form textarea, .coach-form select, .coach-form textarea, .coach-form input, .player input {
+  font: inherit; padding: .55rem .7rem; border: 1px solid var(--line); border-radius: 10px; width: 100%; box-sizing: border-box; }
+.player { display: block; margin-top: .8rem; font-weight: 600; }
+.player input { margin-top: .3rem; font-weight: 400; }
+.growth p { margin: .35rem 0; }
+.kn { border-top: 1px solid var(--line); padding: .6rem 0; }
+.kn ul { margin: .3rem 0 0; padding-left: 1.2rem; }
+.link { background: none; border: 0; color: var(--improve); cursor: pointer; font: inherit; font-size: .8rem; margin-left: .4rem; }
+.ok-msg { color: var(--good); font-weight: 700; }
+.center { text-align: center; }

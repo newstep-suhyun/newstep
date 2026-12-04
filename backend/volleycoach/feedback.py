@@ -17,14 +17,26 @@ class Drill(BaseModel):
     youtube_search: str = Field(description="이 드릴 영상을 찾을 유튜브 검색어(한국어)")
 
 
+class VideoLink(BaseModel):
+    title: str
+    url: str
+    kind: str = Field(default="search", description="search(유튜브 검색) / shorts(쇼츠 검색) / coach(코치가 고른 영상)")
+
+
 class Improvement(BaseModel):
     title: str
-    problem: str = Field(description="무엇이 문제인지와 그 근거")
+    problem: str = Field(description="무엇이 문제인지와 그 근거(보이는 모습)")
     why_it_matters: str
     how_to_fix: str = Field(description="동작에서 바로 고칠 수 있는 구체적 큐(cue)")
     drill: Drill
     related_metric: str = Field(description="관련 측정 항목 key, 없으면 빈 문자열")
     confidence: str = Field(description="high 또는 low (촬영 각도 등으로 불확실하면 low)")
+    cause: str = Field(default="", description="이런 모습이 나타나는 원인으로 보이는 것: '~가 부족해서 ~한 모습이 나타납니다'")
+    plan: list[str] = Field(default_factory=list, description="원인을 메우는 훈련 순서(1단계→2단계…)")
+    videos: list[VideoLink] = Field(default_factory=list, description="바로 볼 수 있는 영상·쇼츠 링크")
+    key: str = Field(default="", description="피드백·코치 지식과 연결하는 키(측정 항목 key 또는 진단 key)")
+    coach_notes: list[str] = Field(default_factory=list, description="코치가 직접 남긴 전문 코멘트")
+    covers: list[str] = Field(default_factory=list, description="이 진단이 함께 설명하는 측정 항목들")
 
 
 class CoachFeedback(BaseModel):

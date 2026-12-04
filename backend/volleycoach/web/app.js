@@ -27,6 +27,9 @@ const SKILLS = {
     span: "준비부터 팔 뻗기까지", arms: "노란 선이 두 팔이에요." },
 };
 const SKILL_KEY = "spikecoach.skill";
+const PLAYER_KEY = "spikecoach.player";
+const COACH_KEY = "spikecoach.coachcode";
+const currentPlayer = () => (localStorage.getItem(PLAYER_KEY) || "").trim();
 const skillOf = (k) => SKILLS[k] || SKILLS.spike;
 const SPIKE_ORDER = [{ key: "load", label: "도약 준비" }, { key: "takeoff", label: "도약" }, { key: "contact", label: "타점" }, { key: "landing", label: "착지" }];
 // 결과의 동작 단계 [키, "1. 이름"] (예전 결과에는 phase_order가 없어 스파이크 순서를 쓴다)
@@ -70,7 +73,8 @@ function history() {
 function remember(id, skill) {
   const old = history().find((h) => h.id === id);
   const list = history().filter((h) => h.id !== id);
-  list.unshift({ id, at: old?.at || Date.now(), skill: skill || old?.skill || "spike" });
+  list.unshift({ id, at: old?.at || Date.now(), skill: skill || old?.skill || "spike",
+    player: old ? old.player || "" : currentPlayer() });
   for (const old of list.slice(KEEP_LOCAL)) localDel(old.id);
   localStorage.setItem(HISTORY_KEY, JSON.stringify(list.slice(0, KEEP_LOCAL)));
 }
@@ -124,6 +128,7 @@ function route() {
   objectUrls = [];
   const m = location.hash.match(/^#\/job\/([0-9a-f]{32})$/);
   if (m) return showJob(m[1]).catch(handleError);    // 이 기기에 저장된 결과는 코드 없이도 열림
+  if (location.hash === "#/coach") return showCoach().catch(handleError);
   if (session.needs_code && !session.ok) return showLogin();
   showHome();
 }
@@ -179,6 +184,9 @@ function renderSkillPicker() {
 function showHome() {
   app.replaceChildren(fromTemplate("tpl-home"));
   renderSkillPicker();
+  const player = document.getElementById("player");
+  player.value = currentPlayer();
+  player.addEventListener("input", () => localStorage.setItem(PLAYER_KEY, player.value.trim()));
   const input = document.getElementById("file");
   const zone = document.getElementById("dropzone");
   input.addEventListener("change", () => input.files[0] && upload(input.files[0]));
@@ -194,7 +202,7 @@ function showHome() {
     document.getElementById("history").hidden = false;
     document.getElementById("history-list").replaceChildren(...items.map((h) =>
       el("li", {}, el("a", { href: `#/job/${h.id}` },
-        el("span", {}, `${h.name || skillOf(h.skill).name} 분석`),
+        el("span", {}, h.player ? el("b", {}, `${h.player} · `) : null, `${h.name || skillOf(h.skill).name} 분석`),
         el("span", { class: "muted small" }, new Date(h.at).toLocaleString("ko-KR", { dateStyle: "short", timeStyle: "short" }))))));
   }
 }
@@ -261,7 +269,11 @@ function showError(msg) {
 
 async function showJob(id) {
   const saved = await localGet(id);
-  if (saved) return renderResult(id, saved, true);
+  if (saved) {
+    renderResult(id, saved, true);
+    refreshCoach(id, saved);
+    return;
+  }
   if (!document.getElementById("stage")) app.replaceChildren(fromTemplate("tpl-progress"));
   let body;
   try {
@@ -293,6 +305,18 @@ async function showJob(id) {
   const waiting = body.state === "queued" && body.queue_position > 0 ? ` (앞에 ${body.queue_position}개 대기)` : "";
   setProgress(`${body.stage || "분석 중"}…${waiting}`, 0.05 + (body.progress || 0) * 0.95);
   pollTimer = setTimeout(() => showJob(id).catch(handleError), 1000);
+}
+
+// 이 기기에 저장된 결과도 코치가 나중에 남긴 코멘트·영상, 내 평가가 보이도록 개선점만 새로 받아 온다
+async function refreshCoach(id, saved) {
+  try {
+    const r = await api(`api/jobs/${id}`);
+    const fresh = r.res.ok && r.body.state === "done" ? r.body.coach : null;
+    if (!fresh || JSON.stringify(fresh.improvements) === JSON.stringify(saved.coach.improvements)) return;
+    saved.coach = fresh;
+    await idbDo("readwrite", (st) => st.put(saved));
+    if (location.hash === `#/job/${id}`) { const y = window.scrollY; renderResult(id, saved, true); window.scrollTo(0, y); }
+  } catch {}
 }
 
 // ---------- 선수 고르기: 여러 명이 찍혔을 때 ----------
@@ -411,7 +435,7 @@ function renderMotion(report, coach, src, serverSrc) {
   const m = report.motion;
   if (!m || !src) return null;
   const fixBy = {};
-  for (const imp of coach.improvements || []) if (imp.related_metric) fixBy[imp.related_metric] = imp.how_to_fix;
+  for (const imp of coach.improvements || []) for (const k of imp.covers?.length ? imp.covers : [imp.related_metric]) if (k) fixBy[k] = imp.how_to_fix;
   const cues = phasesOf(report)
     .map(([k, label]) => ({ k, label, f: report.phases?.[k]?.frame }))
     .filter((c) => c.f != null && c.f < m.frames)
@@ -544,6 +568,76 @@ function openViewer(src, caption) {
   d.showModal();
 }
 
+// ---------- 개선점 카드: 보이는 모습 → 원인 → 훈련 순서 → 영상 → 평가 ----------
+const VIDEO_LABEL = { coach: "▶ 코치 추천", search: "▶ 유튜브 영상", shorts: "▶ 쇼츠로 짧게" };
+const REASONS = { wrong: "내 동작과 맞지 않아요", unclear: "설명이 어려워요", other: "기타" };
+function videoLinks(imp) {
+  const vids = imp.videos?.length ? imp.videos
+    : [{ kind: "search", title: imp.drill.youtube_search, url: `https://www.youtube.com/results?search_query=${encodeURIComponent(imp.drill.youtube_search)}` }];
+  return el("div", { class: "videos" }, vids.map((v) =>
+    el("a", { class: `btn yt ${v.kind}`, target: "_blank", rel: "noopener", href: v.url, title: v.title },
+      VIDEO_LABEL[v.kind] || "▶ 영상", v.kind === "coach" ? el("span", { class: "vt" }, v.title) : null)));
+}
+
+function voteBox(id, imp, skill) {
+  const key = imp.key || imp.related_metric;
+  if (!key) return null;
+  const box = el("div", { class: "vote" });
+  const send = async (vote, reason = "", note = "") => {
+    box.classList.add("busy");
+    try {
+      const { res, body } = await api(`api/jobs/${id}/feedback`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ key, vote, reason, note, title: imp.title }),
+      });
+      if (!res.ok) throw new Error(body.error);
+      imp.my_vote = vote;
+      paint(vote === "up" ? "고마워요! 코치 학습에 반영할게요." : "알려 주셔서 고마워요. 코치가 확인하고 진단을 고칠게요.");
+    } catch (e) {
+      paint(e instanceof NeedCode ? "접속 코드를 다시 입력한 뒤 보내 주세요." : "지금은 보낼 수 없어요. 이 결과가 서버에서 지워졌을 수 있어요.");
+    } finally { box.classList.remove("busy"); }
+  };
+  const paint = (msg) => {
+    const done = imp.my_vote;
+    box.replaceChildren(...[
+      el("span", { class: "muted small" }, "이 진단이 내 동작과 맞나요?"),
+      el("button", { class: `chip ${done === "up" ? "on" : ""}`, type: "button", onclick: () => send("up") }, "👍 맞아요"),
+      el("button", { class: `chip ${done === "down" ? "on" : ""}`, type: "button", onclick: () => form() }, "👎 아니에요"),
+      msg ? el("p", { class: "muted small thanks" }, msg) : null].filter(Boolean));
+  };
+  const form = () => {
+    const sel = el("select", {}, Object.entries(REASONS).map(([k, v]) => el("option", { value: k }, v)));
+    const note = el("textarea", { rows: 2, maxlength: 500, placeholder: "어떤 점이 다른가요? (선택) 예: 착지는 무릎을 굽혔어요" });
+    box.replaceChildren(el("div", { class: "vote-form" }, sel, note,
+      el("div", {}, el("button", { class: "btn", type: "button", onclick: () => send("down", sel.value, note.value) }, "보내기"),
+        el("button", { class: "btn ghost", type: "button", onclick: () => paint() }, "취소"))));
+  };
+  paint();
+  return box;
+}
+
+function renderFix(id, imp, i, skill) {
+  const all = imp.plan?.length ? imp.plan : imp.drill.steps;
+  const dose = all.find((st) => st.startsWith("분량:"))?.slice(3).trim() || (imp.plan?.length ? "" : imp.drill.dose);
+  const plan = all.filter((st) => !st.startsWith("분량:"));
+  return el("article", { class: `fix ${imp.confidence === "low" ? "low" : ""}` },
+    el("div", { class: "fix-head" },
+      el("span", { class: "num" }, i + 1),
+      el("h3", {}, imp.title, imp.confidence === "low" ? el("span", { class: "badge" }, "참고용") : null,
+        imp.covers?.length > 1 ? el("span", { class: "badge root" }, "원인 진단") : null)),
+    el("p", {}, el("span", { class: "label" }, "지금 보이는 모습"), imp.problem),
+    imp.cause ? el("p", { class: "cause" }, el("span", { class: "label" }, "🔎 원인으로 보이는 것"), imp.cause) : null,
+    el("p", {}, el("span", { class: "label" }, "왜 중요한가"), imp.why_it_matters),
+    el("div", { class: "cue" }, imp.how_to_fix),
+    el("div", { class: "plan" },
+      el("p", { class: "plan-title" }, "🏋 이렇게 훈련해 보세요", dose ? el("span", { class: "muted small" }, ` (${dose})`) : null),
+      el("ol", {}, plan.map((st) => el("li", {}, st.replace(/^\d+단계:\s*/, ""))))),
+    imp.coach_notes?.length ? el("div", { class: "coach-notes" },
+      el("p", { class: "plan-title" }, "🧑‍🏫 코치 코멘트"), el("ul", {}, imp.coach_notes.map((n) => el("li", {}, n)))) : null,
+    videoLinks(imp),
+    voteBox(id, imp, skill));
+}
+
 function renderResult(id, data, stored = false) {
   const { report, coach } = data;
   const blobUrls = {};
@@ -561,20 +655,7 @@ function renderResult(id, data, stored = false) {
       el("img", { src: img(report.images[k]), alt: `${label} 장면`, loading: "lazy" }),
       el("span", {}, label, report.phases?.[k]?.time_sec != null ? ` · ${report.phases[k].time_sec}초` : "")));
 
-  const fixes = coach.improvements.map((imp, i) =>
-    el("article", { class: `fix ${imp.confidence === "low" ? "low" : ""}` },
-      el("div", { class: "fix-head" },
-        el("span", { class: "num" }, i + 1),
-        el("h3", {}, imp.title, imp.confidence === "low" ? el("span", { class: "badge" }, "참고용") : null)),
-      el("p", {}, el("span", { class: "label" }, "지금"), imp.problem),
-      el("p", {}, el("span", { class: "label" }, "왜"), imp.why_it_matters),
-      el("div", { class: "cue" }, imp.how_to_fix),
-      el("details", { class: "drill" },
-        el("summary", {}, `연습 드릴: ${imp.drill.name} (${imp.drill.dose})`),
-        el("ol", {}, imp.drill.steps.map((s) => el("li", {}, s))),
-        el("a", { class: "btn yt", target: "_blank", rel: "noopener",
-          href: `https://www.youtube.com/results?search_query=${encodeURIComponent(imp.drill.youtube_search)}` },
-          "▶ 유튜브에서 드릴 영상 보기"))));
+  const fixes = coach.improvements.map((imp, i) => renderFix(id, imp, i, report.skill));
 
   const metricRows = report.metrics.map((m) =>
     el("tr", {},
@@ -605,7 +686,10 @@ function renderResult(id, data, stored = false) {
       el("h2", {}, "👍 잘하고 있는 점"),
       el("ul", { class: "strengths" }, coach.strengths.map((s) => el("li", {}, el("b", {}, s.title), s.detail)))) : null,
 
-    fixes.length ? el("section", { class: "card" }, el("h2", {}, "🎯 개선할 점"), fixes) : null,
+    fixes.length ? el("section", { class: "card" }, el("h2", {}, "🎯 개선할 점"),
+      el("p", { class: "muted small" }, "지금 보이는 모습 → 그 원인 → 원인을 메우는 훈련 순서로 정리했어요. 영상 버튼을 누르면 유튜브에서 바로 볼 수 있어요."),
+      fixes) : null,
+    el("section", { class: "card growth", id: "growth", hidden: true }),
 
     el("section", { class: "card focus" }, el("h2", {}, "다음 연습 집중 포인트"), el("p", {}, coach.focus_next_session)),
 
@@ -628,6 +712,125 @@ function renderResult(id, data, stored = false) {
       el("button", { class: "btn ghost", type: "button", onclick: (e) => exportHtml(data, e.currentTarget) }, "⬇ 파일로 저장"),
       el("a", { class: "btn", href: "#/" }, "새 영상 분석하기")),
   ].filter(Boolean));   // 빈 섹션(null)이 "null" 글자로 보이지 않게
+  renderGrowth(id, data).catch(() => {});
+}
+
+// ---------- 성장 기록: 같은 선수·같은 기술의 지난 분석과 비교 ----------
+const RANK = { improve: 0, ok: 1, good: 2 };
+async function renderGrowth(id, data) {
+  const list = history();
+  const me = list.find((h) => h.id === id);
+  const skill = data.report.skill || "spike", at = data.at || me?.at || Date.now();
+  const player = me?.player || "";
+  const past = list.filter((h) => h.id !== id && (h.skill || "spike") === skill && (h.player || "") === player && h.at < at)
+    .sort((a, b) => b.at - a.at);
+  const box = document.getElementById("growth");
+  if (!box || !past.length) return;
+  const prev = await localGet(past[0].id);
+  if (!prev?.report) return;
+  const before = Object.fromEntries(prev.report.metrics.map((m) => [m.key, m]));
+  const better = [], worse = [];
+  for (const m of data.report.metrics) {
+    const b = before[m.key];
+    if (!b || !(m.status in RANK) || !(b.status in RANK)) continue;
+    if (RANK[m.status] > RANK[b.status]) better.push(m.name);
+    else if (RANK[m.status] < RANK[b.status]) worse.push(m.name);
+  }
+  // 최근 분석들에서 계속 나온 진단: 꾸준히 훈련할 과제
+  const keys = (c) => new Set((c?.improvements || []).map((i) => i.key || i.related_metric));
+  const now = keys(data.coach);
+  const olders = await Promise.all(past.slice(0, 3).map((h) => localGet(h.id)));
+  const repeat = (data.coach.improvements || []).filter((imp) =>
+    olders.filter((o) => keys(o?.coach).has(imp.key || imp.related_metric)).length >= 2);
+  const fixed = (prev.coach?.improvements || []).filter((imp) => !now.has(imp.key || imp.related_metric));
+  const d = new Date(past[0].at).toLocaleDateString("ko-KR", { month: "long", day: "numeric" });
+  box.hidden = false;
+  box.replaceChildren(...[
+    el("h2", {}, "📈 지난번과 비교", player ? el("span", { class: "muted small" }, ` · ${player}`) : null),
+    el("p", { class: "muted small" }, `${d} 분석(이 기기에 저장된 같은 기술 기록)과 비교했어요.`),
+    better.length ? el("p", {}, "✅ 좋아진 항목: ", el("b", {}, better.join(", "))) : null,
+    fixed.length ? el("p", {}, "🎉 지난번 개선점에서 빠진 것: ", el("b", {}, fixed.map((f) => f.title).join(", "))) : null,
+    worse.length ? el("p", {}, "⚠ 나빠진 항목: ", el("b", {}, worse.join(", ")),
+      el("span", { class: "muted small" }, " (촬영 각도가 달라도 차이가 날 수 있어요)")) : null,
+    repeat.length ? el("p", {}, "🔁 계속 나오는 과제: ", el("b", {}, repeat.map((r) => r.title).join(", ")),
+      " — 이 훈련을 1~2주 꾸준히 해 보세요.") : null,
+    !better.length && !worse.length && !fixed.length && !repeat.length ? el("p", {}, "지난번과 비슷한 수준이에요. 위의 훈련을 꾸준히 이어 가세요.") : null,
+  ].filter(Boolean));
+}
+
+// ---------- 코치 화면(#/coach): 전문 코멘트·추천 영상 입력, 사용자 평가 보기 ----------
+async function coachApi(path, options = {}) {
+  const res = await fetch(path, { credentials: "same-origin", ...options,
+    headers: { ...(options.headers || {}), "X-Coach-Code": sessionStorage.getItem(COACH_KEY) || "" } });
+  let body = {};
+  try { body = await res.json(); } catch {}
+  return { res, body };
+}
+
+async function showCoach(msg) {
+  const { res, body } = await coachApi("api/coach/knowledge");
+  if (res.status === 401 || res.status === 429) {
+    const input = el("input", { type: "password", placeholder: "코치 코드", required: true });
+    app.replaceChildren(el("section", { class: "card login" },
+      el("h1", {}, "코치 화면"),
+      el("p", { class: "muted" }, "코치 코드를 입력하세요. 따로 정하지 않았다면 접속 코드와 같아요."),
+      el("form", { onsubmit: (e) => { e.preventDefault(); sessionStorage.setItem(COACH_KEY, input.value.trim()); showCoach(); } },
+        input, el("button", { class: "btn", type: "submit" }, "들어가기")),
+      body.error && sessionStorage.getItem(COACH_KEY) ? el("p", { class: "error" }, body.error) : null));
+    return;
+  }
+  if (!res.ok) return showError(body.error || "코치 화면을 열지 못했어요.");
+  const { catalog, items, stats, recent, reasons } = body;
+  const title = {};
+  for (const c of catalog) for (const it of c.items) title[it.key] = `${c.name} · ${it.title}`;
+  const skillSel = el("select", {}, catalog.map((c) => el("option", { value: c.skill }, c.name)));
+  const itemSel = el("select", {});
+  const fill = () => itemSel.replaceChildren(...catalog.find((c) => c.skill === skillSel.value).items.map((it) =>
+    el("option", { value: it.key }, `[${it.type}] ${it.title}`)));
+  skillSel.addEventListener("change", fill); fill();
+  const note = el("textarea", { rows: 3, maxlength: 500, placeholder: "전문 코멘트 (예: 이 증상은 대부분 마지막 스텝이 짧아서 나와요. 왼발-오른발 리듬부터 잡으세요)" });
+  const vTitle = el("input", { type: "text", maxlength: 120, placeholder: "영상 제목 (선택)" });
+  const vUrl = el("input", { type: "url", placeholder: "유튜브·쇼츠 링크 (선택) https://youtube.com/shorts/…" });
+  const err = el("p", { class: "error", hidden: true });
+  const add = async (e) => {
+    e.preventDefault();
+    const r = await coachApi("api/coach/knowledge", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ key: itemSel.value, note: note.value, video_title: vTitle.value, video_url: vUrl.value }) });
+    if (!r.res.ok) { err.textContent = r.body.error || "저장하지 못했어요."; err.hidden = false; return; }
+    showCoach("저장했어요. 이제부터 이 진단이 나오는 모든 결과에 함께 보여요.");
+  };
+  const del = async (key, eid) => {
+    if (!confirm("이 항목을 지울까요?")) return;
+    await coachApi(`api/coach/knowledge/${encodeURIComponent(key)}/${eid}`, { method: "DELETE" });
+    showCoach("지웠어요.");
+  };
+  const saved = Object.entries(items).filter(([, es]) => es.length).map(([key, es]) =>
+    el("div", { class: "kn" }, el("b", {}, title[key] || key),
+      el("ul", {}, es.map((e) => el("li", {},
+        e.note ? e.note : null, e.url ? el("a", { href: e.url, target: "_blank", rel: "noopener" }, ` ▶ ${e.title}`) : null,
+        el("button", { class: "link", type: "button", onclick: () => del(key, e.id) }, "지우기"))))));
+  const rows = Object.entries(stats).sort((a, b) => (b[1].down - b[1].up) - (a[1].down - a[1].up)).map(([key, s]) =>
+    el("tr", {}, el("th", {}, title[key] || s.title || key), el("td", {}, `👍 ${s.up}`), el("td", {}, `👎 ${s.down}`),
+      el("td", { class: "small muted" }, Object.entries(s.reasons).map(([r, n]) => `${reasons[r] || r} ${n}`).join(", "))));
+  app.replaceChildren(...[
+    el("section", { class: "card" },
+      el("h1", {}, "🧑‍🏫 코치 화면"),
+      el("p", { class: "muted small" }, "여기 남긴 코멘트와 영상은 같은 진단·항목이 나오는 모든 분석 결과에 바로 붙어요. ",
+        "사용자들의 👍/👎 평가를 보고 자주 틀리는 진단을 알려 주시면 규칙을 고쳐 정확도를 높입니다."),
+      body.persistent ? null : el("p", { class: "error" }, "⚠ 보관 폴더(Cloud Storage)가 연결되지 않아 서버가 다시 시작되면 코멘트·평가가 지워질 수 있어요. 안내서 4번(결과 보관)을 켜 주세요."),
+      msg ? el("p", { class: "ok-msg" }, msg) : null),
+    el("section", { class: "card" }, el("h2", {}, "코멘트·영상 추가"),
+      el("form", { class: "coach-form", onsubmit: add }, skillSel, itemSel, note, vTitle, vUrl, err,
+        el("button", { class: "btn", type: "submit" }, "저장"))),
+    el("section", { class: "card" }, el("h2", {}, "저장된 코치 지식"), saved.length ? saved : el("p", { class: "muted" }, "아직 없어요.")),
+    el("section", { class: "card" }, el("h2", {}, "사용자 평가"),
+      rows.length ? el("table", { class: "metrics" }, el("tbody", {}, rows)) : el("p", { class: "muted" }, "아직 평가가 없어요."),
+      recent.filter((r) => r.note).length ? el("div", {}, el("h3", {}, "최근 의견"),
+        el("ul", { class: "notes" }, recent.filter((r) => r.note).slice(0, 30).map((r) => el("li", {},
+          r.vote === "up" ? "👍 " : "👎 ", el("b", {}, title[r.key] || r.title || r.key), ` — ${r.note} `,
+          el("a", { href: `#/job/${r.job_id}`, class: "small" }, "결과 보기"))))) : null),
+    el("div", { class: "actions" }, el("a", { class: "btn ghost", href: "#/" }, "처음으로")),
+  ].filter(Boolean));
 }
 
 async function reanalyze(id, button) {
@@ -660,7 +863,7 @@ async function exportHtml(data, button) {
   try {
     const css = await fetch("style.css").then((r) => r.text()).catch(() => "");
     const page = app.cloneNode(true);
-    page.querySelectorAll(".actions, .saved, .motion, .reanalyze").forEach((n) => n.remove());
+    page.querySelectorAll(".actions, .saved, .motion, .reanalyze, .vote").forEach((n) => n.remove());
     for (const im of page.querySelectorAll("img")) {
       im.src = await toDataUrl(im.src);
       im.removeAttribute("loading");

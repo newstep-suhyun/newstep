@@ -161,6 +161,12 @@ GitHub의 `claude/spike-analyzer` 브랜치에 새 코드가 올라오면 Cloud 
   cd ~/newstep && git pull && cd backend
   ```
   후 2단계의 `gcloud run deploy ...` 명령을 다시 실행
+- **코치 화면**: `https://newstep11.web.app/#/coach` (홈 맨 아래 링크). 코치 코드는 따로 정하지 않으면 접속 코드와 같습니다.
+  따로 정하려면
+  ```bash
+  gcloud run services update spike-coach --region asia-northeast3 --update-env-vars VOLLEYCOACH_ADMIN_CODE=원하는코드
+  ```
+  코치 코멘트와 사용자 평가는 4단계 결과 보관(Cloud Storage)을 켜야 서버가 다시 시작돼도 남습니다.
 - **첫 접속이 느림**: 꺼져 있던 서버가 켜지는 데 10~20초 걸릴 수 있습니다.
 - **잠시 막기**: 콘솔 Cloud Run → spike-coach → 삭제하거나, 접속 코드를 바꾸면 됩니다.
 - **Claude AI 코치(유료)로 업그레이드할 때**: `--update-env-vars VOLLEYCOACH_COACH=claude` 와 함께

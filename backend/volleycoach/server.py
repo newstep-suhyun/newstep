@@ -24,6 +24,7 @@ from fastapi import Body, FastAPI, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from .knowledge import REASONS, Knowledge, catalog
 from .report import analyze_player, find_players
 from .skills import DEFAULT as DEFAULT_SKILL, SKILLS
 
@@ -255,12 +256,27 @@ class AccessGate:
 
 
 def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: str | None = None,
-               archive_dir: Path | str | None = None) -> FastAPI:
+               archive_dir: Path | str | None = None, admin_code: str | None = None) -> FastAPI:
     app = FastAPI(title="newstep 배구 코치")
     archive_dir = archive_dir if archive_dir is not None else os.environ.get("VOLLEYCOACH_ARCHIVE_DIR")
     jobs = Jobs(Path(data_dir) / "jobs", coach, Path(archive_dir) if archive_dir else None)
     gate = AccessGate(access_code if access_code is not None else os.environ.get("VOLLEYCOACH_ACCESS_CODE"))
     app.state.jobs = jobs
+    # 코치 지식·사용자 평가: 보관 폴더가 있으면 그곳(영구), 없으면 데이터 폴더
+    knowledge = Knowledge((jobs.archive / "_knowledge") if jobs.archive else Path(data_dir) / "knowledge")
+    app.state.knowledge = knowledge
+    admin = (admin_code if admin_code is not None else os.environ.get("VOLLEYCOACH_ADMIN_CODE") or "").strip() \
+        or gate.code     # 코치 코드를 따로 정하지 않으면 접속 코드와 같다
+
+    def check_admin(request: Request):
+        ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "").split(",")[0]
+        if not admin:
+            return       # 코드가 하나도 없는 개인 PC 실행
+        given = request.headers.get("x-coach-code", "").strip()
+        if not hmac.compare_digest(given.encode(), admin.encode()):
+            if gate.too_many(ip):     # 틀린 시도만 센다
+                raise HTTPException(429, "시도가 너무 많습니다. 1분 뒤 다시 해 주세요.")
+            raise HTTPException(401, "코치 코드가 맞지 않습니다.")
 
     def check_id(job_id: str):
         if not JOB_ID.match(job_id):
@@ -393,8 +409,49 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
         if st["state"] == "done":
             out = jobs.result_dir(job_id)
             body["report"] = json.loads((out / "report.json").read_text("utf-8"))
-            body["coach"] = json.loads((out / "coach.json").read_text("utf-8"))
+            coach_fb = json.loads((out / "coach.json").read_text("utf-8"))
+            body["coach"] = knowledge.apply(coach_fb, knowledge.votes_for(job_id))
         return body
+
+    # --- 학습: 결과 카드 평가 ---
+    @app.post("/api/jobs/{job_id}/feedback")
+    def feedback(request: Request, job_id: str, key: str = Body(...), vote: str = Body(...),
+                 reason: str = Body(""), note: str = Body(""), title: str = Body("")):
+        gate.check(request)
+        check_id(job_id)
+        st = jobs.read(job_id)
+        if not st or st.get("state") != "done":
+            raise HTTPException(404, "분석 결과를 찾을 수 없습니다.")
+        try:
+            knowledge.vote(job_id, key, vote, reason, note, st.get("skill") or DEFAULT_SKILL, title)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        return {"ok": True}
+
+    # --- 학습: 코치 화면 ---
+    @app.get("/api/coach/knowledge")
+    def coach_knowledge(request: Request):
+        check_admin(request)
+        return {"catalog": catalog(), "items": knowledge.load().get("items", {}), "stats": knowledge.stats(),
+                "recent": knowledge.feedback()[:100], "reasons": REASONS, "persistent": bool(jobs.archive)}
+
+    @app.post("/api/coach/knowledge")
+    def coach_add(request: Request, key: str = Body(...), note: str = Body(""), video_title: str = Body(""),
+                  video_url: str = Body("")):
+        check_admin(request)
+        if not any(i["key"] == key for c in catalog() for i in c["items"]):
+            raise HTTPException(400, "알 수 없는 항목입니다.")
+        try:
+            return knowledge.add(key, note, video_title, video_url)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+
+    @app.delete("/api/coach/knowledge/{key}/{entry_id}")
+    def coach_remove(request: Request, key: str, entry_id: str):
+        check_admin(request)
+        if not knowledge.remove(key, entry_id):
+            raise HTTPException(404, "이미 지워졌습니다.")
+        return {"ok": True}
 
     @app.post("/api/jobs/{job_id}/choose")
     def choose(request: Request, job_id: str, candidate: int | None = Body(None), frame: int | None = Body(None),
