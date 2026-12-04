@@ -48,6 +48,40 @@ gcloud run deploy spike-coach --source . --region asia-northeast3 --memory 2Gi -
 ## 3. 예산 알림 (꼭!)
 콘솔 메뉴 **결제 → 예산 및 알림 → 예산 만들기** → 금액 예: 5,000원 → 50%·90%·100%에서 메일 알림.
 
+## 4. 분석 결과 보관
+서버는 약 15분 동안 안 쓰면 꺼지고, 그때 서버 안의 임시 결과도 지워집니다. 그래서 결과를 세 겹으로 남깁니다.
+
+| 방법 | 설정 | 다시 보는 법 |
+|---|---|---|
+| **이 기기에 자동 저장** | 필요 없음 | 같은 폰/PC의 '최근 분석'에서 바로 열림(최근 30개, 서버가 꺼져도·인터넷이 없어도 열림) |
+| **파일로 저장** | 필요 없음 | 결과 화면 아래 **⬇ 파일로 저장** → 사진까지 든 HTML 파일 1개. 카톡·메일로 코치에게 보내거나 다른 기기에서 열기 |
+| **서버에 영구 보관** (선택) | 아래 명령 한 번 | 결과 주소(`…/#/job/…`)만 있으면 어느 기기에서나 열림 |
+
+> 브라우저의 "인터넷 사용 기록/사이트 데이터 삭제"를 하면 기기 저장분은 지워집니다. 중요한 결과는 파일로도 저장하세요.
+
+### 서버에 영구 보관 켜기 (Cloud Storage, 선택)
+결과 1개가 약 0.5MB라 1,000개를 보관해도 한 달 수십 원 수준입니다. Cloud Shell에서 차례로:
+
+```bash
+PROJECT=$(gcloud config get-value project); BUCKET=$PROJECT-spike-results
+```
+
+```bash
+gcloud storage buckets create gs://$BUCKET --location asia-northeast3 --uniform-bucket-level-access
+```
+
+```bash
+gcloud storage buckets add-iam-policy-binding gs://$BUCKET --member=serviceAccount:$(gcloud projects describe $PROJECT --format='value(projectNumber)')-compute@developer.gserviceaccount.com --role=roles/storage.objectUser
+```
+
+```bash
+gcloud run services update spike-coach --region asia-northeast3 --execution-environment gen2 --add-volume name=results,type=cloud-storage,bucket=$BUCKET --add-volume-mount volume=results,mount-path=/results --update-env-vars VOLLEYCOACH_ARCHIVE_DIR=/results
+```
+
+- 이후 분석이 끝날 때마다 결과 사진과 내용이 버킷에 복사됩니다(원본 영상은 저장하지 않음).
+- 보관된 결과는 콘솔 **Cloud Storage → 버킷**에서 볼 수 있고, 지우려면 거기서 폴더를 삭제합니다.
+- 한 번 설정하면 나중에 `gcloud run deploy`로 새 버전을 올려도 유지됩니다.
+
 ## 운영
 - **접속 코드 바꾸기** (기존 기기들은 새 코드를 다시 입력해야 함):
   ```bash
@@ -58,8 +92,6 @@ gcloud run deploy spike-coach --source . --region asia-northeast3 --memory 2Gi -
   cd ~/newstep && git pull && cd backend
   ```
   후 2단계의 `gcloud run deploy ...` 명령을 다시 실행
-- **결과 보관**: 서버가 꺼지면(약 15분 미사용) 분석 결과도 사라집니다. 결과 화면은 그때그때 확인하거나
-  화면 캡처로 보관하세요. (나중에 Cloud Storage 저장을 붙일 수 있습니다)
 - **첫 접속이 느림**: 꺼져 있던 서버가 켜지는 데 10~20초 걸릴 수 있습니다.
 - **잠시 막기**: 콘솔 Cloud Run → spike-coach → 삭제하거나, 접속 코드를 바꾸면 됩니다.
 - **Claude AI 코치(유료)로 업그레이드할 때**: `--update-env-vars VOLLEYCOACH_COACH=claude` 와 함께

@@ -4,7 +4,9 @@ const app = document.getElementById("app");
 const HISTORY_KEY = "spikecoach.history";
 const PHASES = [["load", "1. 도약 준비"], ["takeoff", "2. 도약"], ["contact", "3. 타점"], ["landing", "4. 착지"]];
 const STATUS_TEXT = { good: "좋음", ok: "보통", improve: "개선 필요", unknown: "측정 불가" };
+const KEEP_LOCAL = 30;   // 이 기기에 보관할 결과 수
 let pollTimer = null;
+let objectUrls = [];
 let session = { needs_code: false, ok: true, max_upload_mb: 200 };
 
 class NeedCode extends Error {}
@@ -40,20 +42,55 @@ function history() {
 function remember(id) {
   const list = history().filter((h) => h.id !== id);
   list.unshift({ id, at: Date.now() });
-  localStorage.setItem(HISTORY_KEY, JSON.stringify(list.slice(0, 10)));
+  for (const old of list.slice(KEEP_LOCAL)) localDel(old.id);
+  localStorage.setItem(HISTORY_KEY, JSON.stringify(list.slice(0, KEEP_LOCAL)));
 }
 function forget(id) {
   localStorage.setItem(HISTORY_KEY, JSON.stringify(history().filter((h) => h.id !== id)));
+  localDel(id);
+}
+
+// ---------- 이 기기에 결과 보관 (IndexedDB): 서버가 꺼지거나 결과가 지워져도 다시 볼 수 있다 ----------
+function idb() {
+  return new Promise((ok, no) => {
+    const r = indexedDB.open("spikecoach", 1);
+    r.onupgradeneeded = () => r.result.createObjectStore("results", { keyPath: "id" });
+    r.onsuccess = () => ok(r.result);
+    r.onerror = () => no(r.error);
+  });
+}
+async function idbDo(mode, fn) {
+  const db = await idb();
+  return new Promise((ok, no) => {
+    const tx = db.transaction("results", mode);
+    const req = fn(tx.objectStore("results"));
+    tx.oncomplete = () => ok(req.result);
+    tx.onerror = () => no(tx.error);
+  });
+}
+const localGet = (id) => idbDo("readonly", (st) => st.get(id)).catch(() => undefined);
+const localDel = (id) => idbDo("readwrite", (st) => st.delete(id)).catch(() => {});
+
+async function saveLocal(id, body) {
+  const images = {};
+  for (const name of new Set(Object.values(body.report.images || {}))) {
+    const r = await fetch(`api/jobs/${id}/images/${name}`, { credentials: "same-origin" });
+    if (r.ok) images[name] = await r.blob();
+  }
+  const at = history().find((h) => h.id === id)?.at || Date.now();
+  await idbDo("readwrite", (st) => st.put({ id, at, report: body.report, coach: body.coach, images }));
 }
 
 // ---------- 라우팅: #/ 또는 #/job/<id> ----------
 function route() {
   clearTimeout(pollTimer);
   window.scrollTo(0, 0);
-  if (session.needs_code && !session.ok) return showLogin();
+  objectUrls.forEach((u) => URL.revokeObjectURL(u));
+  objectUrls = [];
   const m = location.hash.match(/^#\/job\/([0-9a-f]{32})$/);
-  if (m) showJob(m[1]).catch(handleError);
-  else showHome();
+  if (m) return showJob(m[1]).catch(handleError);    // 이 기기에 저장된 결과는 코드 없이도 열림
+  if (session.needs_code && !session.ok) return showLogin();
+  showHome();
 }
 
 function handleError(e) {
@@ -165,19 +202,25 @@ function showError(msg) {
 }
 
 async function showJob(id) {
+  const saved = await localGet(id);
+  if (saved) return renderResult(id, saved, true);
   if (!document.getElementById("stage")) app.replaceChildren(fromTemplate("tpl-progress"));
   let body;
   try {
     const r = await api(`api/jobs/${id}`);
     body = r.body;
-    if (r.res.status === 404) { forget(id); return showError("분석 결과를 찾을 수 없어요. 오래된 결과는 자동으로 지워져요."); }
+    if (r.res.status === 404) { forget(id); return showError("분석 결과를 찾을 수 없어요. 서버에서 지워진 결과예요."); }
     if (!r.res.ok) throw new Error();
   } catch (e) {
     if (e instanceof NeedCode) throw e;
     pollTimer = setTimeout(() => showJob(id).catch(handleError), 3000);
     return setProgress("서버 응답을 기다리는 중…", 0.05);
   }
-  if (body.state === "done") return renderResult(id, body);
+  if (body.state === "done") {
+    let stored = true;
+    try { await saveLocal(id, body); } catch (e) { stored = false; console.warn("이 기기에 저장하지 못함", e); }
+    return renderResult(id, { ...body, at: history().find((h) => h.id === id)?.at }, stored);
+  }
   if (body.state === "error") return showError(body.error);
   const waiting = body.state === "queued" && body.queue_position > 0 ? ` (앞에 ${body.queue_position}개 대기)` : "";
   setProgress(`${body.stage || "분석 중"}…${waiting}`, 0.05 + (body.progress || 0) * 0.95);
@@ -201,8 +244,15 @@ function openViewer(src, caption) {
   d.showModal();
 }
 
-function renderResult(id, { report, coach }) {
-  const img = (name) => `api/jobs/${id}/images/${name}`;
+function renderResult(id, data, stored = false) {
+  const { report, coach } = data;
+  const blobUrls = {};
+  for (const [name, blob] of Object.entries(data.images || {})) {
+    blobUrls[name] = URL.createObjectURL(blob);
+    objectUrls.push(blobUrls[name]);
+  }
+  const img = (name) => blobUrls[name] || `api/jobs/${id}/images/${name}`;
+  const when = data.at ? new Date(data.at).toLocaleString("ko-KR", { dateStyle: "medium", timeStyle: "short" }) : null;
   const arm = report.hitting_arm === "right" ? "오른팔" : "왼팔";
   const contactT = report.phases?.contact?.time_sec;
 
@@ -239,7 +289,8 @@ function renderResult(id, { report, coach }) {
     el("section", { class: "card summary" },
       el("h2", {}, "코치 총평"),
       el("p", {}, coach.summary),
-      el("div", { class: "meta" }, `때리는 팔: ${arm}`, contactT != null ? ` · 타점 ${contactT}초` : "")),
+      el("div", { class: "meta" }, `때리는 팔: ${arm}`, contactT != null ? ` · 타점 ${contactT}초` : "",
+        when ? ` · ${when}` : "", stored ? el("span", { class: "saved" }, "✓ 이 기기에 저장됨") : null)),
 
     frames.length ? el("section", { class: "card" },
       el("h2", {}, "동작 단계별 장면"),
@@ -266,8 +317,47 @@ function renderResult(id, { report, coach }) {
       coach.filming_tips.length ? el("ul", { class: "notes camera", style: "margin-top:.5rem" },
         coach.filming_tips.map((t) => el("li", {}, "📷 ", t))) : null) : null,
 
-    el("div", { class: "actions" }, el("a", { class: "btn", href: "#/" }, "새 영상 분석하기")),
+    el("div", { class: "actions" },
+      el("button", { class: "btn ghost", type: "button", onclick: (e) => exportHtml(data, e.currentTarget) }, "⬇ 파일로 저장"),
+      el("a", { class: "btn", href: "#/" }, "새 영상 분석하기")),
   );
+}
+
+// ---------- 파일로 저장: 사진까지 들어간 HTML 한 파일 (어느 기기에서나 브라우저로 열림, 카톡 등으로 공유 가능) ----------
+function toDataUrl(src) {
+  return fetch(src).then((r) => r.blob()).then((b) => new Promise((ok) => {
+    const fr = new FileReader();
+    fr.onload = () => ok(fr.result);
+    fr.readAsDataURL(b);
+  }));
+}
+async function exportHtml(data, button) {
+  const label = button.textContent;
+  button.disabled = true; button.textContent = "저장 중…";
+  try {
+    const css = await fetch("style.css").then((r) => r.text()).catch(() => "");
+    const page = app.cloneNode(true);
+    page.querySelectorAll(".actions, .saved").forEach((n) => n.remove());
+    for (const im of page.querySelectorAll("img")) {
+      im.src = await toDataUrl(im.src);
+      im.removeAttribute("loading");
+    }
+    const d = new Date(data.at || Date.now());
+    const pad = (n) => String(n).padStart(2, "0");
+    const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}`;
+    const html = `<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8">` +
+      `<meta name="viewport" content="width=device-width, initial-scale=1"><title>스파이크 분석 ${stamp}</title>` +
+      `<style>${css}</style></head><body><header class="topbar"><span class="brand">스파이크 코치 · 분석 결과</span></header>` +
+      `<main>${page.innerHTML}</main></body></html>`;
+    const a = el("a", { href: URL.createObjectURL(new Blob([html], { type: "text/html" })), download: `spike-coach_${stamp}.html` });
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  } catch (e) {
+    console.error(e);
+    alert("파일로 저장하지 못했어요.");
+  } finally {
+    button.disabled = false; button.textContent = label;
+  }
 }
 
 // ---------- 시작 ----------

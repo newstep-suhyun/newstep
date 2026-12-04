@@ -36,15 +36,19 @@ KEEP_JOBS = 50          # 오래된 분석 결과는 이 개수만 남기고 삭
 CHUNK_MAX = 10 * 1024 * 1024   # 나눠 올리기 한 조각 최대 크기 (Cloud Run 요청 한도 32MB 아래)
 UPLOAD_TTL = 3600       # 끝내지 않은 업로드는 1시간 뒤 정리
 COOKIE = "spikecoach_access"
+RESULT_FILES = ("coach.json", "report.json")   # report.json을 마지막에 복사: 있으면 보관 완료
 
 
 class Jobs:
     """분석 작업 상태. 디스크(status.json)에도 저장해 서버를 다시 켜도 결과를 볼 수 있다."""
 
-    def __init__(self, root: Path, coach: str = "template"):
+    def __init__(self, root: Path, coach: str = "template", archive: Path | None = None):
         self.root = root
         self.coach = coach
+        self.archive = archive     # 영구 보관 폴더 (예: Cloud Storage를 연결한 폴더). 없으면 보관 안 함
         self.root.mkdir(parents=True, exist_ok=True)
+        if self.archive:
+            self.archive.mkdir(parents=True, exist_ok=True)
         self.lock = threading.Lock()
         self.pool = ThreadPoolExecutor(max_workers=1)   # 자세 인식은 무거우니 한 번에 하나씩
 
@@ -63,6 +67,8 @@ class Jobs:
     def read(self, job_id: str) -> dict | None:
         path = self.dir(job_id) / "status.json"
         if not path.exists():
+            if self.archive and (self.archive / job_id / "report.json").exists():
+                return {"state": "done", "stage": "완료", "progress": 1.0}
             return None
         with self.lock:
             return json.loads(path.read_text("utf-8"))
@@ -89,6 +95,7 @@ class Jobs:
             self.write(job_id, stage="코치 피드백 작성 중", progress=0.97)
             coach = make_coach(report, out, self.coach)
             (out / "coach.json").write_text(json.dumps(coach, ensure_ascii=False, indent=2), "utf-8")
+            self.save_to_archive(job_id, out)
             self.write(job_id, state="done", stage="완료", progress=1.0)
         except ValueError as e:          # 사용자에게 보여 줄 수 있는 오류 (영상 문제 등)
             self.write(job_id, state="error", error=str(e))
@@ -97,6 +104,26 @@ class Jobs:
             self.write(job_id, state="error", error="분석 중 오류가 났습니다. 다른 영상으로 다시 시도해 주세요.")
         finally:
             video.unlink(missing_ok=True)    # 원본 영상은 분석 후 바로 삭제 (개인정보·용량)
+
+    def result_dir(self, job_id: str) -> Path:
+        out = self.dir(job_id) / "out"
+        if (out / "report.json").exists() or not self.archive:
+            return out
+        return self.archive / job_id
+
+    def save_to_archive(self, job_id: str, out: Path):
+        """결과(이미지·JSON)를 보관 폴더에 복사. 서버가 꺼져도 다시 볼 수 있다. 실패해도 분석은 성공 처리."""
+        if not self.archive:
+            return
+        try:
+            dest = self.archive / job_id
+            dest.mkdir(parents=True, exist_ok=True)
+            for f in sorted(out.glob("*.jpg")):
+                shutil.copyfile(f, dest / f.name)
+            for name in RESULT_FILES:
+                shutil.copyfile(out / name, dest / name)
+        except Exception:
+            traceback.print_exc()
 
     def cleanup(self):
         jobs = sorted((d for d in self.root.iterdir() if JOB_ID.match(d.name)), key=lambda d: d.stat().st_mtime)
@@ -152,9 +179,11 @@ class AccessGate:
         return len(recent) > 10        # 1분에 10번 넘게 틀리면 잠시 막음
 
 
-def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: str | None = None) -> FastAPI:
+def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: str | None = None,
+               archive_dir: Path | str | None = None) -> FastAPI:
     app = FastAPI(title="newstep 배구 코치")
-    jobs = Jobs(Path(data_dir) / "jobs", coach)
+    archive_dir = archive_dir if archive_dir is not None else os.environ.get("VOLLEYCOACH_ARCHIVE_DIR")
+    jobs = Jobs(Path(data_dir) / "jobs", coach, Path(archive_dir) if archive_dir else None)
     gate = AccessGate(access_code if access_code is not None else os.environ.get("VOLLEYCOACH_ACCESS_CODE"))
     app.state.jobs = jobs
 
@@ -164,7 +193,8 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
 
     @app.get("/api/session")
     def session(request: Request):
-        return {"needs_code": gate.enabled, "ok": gate.allowed(request), "max_upload_mb": MAX_UPLOAD_MB}
+        return {"needs_code": gate.enabled, "ok": gate.allowed(request), "max_upload_mb": MAX_UPLOAD_MB,
+                "archive": bool(jobs.archive)}
 
     @app.post("/api/login")
     def login(request: Request, response: Response, code: str = Body(..., embed=True)):
@@ -272,7 +302,7 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
         if st["state"] == "queued":
             body["queue_position"] = jobs.queue_position(job_id)
         if st["state"] == "done":
-            out = jobs.dir(job_id) / "out"
+            out = jobs.result_dir(job_id)
             body["report"] = json.loads((out / "report.json").read_text("utf-8"))
             body["coach"] = json.loads((out / "coach.json").read_text("utf-8"))
         return body
@@ -283,7 +313,7 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
         check_id(job_id)
         if not IMAGE_NAME.match(name):
             raise HTTPException(404)
-        path = jobs.dir(job_id) / "out" / name
+        path = jobs.result_dir(job_id) / name
         if not path.exists():
             raise HTTPException(404)
         return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
@@ -307,6 +337,8 @@ def main():
     from .pose import ensure_model
 
     ensure_model()
+    if os.environ.get("VOLLEYCOACH_ARCHIVE_DIR"):
+        print(f"  분석 결과 보관 폴더: {os.environ['VOLLEYCOACH_ARCHIVE_DIR']}")
     if os.environ.get("VOLLEYCOACH_ACCESS_CODE"):
         print("  접속 코드가 설정되어 있습니다.")
     print(f"\n  브라우저에서 http://localhost:{args.port} 를 여세요.")

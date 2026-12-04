@@ -83,3 +83,5 @@ python -m volleycoach 내_스파이크.mp4 -o out --coach claude   # AI 코치 (
 PC 없이 `https://….run.app` 주소로 누구나 접속하게 하려면 **[docs/deploy-cloud-run.md](docs/deploy-cloud-run.md)** 를 따라 하세요.
 - 환경 변수 `VOLLEYCOACH_ACCESS_CODE`를 설정하면 첫 화면에서 접속 코드를 묻습니다(맞으면 30일 유지).
   PC에서 직접 돌릴 때도 `set VOLLEYCOACH_ACCESS_CODE=코드` 후 실행하면 같은 잠금을 쓸 수 있습니다.
+- 분석 결과는 브라우저(IndexedDB)에 자동 보관되고, **⬇ 파일로 저장**으로 HTML 한 파일로 내려받을 수 있습니다.
+- `VOLLEYCOACH_ARCHIVE_DIR`를 지정하면 결과를 그 폴더(예: Cloud Storage 연결 폴더)에도 복사해 서버가 꺼져도 남습니다.

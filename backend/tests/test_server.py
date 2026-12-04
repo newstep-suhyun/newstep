@@ -114,7 +114,7 @@ def test_chunked_upload_limits(client):
 def test_access_code(tmp_path, monkeypatch):
     monkeypatch.setattr(server, "analyze_video", fake_analyze)
     c = TestClient(server.create_app(data_dir=tmp_path, access_code="spike2026"))
-    assert c.get("/api/session").json() == {"needs_code": True, "ok": False, "max_upload_mb": 200}
+    assert c.get("/api/session").json() == {"needs_code": True, "ok": False, "max_upload_mb": 200, "archive": False}
     assert c.post("/api/uploads", json={"filename": "a.mp4", "size": 4}).status_code == 401
     assert c.post("/api/analyze", files={"video": ("a.mp4", b"x", "video/mp4")}).status_code == 401
     assert c.post("/api/login", json={"code": "wrong"}).status_code == 401
@@ -133,3 +133,20 @@ def test_login_rate_limit(tmp_path):
     c = TestClient(server.create_app(data_dir=tmp_path, access_code="abc"))
     codes = [c.post("/api/login", json={"code": "x"}).status_code for _ in range(12)]
     assert codes[-1] == 429
+
+
+def test_archive_keeps_results_after_restart(tmp_path, monkeypatch):
+    monkeypatch.setattr(server, "analyze_video", fake_analyze)
+    archive = tmp_path / "archive"
+    c = TestClient(server.create_app(data_dir=tmp_path / "a", archive_dir=archive))
+    job = c.post("/api/analyze", files={"video": ("s.mp4", b"fake", "video/mp4")}).json()["job_id"]
+    first = wait(c, job)
+    assert (archive / job / "report.json").exists() and (archive / job / "coach.json").exists()
+
+    # 서버가 꺼지면서 임시 폴더가 사라진 상황: 새 서버(빈 작업 폴더)에서도 결과가 보여야 함
+    c2 = TestClient(server.create_app(data_dir=tmp_path / "b", archive_dir=archive))
+    body = c2.get(f"/api/jobs/{job}").json()
+    assert body["state"] == "done" and body["coach"] == first["coach"]
+    name = body["report"]["images"]["contact"]
+    assert c2.get(f"/api/jobs/{job}/images/{name}").status_code == 200
+    assert c2.get("/api/session").json()["archive"] is True
