@@ -38,6 +38,8 @@ def fake_analyze(video, out, choice=0, chosen_by_user=False, on_progress=None, p
     report["point"] = point
     report["precise"] = precise
     (out / "detections.pkl").write_bytes(b"x")
+    (out / "motion.mp4").write_bytes(bytes(range(256)) * 4)
+    report["motion"] = {"file": "motion.mp4", "fps": 30.0, "frames": 80, "duration": 2.67}
     (out / "report.json").write_text(json.dumps(report, ensure_ascii=False), "utf-8")
     on_progress and on_progress("완료", 1.0)
     return report
@@ -241,3 +243,14 @@ def test_choose_with_precise_option(client):
     client.post(f"/api/jobs/{job}/choose", json={"candidate": 1, "precise": True})
     done = wait(client, job)
     assert done["report"]["precise"] is True and done["report"]["choice"] == 1
+
+
+def test_motion_video_with_range(client):
+    job = client.post("/api/analyze", files={"video": ("s.mp4", b"fake", "video/mp4")}).json()["job_id"]
+    body = wait(client, job)
+    assert body["report"]["motion"]["file"] == "motion.mp4"
+    full = client.get(f"/api/jobs/{job}/media/motion.mp4")
+    assert full.status_code == 200 and full.headers["content-type"] == "video/mp4" and len(full.content) == 1024
+    part = client.get(f"/api/jobs/{job}/media/motion.mp4", headers={"Range": "bytes=100-199"})
+    assert part.status_code == 206 and part.content == (bytes(range(256)) * 4)[100:200]   # 원하는 장면으로 이동
+    assert client.get(f"/api/jobs/{job}/media/..%2Freport.json").status_code == 404

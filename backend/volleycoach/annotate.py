@@ -175,3 +175,59 @@ def save_scene_images(frames: list[np.ndarray], fps: float, out_dir: Path, count
         cv2.imwrite(str(out_dir / f"scene_{n}.jpg"), img, [cv2.IMWRITE_JPEG_QUALITY, 78])
         scenes.append({"image": f"scene_{n}.jpg", "frame": int(i), "time_sec": round(i / fps, 1)})
     return scenes
+
+
+def save_motion_video(clip: list[np.ndarray], seq: PoseSequence, analysis: SpikeAnalysis, out_dir: Path,
+                      name: str = "motion.mp4") -> dict | None:
+    """분석 구간(도움닫기~착지)을 선수 중심으로 확대하고 뼈대를 그린 영상(H.264 mp4).
+
+    느리게 보기·코멘트는 브라우저가 재생 속도와 자막으로 처리한다(한글 글꼴 문제 없음).
+    """
+    try:
+        import imageio_ffmpeg
+    except ImportError:
+        return None
+    n = min(len(clip), len(seq))
+    if n < 2:
+        return None
+    fh, fw = clip[0].shape[:2]
+    pts = seq.points[:n]
+    lo = np.percentile(pts, 3, axis=1).min(0)
+    hi = np.percentile(pts, 97, axis=1).max(0)
+    body = max(hi[1] - lo[1], 20.0)
+    ch = max(body * 1.35, 0.45 * fh)
+    if ch >= 0.85 * fh:
+        x0, y0, x1, y1 = 0, 0, fw, fh
+    else:
+        cw = min(max(ch * 16 / 9, (hi[0] - lo[0]) * 1.2), fw)
+        cx, cy = (lo + hi) / 2
+        x0 = int(np.clip(cx - cw / 2, 0, fw - cw))
+        y0 = int(np.clip(cy - ch / 2, 0, fh - ch))
+        x1, y1 = int(x0 + cw), int(y0 + ch)
+    scale = 540 / (y1 - y0)
+    W, H = int((x1 - x0) * scale) // 2 * 2, 540
+    p = analysis.hitting_arm[0]
+    hit = {(f"{p}_shoulder", f"{p}_elbow"), (f"{p}_elbow", f"{p}_wrist")}
+    path = out_dir / name
+    writer = imageio_ffmpeg.write_frames(
+        str(path), (W, H), fps=seq.fps, codec="libx264", pix_fmt_out="yuv420p", macro_block_size=2,
+        output_params=["-crf", "24", "-preset", "veryfast", "-movflags", "+faststart"])
+    writer.send(None)
+    try:
+        for i in range(n):
+            img = cv2.resize(clip[i][y0:y1, x0:x1], (W, H), interpolation=cv2.INTER_CUBIC)
+
+            def P(k):
+                x, y = seq.points[i, LM[k]]
+                return int((x - x0) * scale), int((y - y0) * scale)
+
+            for a, b in SKELETON:
+                h_ = (a, b) in hit
+                cv2.line(img, P(a), P(b), (0, 220, 255) if h_ else (255, 255, 255), 4 if h_ else 2, cv2.LINE_AA)
+            for k in LM:
+                if k != "nose":
+                    cv2.circle(img, P(k), 3, (40, 40, 40), -1, cv2.LINE_AA)
+            writer.send(np.ascontiguousarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB)))
+    finally:
+        writer.close()
+    return {"file": name, "fps": round(float(seq.fps), 3), "frames": n, "duration": round(n / seq.fps, 2)}

@@ -77,6 +77,11 @@ async function saveLocal(id, body) {
     const r = await fetch(`api/jobs/${id}/images/${name}`, { credentials: "same-origin" });
     if (r.ok) images[name] = await r.blob();
   }
+  const motion = body.report.motion?.file;
+  if (motion) {
+    const r = await fetch(`api/jobs/${id}/media/${motion}`, { credentials: "same-origin" });
+    if (r.ok) images[motion] = await r.blob();
+  }
   const at = history().find((h) => h.id === id)?.at || Date.now();
   await idbDo("readwrite", (st) => st.put({ id, at, report: body.report, coach: body.coach, images }));
 }
@@ -333,6 +338,97 @@ function renderManualPick(id, scenes) {
     err);
 }
 
+// ---------- 슬로우 모션 + 장면별 코멘트 ----------
+const MOTION_PHASES = { load: "1. 도약 준비", takeoff: "2. 도약", contact: "3. 타점", landing: "4. 착지" };
+
+function renderMotion(report, coach, src) {
+  const m = report.motion;
+  if (!m || !src) return null;
+  const fixBy = {};
+  for (const imp of coach.improvements || []) if (imp.related_metric) fixBy[imp.related_metric] = imp.how_to_fix;
+  const cues = Object.entries(MOTION_PHASES)
+    .map(([k, label]) => ({ k, label, f: report.phases?.[k]?.frame }))
+    .filter((c) => c.f != null && c.f < m.frames)
+    .sort((a, b) => a.f - b.f)
+    .map((c) => ({ ...c, t: c.f / m.fps, items: [] }));
+  const tol = 0.6 / m.fps;           // 영상 이동은 프레임 단위라 약간의 오차를 허용
+  if (cues.length) {
+    for (const mt of report.metrics) {
+      if (mt.frame == null || mt.value == null || mt.status === "unknown") continue;
+      const near = cues.reduce((b, c) => (Math.abs(c.f - mt.frame) < Math.abs(b.f - mt.frame) ? c : b), cues[0]);
+      near.items.push(mt);
+    }
+  }
+
+  const video = el("video", { src, playsinline: true, muted: true, preload: "auto" });
+  video.muted = true;
+  const caption = el("div", { class: "caption" });
+  const playBtn = el("button", { class: "btn", type: "button" }, "▶ 재생");
+  const autoStop = el("input", { type: "checkbox", checked: true });
+  let speed = 0.5, current = null, lastT = 0, resumeTimer = null;
+
+  const showCue = (c) => {
+    current = c;
+    chips.forEach((b) => b.classList.toggle("on", b.dataset.k === c?.k));
+    if (!c) { caption.replaceChildren(el("p", { class: "muted" }, "▶ 재생을 누르면 느리게 보면서 장면마다 코멘트를 보여 드려요.")); return; }
+    caption.replaceChildren(
+      el("b", { class: "cap-title" }, c.label),
+      c.items.length ? el("ul", {}, c.items.map((mt) => el("li", {},
+        el("span", { class: `dot ${mt.status}` }), el("b", {}, mt.name), ` ${formatValue(mt)} · ${STATUS_TEXT[mt.status]}`,
+        mt.confidence === "low" ? el("span", { class: "badge" }, "참고용") : null,
+        el("div", { class: "muted small" }, mt.feedback),
+        fixBy[mt.key] ? el("div", { class: "cap-fix" }, "💡 ", fixBy[mt.key]) : null)))
+        : el("p", { class: "muted small" }, "이 장면에서 잰 항목은 없어요. 자세를 눈으로 확인해 보세요."));
+  };
+  const seek = (c) => {
+    clearTimeout(resumeTimer);
+    video.pause();
+    video.currentTime = c.t + tol / 2;
+    lastT = c.t + tol;
+    showCue(c);
+  };
+  const chips = cues.map((c) => el("button", { class: "chip", type: "button", "data-k": c.k, onclick: () => seek(c) }, c.label));
+  const speeds = [0.25, 0.5, 1].map((v) => el("button", { class: `chip ${v === speed ? "on" : ""}`, type: "button", onclick: (e) => {
+    speed = v; video.playbackRate = v;
+    speeds.forEach((b) => b.classList.toggle("on", b === e.currentTarget));
+  } }, v === 1 ? "보통" : `${v}배`));
+
+  video.addEventListener("loadedmetadata", () => { video.playbackRate = speed; });
+  video.addEventListener("play", () => { playBtn.textContent = "❚❚ 멈춤"; });
+  video.addEventListener("pause", () => { playBtn.textContent = "▶ 재생"; });
+  video.addEventListener("ended", () => { playBtn.textContent = "↺ 다시 보기"; });
+  video.addEventListener("timeupdate", () => {
+    const t = video.currentTime;
+    const crossed = cues.find((c) => lastT < c.t - tol && c.t - tol <= t);
+    const active = [...cues].reverse().find((c) => c.t - tol <= t) || null;
+    if (active !== current) showCue(active);
+    if (crossed && autoStop.checked && !video.paused) {    // 중요한 장면에서 잠깐 멈춰 코멘트를 읽게 한다
+      video.pause();
+      video.currentTime = crossed.t + tol / 2;
+      showCue(crossed);
+      resumeTimer = setTimeout(() => video.play().catch(() => {}), crossed.items.length ? 2800 : 1200);
+    }
+    lastT = t;
+  });
+  playBtn.addEventListener("click", () => {
+    clearTimeout(resumeTimer);
+    if (video.ended) { video.currentTime = 0; lastT = 0; }
+    if (video.paused) { video.playbackRate = speed; video.play().catch(() => {}); } else video.pause();
+  });
+  video.addEventListener("click", () => playBtn.click());
+  showCue(null);
+
+  return el("section", { class: "card motion" },
+    el("h2", {}, "🎬 슬로우 모션"),
+    el("p", { class: "muted small" }, `도움닫기부터 착지까지 ${m.duration}초 구간이에요. 장면 버튼을 누르면 그 순간으로 이동해요.`),
+    el("div", { class: "player" }, video),
+    el("div", { class: "chips" }, chips),
+    el("div", { class: "motion-controls" }, playBtn,
+      el("div", { class: "chips" }, speeds),
+      el("label", { class: "small" }, autoStop, " 장면마다 멈춤")),
+    caption);
+}
+
 function formatValue(m) {
   const v = Number(m.value);
   if (m.unit.startsWith("°")) return `${Math.round(v)}°`;
@@ -399,6 +495,8 @@ function renderResult(id, data, stored = false) {
         when ? ` · ${when}` : "", report.precise ? " · 🔍 고정밀" : "",
         stored ? el("span", { class: "saved" }, "✓ 이 기기에 저장됨") : null)),
 
+    renderMotion(report, coach, report.motion ? (blobUrls[report.motion.file] || `api/jobs/${id}/media/${report.motion.file}`) : null),
+
     frames.length ? el("section", { class: "card" },
       el("h2", {}, "동작 단계별 장면"),
       el("p", { class: "muted small" }, "노란 선이 때리는 팔이에요. 누르면 크게 볼 수 있어요."),
@@ -463,7 +561,7 @@ async function exportHtml(data, button) {
   try {
     const css = await fetch("style.css").then((r) => r.text()).catch(() => "");
     const page = app.cloneNode(true);
-    page.querySelectorAll(".actions, .saved").forEach((n) => n.remove());
+    page.querySelectorAll(".actions, .saved, .motion, .reanalyze").forEach((n) => n.remove());
     for (const im of page.querySelectorAll("img")) {
       im.src = await toDataUrl(im.src);
       im.removeAttribute("loading");

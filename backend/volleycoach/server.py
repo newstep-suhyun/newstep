@@ -32,6 +32,7 @@ MAX_UPLOAD_MB = int(os.environ.get("VOLLEYCOACH_MAX_UPLOAD_MB", "200"))
 ALLOWED_EXT = {".mp4", ".mov", ".m4v", ".webm", ".avi", ".3gp", ".mkv"}
 JOB_ID = re.compile(r"^[0-9a-f]{32}$")
 IMAGE_NAME = re.compile(r"^[a-z]+(_[a-z0-9]+)*\.jpg$")
+MEDIA_NAME = re.compile(r"^[a-z]+\.mp4$")
 KEEP_JOBS = 50          # 오래된 분석 결과는 이 개수만 남기고 삭제
 CHUNK_MAX = 10 * 1024 * 1024   # 나눠 올리기 한 조각 최대 크기 (Cloud Run 요청 한도 32MB 아래)
 UPLOAD_TTL = 3600       # 끝내지 않은 업로드는 1시간 뒤 정리
@@ -174,7 +175,7 @@ class Jobs:
         try:
             dest = self.archive / job_id
             dest.mkdir(parents=True, exist_ok=True)
-            for f in sorted(out.glob("*.jpg")):
+            for f in sorted([*out.glob("*.jpg"), *out.glob("*.mp4")]):
                 shutil.copyfile(f, dest / f.name)
             for name in RESULT_FILES:
                 shutil.copyfile(out / name, dest / name)
@@ -403,6 +404,18 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
         if not path.exists():
             raise HTTPException(404)
         return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
+
+    @app.get("/api/jobs/{job_id}/media/{name}")
+    def media(request: Request, job_id: str, name: str):
+        """슬로우 영상(mp4). 구간 요청(Range)을 지원해 원하는 장면으로 바로 이동할 수 있다."""
+        gate.check(request)
+        check_id(job_id)
+        if not MEDIA_NAME.match(name):
+            raise HTTPException(404)
+        path = jobs.result_dir(job_id) / name
+        if not path.exists():
+            raise HTTPException(404)
+        return FileResponse(path, media_type="video/mp4", headers={"Cache-Control": "private, max-age=86400"})
 
     @app.exception_handler(HTTPException)
     async def http_error(_, exc: HTTPException):

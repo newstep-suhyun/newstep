@@ -6,7 +6,7 @@ import json
 import pickle
 from pathlib import Path
 
-from .annotate import save_candidate_images, save_keyframes, save_scene_images
+from .annotate import save_candidate_images, save_keyframes, save_motion_video, save_scene_images
 from .pose import _center_scale, detect_people, ensure_model, rank_candidates, read_frames, sequence_for, track_from_point
 from .spike import analyze_spike
 
@@ -120,6 +120,13 @@ def _finish_report(seq, frames, truncated: bool, out_dir: Path, progress, precis
     images = save_keyframes(clip, seq, analysis, out_dir)
     report = build_report(analysis, seq, images)
     report["precise"] = precise
+    progress("슬로우 영상 만드는 중", 0.98)
+    try:
+        report["motion"] = save_motion_video(clip, seq, analysis, out_dir)
+    except Exception:          # 영상 만들기에 실패해도 분석 결과는 보여 준다
+        import traceback
+        traceback.print_exc()
+        report["motion"] = None
     (out_dir / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     progress("완료", 1.0)
     return report
