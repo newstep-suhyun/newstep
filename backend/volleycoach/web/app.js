@@ -165,12 +165,14 @@ async function saveLocal(id, body) {
 // ---------- 라우팅: #/ 또는 #/job/<id> ----------
 function route() {
   clearTimeout(pollTimer);
+  stopCamera();
   window.scrollTo(0, 0);
   objectUrls.forEach((u) => URL.revokeObjectURL(u));
   objectUrls = [];
   const m = location.hash.match(/^#\/job\/([0-9a-f]{32})$/);
   if (m) return showJob(m[1]).catch(handleError);    // 이 기기에 저장된 결과는 코드 없이도 열림
   if (location.hash === "#/coach") return showCoach().catch(handleError);
+  if (location.hash === "#/camera" && (!session.needs_code || session.ok)) return showCamera().catch(handleError);
   const sh = location.hash.match(/^#\/s\/([A-Za-z0-9_-]{20,40})$/);
   if (sh) return showShared(sh[1]).catch(handleError);       // 공유 링크는 접속 코드 없이 열림
   if (session.needs_code && !session.ok) return showLogin();
@@ -236,6 +238,7 @@ function showHome() {
   const input = document.getElementById("file");
   const zone = document.getElementById("dropzone");
   input.addEventListener("change", () => input.files[0] && upload(input.files[0]));
+  document.getElementById("camera-btn").addEventListener("click", () => { location.hash = "#/camera"; });
   zone.addEventListener("dragover", (e) => { e.preventDefault(); zone.classList.add("drag"); });
   zone.addEventListener("dragleave", () => zone.classList.remove("drag"));
   zone.addEventListener("drop", (e) => {
@@ -271,7 +274,7 @@ function videoDuration(file) {
 }
 
 async function upload(file) {
-  const err = document.getElementById("upload-error");
+  const err = document.getElementById("upload-error") || el("p");
   const limit = session.max_upload_mb || 200;
   if (!file.type.startsWith("video/") && !/\.(mp4|mov|m4v|webm|avi|3gp|mkv)$/i.test(file.name)) {
     err.textContent = "영상 파일만 올릴 수 있어요."; err.hidden = false; return;
@@ -282,6 +285,143 @@ async function upload(file) {
     err.textContent = `영상이 너무 커요. ${limit}MB 이하로 올리거나, 보고 싶은 장면만 잘라서 올려 주세요.`; err.hidden = false; return;
   }
   return send(file, 0);
+}
+
+// ---------- 앱에서 바로 찍기: 촬영 가이드 + 셀프 타이머 ----------
+const REC_MAX = 60;           // 최대 녹화 길이(초). 15초보다 길면 찍은 뒤 구간을 고른다
+let camStream = null, camRec = null;
+function stopCamera() {
+  if (camRec && camRec.state !== "inactive") { camRec.onstop = null; camRec.stop(); }
+  camRec = null;
+  if (camStream) camStream.getTracks().forEach((t) => t.stop());
+  camStream = null;
+}
+const GUIDE_TEXT = {
+  spike: "선수 옆(때리는 팔 쪽)에서, 도움닫기가 화면을 가로지르게",
+  serve: "서브하는 선수 옆(때리는 팔 쪽)에서, 공이 화면을 가로질러 날아가게",
+  receive: "선수 바로 옆에서, 공이 오는 방향과 직각으로",
+  block: "네트 기둥 바깥에서 네트를 따라, 선수 옆모습이 보이게",
+  toss: "토스 방향과 직각인 옆쪽에서, 세터 옆모습이 보이게",
+};
+
+async function showCamera() {
+  const k = currentSkill(), info = skillOf(k);
+  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
+    // 카메라를 직접 못 쓰는 브라우저: 휴대폰 기본 카메라 앱으로 찍기
+    const input = el("input", { type: "file", accept: "video/*", capture: "environment", hidden: true,
+      onchange: (e) => e.target.files[0] && upload(e.target.files[0]) });
+    app.replaceChildren(el("section", { class: "card" }, el("h2", {}, "📹 영상 찍기"),
+      el("p", {}, "이 브라우저에서는 앱 안에서 바로 찍을 수 없어 휴대폰 카메라로 찍어요."),
+      input, el("div", { class: "actions" }, el("button", { class: "btn", type: "button", onclick: () => input.click() }, "카메라 열기"),
+        el("a", { class: "btn ghost", href: "#/" }, "취소"))));
+    return;
+  }
+  const video = el("video", { autoplay: true, playsinline: true, muted: true, class: "cam-video" });
+  video.muted = true;
+  const info1 = el("span", { class: "cam-info" });
+  const timer = el("div", { class: "cam-timer", hidden: true });
+  const status = el("p", { class: "muted small cam-status" });
+  const portrait = el("div", { class: "cam-rotate", hidden: true }, "📱↻ 휴대폰을 가로로 돌리면 더 넓게 찍혀요");
+  let selfDelay = Number(localStorage.getItem("spikecoach.selftimer") || 0);
+  const delayBtns = [0, 5, 10].map((d) => el("button", { class: `chip ${d === selfDelay ? "on" : ""}`, type: "button", onclick: (e) => {
+    selfDelay = d; localStorage.setItem("spikecoach.selftimer", d);
+    e.currentTarget.parentElement.querySelectorAll(".chip").forEach((c) => c.classList.toggle("on", c === e.currentTarget));
+  } }, d ? `${d}초 뒤 시작` : "바로 시작"));
+  const recBtn = el("button", { class: "rec-btn", type: "button", "aria-label": "녹화 시작" });
+  const stage = el("div", { class: "cam-stage" }, video,
+    el("div", { class: "cam-guide" },
+      el("div", { class: "cam-box" }, el("span", {}, "선수 전신이 이 안에")),
+      el("div", { class: "cam-floor" }, el("span", {}, "발 높이")),
+      el("div", { class: "cam-level" })),
+    info1, timer);
+  app.replaceChildren(el("section", { class: "card camera" },
+    el("h2", {}, `📹 ${info.name} 찍기`),
+    el("p", { class: "cam-tip" }, el("b", {}, GUIDE_TEXT[k] || ""), " · 카메라는 허리~가슴 높이에 고정"),
+    stage, portrait,
+    el("div", { class: "cam-controls" }, el("div", { class: "chips" }, delayBtns), recBtn),
+    status,
+    el("div", { class: "actions" }, el("a", { class: "btn ghost", href: "#/" }, "취소"))));
+
+  try {
+    camStream = await navigator.mediaDevices.getUserMedia({ audio: false, video: {
+      facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 60 } } });
+  } catch (e) {
+    status.textContent = e.name === "NotAllowedError"
+      ? "카메라 권한이 거부됐어요. 브라우저 주소창의 자물쇠(🔒) → 권한에서 카메라를 허용해 주세요."
+      : "카메라를 열지 못했어요. 다른 앱이 카메라를 쓰고 있지 않은지 확인해 주세요.";
+    status.classList.add("error");
+    recBtn.disabled = true;
+    return;
+  }
+  if (location.hash !== "#/camera") return stopCamera();     // 기다리는 동안 다른 화면으로 나감
+  video.srcObject = camStream;
+  video.addEventListener("loadedmetadata", () => {          // 화면 틀을 실제 카메라 비율에 맞춘다(세로 촬영 포함)
+    if (video.videoWidth && video.videoHeight) stage.style.aspectRatio = `${video.videoWidth} / ${video.videoHeight}`;
+  });
+  const st = camStream.getVideoTracks()[0].getSettings();
+  info1.textContent = `${st.width || "?"}×${st.height || "?"} · ${Math.round(st.frameRate || 0) || "?"}fps`;
+  if (st.frameRate && st.frameRate < 50) status.textContent = `이 카메라는 60fps를 지원하지 않아 ${Math.round(st.frameRate)}fps로 찍어요.` +
+    (st.frameRate < 25 ? " 빠른 동작이 흐리게 찍힐 수 있어 밝은 곳에서 찍어 주세요." : " 분석에는 문제없어요.");
+  const orient = () => { portrait.hidden = !(window.innerHeight > window.innerWidth && ["spike", "serve"].includes(k)); };
+  orient(); window.addEventListener("resize", orient);
+
+  let recording = false, countdown = null;
+  const mime = ["video/mp4;codecs=avc1", "video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm"].find((t) => MediaRecorder.isTypeSupported(t));
+  const startRec = () => {
+    const parts = [];
+    camRec = new MediaRecorder(camStream, { mimeType: mime, videoBitsPerSecond: 12_000_000 });
+    camRec.ondataavailable = (e) => e.data.size && parts.push(e.data);
+    const t0 = performance.now();
+    camRec.onstop = () => {
+      const type = (mime || "video/webm").split(";")[0];
+      const file = new File(parts, `volley-${Date.now()}.${type.endsWith("mp4") ? "mp4" : "webm"}`, { type });
+      stopCamera();
+      showRecorded(file, (performance.now() - t0) / 1000);
+    };
+    camRec.start(500);
+    recording = true; recBtn.classList.add("on"); recBtn.setAttribute("aria-label", "녹화 멈추기");
+    timer.hidden = false;
+    const tick = () => {
+      if (!recording) return;
+      const t = (performance.now() - t0) / 1000;
+      timer.textContent = `● ${t.toFixed(0)}초`;
+      if (t >= REC_MAX) return stop();
+      requestAnimationFrame(tick);
+    };
+    tick();
+    status.textContent = `동작 한 번이 끝나면 다시 눌러 멈추세요. (최대 ${REC_MAX}초)`;
+    status.classList.remove("error");
+  };
+  const stop = () => { recording = false; if (camRec && camRec.state !== "inactive") camRec.stop(); };
+  recBtn.addEventListener("click", () => {
+    if (recording) return stop();
+    if (countdown) { clearInterval(countdown); countdown = null; timer.hidden = true; recBtn.classList.remove("wait"); return; }
+    if (!selfDelay) return startRec();
+    let left = selfDelay;
+    timer.hidden = false; timer.textContent = `${left}`; recBtn.classList.add("wait");
+    countdown = setInterval(() => {
+      left -= 1;
+      if (left > 0) { timer.textContent = `${left}`; return; }
+      clearInterval(countdown); countdown = null; recBtn.classList.remove("wait");
+      if (location.hash === "#/camera" && camStream) startRec();
+    }, 1000);
+  });
+}
+
+// 찍은 영상 확인: 다시 보기 → 분석하기 / 다시 찍기 / 기기에 저장
+function showRecorded(file, sec) {
+  const url = URL.createObjectURL(file); objectUrls.push(url);
+  const save = el("a", { class: "btn ghost", href: url, download: file.name }, "⬇ 기기에 저장");
+  app.replaceChildren(el("section", { class: "card camera" },
+    el("h2", {}, "찍은 영상 확인"),
+    el("video", { src: url, controls: true, playsinline: true, autoplay: true, muted: true, loop: true, class: "trim-video" }),
+    el("p", { class: "muted small" }, `${sec.toFixed(1)}초 · ${(file.size / 1024 / 1024).toFixed(1)}MB`,
+      sec > CLIP_SEC + 1 ? ` · ${CLIP_SEC}초보다 길어서 다음 화면에서 분석할 구간을 골라요.` : ""),
+    el("div", { class: "actions" },
+      el("button", { class: "btn", type: "button", onclick: () => upload(file) }, "이 영상 분석하기"),
+      el("button", { class: "btn ghost", type: "button", onclick: () => { location.hash === "#/camera" ? showCamera().catch(handleError) : (location.hash = "#/camera"); } }, "↺ 다시 찍기"),
+      save),
+    el("p", { class: "muted small" }, "앱에서 찍은 영상은 휴대폰 갤러리에 자동으로 저장되지 않아요. 남겨 두려면 '기기에 저장'을 눌러 주세요.")));
 }
 
 // ---------- 긴 영상(경기 영상 등): 분석할 15초 구간 고르기 ----------

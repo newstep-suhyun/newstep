@@ -243,3 +243,26 @@ dialog#viewer .close { position: absolute; right: .5rem; top: .5rem; background:
 .trim-range { width: 100%; }
 .trim-label { margin: .3rem 0; font-size: 1.05rem; }
 .btn.small { padding: .35rem .7rem; font-size: .9rem; }
+
+/* 앱에서 바로 찍기 */
+.camera-btn { width: 100%; margin-top: .7rem; flex-wrap: wrap; }
+.muted-inv { opacity: .75; font-weight: 400; }
+.cam-tip { margin: .2rem 0 .6rem; line-height: 1.5; }
+.cam-stage { position: relative; background: #000; border-radius: 12px; overflow: hidden; aspect-ratio: 16 / 9; max-height: 62vh; margin: 0 auto; }
+.cam-video { width: 100%; height: 100%; object-fit: contain; display: block; }
+.cam-guide { position: absolute; inset: 0; pointer-events: none; }
+.cam-box { position: absolute; left: 22%; right: 22%; top: 6%; bottom: 8%; border: 2px dashed rgba(255,255,255,.75); border-radius: 8px; }
+.cam-box span, .cam-floor span { position: absolute; left: 6px; top: 4px; right: 6px; color: #fff; font-size: .68rem; line-height: 1.2; text-shadow: 0 1px 2px #000; }
+.cam-floor { position: absolute; left: 0; right: 0; bottom: 8%; border-top: 2px solid rgba(245,165,36,.9); }
+.cam-floor span { top: auto; bottom: 4px; color: #f5a524; }
+.cam-level { position: absolute; left: 0; right: 0; top: 50%; border-top: 1px solid rgba(255,255,255,.3); }
+.cam-info { position: absolute; right: 8px; top: 6px; color: #fff; font-size: .72rem; background: rgba(0,0,0,.45); padding: 2px 6px; border-radius: 6px; }
+.cam-timer { position: absolute; left: 50%; top: 40%; transform: translate(-50%, -50%); color: #fff; font-size: 2.6rem; font-weight: 800; text-shadow: 0 2px 6px #000; }
+.cam-rotate { margin: .5rem 0 0; font-size: .85rem; color: #b45309; background: #fff7e6; padding: .4rem .7rem; border-radius: 8px; }
+.cam-controls { display: flex; flex-direction: column; align-items: center; gap: .7rem; margin: .8rem 0 .3rem; }
+.rec-btn { width: 64px; height: 64px; border-radius: 50%; border: 4px solid #d1d5db; background: #e11d48; cursor: pointer; flex: none; }
+.rec-btn.on { border-radius: 14px; border-color: #e11d48; background: #fff; box-shadow: inset 0 0 0 14px #e11d48; }
+.rec-btn.wait { animation: pulse 1s infinite; }
+.rec-btn:disabled { opacity: .4; cursor: default; }
+@keyframes pulse { 50% { transform: scale(.9); } }
+.cam-timer[hidden], .cam-rotate[hidden] { display: none; }
