@@ -56,8 +56,11 @@ def find_players(video_path: str | Path, out_dir: str | Path, on_progress=None) 
         cands = []
     with (out_dir / "detections.pkl").open("wb") as f:
         pickle.dump({"detections": detections, "fps": fps, "truncated": truncated, "size": (w, h)}, f)
+    from .skill_guess import guess_skill
+
+    guess = guess_skill(cands[0], fps) if cands else None    # 고른 기술과 달라 보이면 안내용
     return {"candidates": save_candidate_images(frames, cands, fps, out_dir),
-            "scenes": save_scene_images(frames, fps, out_dir)}
+            "scenes": save_scene_images(frames, fps, out_dir), "guess": guess}
 
 
 def analyze_player(video_path: str | Path, out_dir: str | Path, choice: int = 0, chosen_by_user: bool = False,

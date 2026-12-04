@@ -139,7 +139,7 @@ class Jobs:
         return True                      # 영상은 '고정밀로 다시 분석'용으로 잠시 보관 (cleanup이 정리)
 
     def choose(self, job_id: str, choice: int | None = None, point: tuple[int, float, float] | None = None,
-               precise: bool = False):
+               precise: bool = False, skill: str | None = None):
         st = self.read(job_id)
         if not st or st.get("state") != "choose":
             raise HTTPException(409, "이미 분석 중이거나 끝난 작업입니다.")
@@ -154,7 +154,7 @@ class Jobs:
         if video is None:
             raise HTTPException(404, "영상이 지워졌습니다. 다시 올려 주세요.")
         self.write(job_id, state="queued", stage="대기 중", progress=0.86, choice=choice, point=point,
-                   error=None, created=time.time())
+                   error=None, created=time.time(), **({"skill": skill} if skill else {}))
         self.pool.submit(self._safe, job_id, video,
                          lambda: self._finish(job_id, video, choice, chosen_by_user=True, point=point, precise=precise),
                          back={"state": "choose", "stage": "선수 선택", "progress": 0.85})
@@ -406,6 +406,7 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
         if st["state"] == "choose":
             body["candidates"] = st.get("candidates") or []
             body["scenes"] = st.get("scenes") or []
+            body["guess"] = st.get("guess")
         if st["state"] == "done":
             out = jobs.result_dir(job_id)
             body["report"] = json.loads((out / "report.json").read_text("utf-8"))
@@ -455,14 +456,17 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
 
     @app.post("/api/jobs/{job_id}/choose")
     def choose(request: Request, job_id: str, candidate: int | None = Body(None), frame: int | None = Body(None),
-               x: float | None = Body(None), y: float | None = Body(None), precise: bool = Body(False)):
+               x: float | None = Body(None), y: float | None = Body(None), precise: bool = Body(False),
+               skill: str | None = Body(None)):
         """후보 번호(candidate, 0부터) 또는 장면 사진에서 누른 위치(frame, x, y 비율)로 선수를 정한다."""
         gate.check(request)
         check_id(job_id)
+        if skill is not None:
+            check_skill(skill)        # 선수 고르는 화면에서 기술을 바꿀 수 있다
         if frame is not None and x is not None and y is not None:
-            jobs.choose(job_id, point=(frame, x, y), precise=precise)
+            jobs.choose(job_id, point=(frame, x, y), precise=precise, skill=skill)
         else:
-            jobs.choose(job_id, choice=candidate, precise=precise)
+            jobs.choose(job_id, choice=candidate, precise=precise, skill=skill)
         return {"ok": True}
 
     @app.post("/api/jobs/{job_id}/reanalyze")

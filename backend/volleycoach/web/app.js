@@ -301,7 +301,7 @@ async function showJob(id) {
     return;
   }
   if (body.state === "error") return showError(body.error);
-  if (body.state === "choose") return renderChoose(id, body.candidates || [], body.scenes || [], body.error, body.skill);
+  if (body.state === "choose") return renderChoose(id, body.candidates || [], body.scenes || [], body.error, body.skill, body.guess);
   const waiting = body.state === "queued" && body.queue_position > 0 ? ` (앞에 ${body.queue_position}개 대기)` : "";
   setProgress(`${body.stage || "분석 중"}…${waiting}`, 0.05 + (body.progress || 0) * 0.95);
   pollTimer = setTimeout(() => showJob(id).catch(handleError), 1000);
@@ -320,19 +320,54 @@ async function refreshCoach(id, saved) {
 }
 
 // ---------- 선수 고르기: 여러 명이 찍혔을 때 ----------
+let chosenSkill = null;     // 선수 고르는 화면에서 정한 기술
+
+// 분석할 기술 표시·바꾸기 + 영상 동작이 다른 기술로 보이면 안내
+function skillBar(skill, guess, onChange) {
+  const bar = el("div", { class: "skill-bar" });
+  const paint = () => {
+    const cur = chosenSkill || skill;
+    const mismatch = guess && !(guess.fits || []).includes(cur);
+    bar.replaceChildren(...[
+      el("p", { class: "pick-title" }, "분석할 기술: ", el("b", {}, skillOf(cur).name),
+        el("span", { class: "muted small" }, " — 다르면 아래에서 바꿔 주세요")),
+      el("div", { class: "chips skills" }, Object.entries(SKILLS).map(([k, info]) =>
+        el("button", { class: `chip ${k === cur ? "on" : ""}`, type: "button", "data-skill": k,
+          onclick: () => { chosenSkill = k; paint(); onChange(k); } }, info.name))),
+      mismatch ? el("div", { class: "guess" },
+        el("p", {}, "🤔 이 영상은 ", el("b", {}, guess.name), " 동작으로 보여요. ", guess.reason),
+        el("div", {},
+          el("button", { class: "btn", type: "button", onclick: () => { chosenSkill = guess.skill; paint(); onChange(guess.skill); } },
+            `${guess.name}(으)로 분석하기`),
+          el("button", { class: "btn ghost", type: "button", onclick: () => { guess = null; paint(); } },
+            `${skillOf(cur).name} 그대로`))) : null,
+    ].filter(Boolean));
+  };
+  paint();
+  return bar;
+}
+
 async function sendChoice(id, payload) {
   const precise = document.getElementById("precise")?.checked || false;
   const { res, body } = await api(`api/jobs/${id}/choose`, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...payload, precise }),
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ...payload, precise, ...(chosenSkill ? { skill: chosenSkill } : {}) }),
   });
   if (!res.ok) throw new Error(body.error || "선택하지 못했어요. 다시 해 주세요.");
+  if (chosenSkill) remember(id, chosenSkill);
   app.replaceChildren(fromTemplate("tpl-progress"));
   setProgress("선택한 선수를 분석하는 중…", 0.86);
   pollTimer = setTimeout(() => showJob(id).catch(handleError), 800);
 }
 
-function renderChoose(id, candidates, scenes, failed, skill) {
-  const sk = skillOf(skill);
+function renderChoose(id, candidates, scenes, failed, skill, guess) {
+  if (renderChoose.lastId !== id) chosenSkill = null;     // 다른 영상이면 새로 시작
+  renderChoose.lastId = id;
+  const sk = skillOf(chosenSkill || skill);
+  const bar = skillBar(skill, guess, () => {
+    const t = document.getElementById("choose-what");
+    if (t) t.textContent = skillOf(chosenSkill).name;
+  });
   const img = (name) => `api/jobs/${id}/images/${name}`;
   const err = el("p", { class: "error", hidden: true });
   // 방금 고른 선수를 끝까지 따라가지 못했으면, 다시 고를 수 있게 이 화면으로 돌아온다
@@ -355,7 +390,7 @@ function renderChoose(id, candidates, scenes, failed, skill) {
     el("span", {}, el("b", {}, "🔍 고정밀 모드"), " — 선수가 작거나 팔이 잘 안 잡히는 영상에 써 보세요. 더 정확하지만 시간이 1.5~2배 걸려요."));
   if (!candidates.length) {
     return app.replaceChildren(el("section", { class: "card choose" },
-      el("h2", {}, "선수를 직접 지정해 주세요"), failNote,
+      el("h2", {}, "선수를 직접 지정해 주세요"), bar, failNote,
       el("p", { class: "muted small" }, "자동으로 선수를 찾지 못했어요. 장면을 넘겨 선수가 잘 보이는 장면에서 선수 몸을 눌러 주세요."),
       preciseBox, manual));
   }
@@ -367,10 +402,11 @@ function renderChoose(id, candidates, scenes, failed, skill) {
   app.replaceChildren(...[
     el("section", { class: "card choose" },
       el("h2", {}, candidates.length === 1 ? "이 선수를 분석할까요?" : "분석할 선수를 골라 주세요"),
+      bar,
       failNote,
       candidates.length === 1
         ? el("p", { class: "muted small" }, "맞으면 선수 사진을 누르세요. 다른 선수라면 아래 ", el("b", {}, "직접 지정하기"), "를 눌러 주세요.")
-        : el("p", { class: "muted small" }, `영상에서 ${candidates.length}명을 찾았어요. ${sk.name}를 한 선수를 누르세요. `,
+        : el("p", { class: "muted small" }, `영상에서 ${candidates.length}명을 찾았어요. `, el("b", { id: "choose-what" }, sk.name), "를 한 선수를 누르세요. ",
           el("b", {}, "추천"), "은 점프와 팔 동작을 보고 고른 선수예요."),
       el("button", { class: "overview", type: "button", onclick: () => openViewer(img("people.jpg"), "번호가 붙은 사람이 후보예요") },
         el("img", { src: img("people.jpg"), alt: "후보 선수 위치" })),

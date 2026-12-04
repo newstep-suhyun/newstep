@@ -104,3 +104,19 @@ def test_two_people_side_by_side_stay_separate_after_stitching():
             for i in range(len(a))]
     long = [t for t in track_people(dets) if len(t) > 30]
     assert len(long) == 2
+
+
+def test_skill_guess_is_right_or_silent():
+    from volleycoach.pose import rank_candidates
+    from volleycoach.skill_guess import guess_skill
+    from .synthetic import make_block, make_receive, make_serve, make_set
+    cases = {"spike": make_spike(True), "serve": make_serve(True), "receive": make_receive(True),
+             "block": make_block(True), "toss": make_set(True)}
+    for want, s in cases.items():
+        dets = [[(s.points[i], s.visibility[i])] for i in range(len(s))]
+        g = guess_skill(rank_candidates(dets, s.fps, s.width, s.height)[0], s.fps)
+        assert g and want in g["fits"], (want, g)
+    for s in (make_spike(False), make_receive(False), make_block(False), make_set(False)):   # 애매하면 틀리게 말하지 않기
+        dets = [[(s.points[i], s.visibility[i])] for i in range(len(s))]
+        g = guess_skill(rank_candidates(dets, s.fps, s.width, s.height)[0], s.fps)
+        assert g is None or s is None

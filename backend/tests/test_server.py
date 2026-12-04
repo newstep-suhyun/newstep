@@ -24,9 +24,10 @@ def fake_find(video, out, on_progress=None):
     for i in range(1, n + 1):
         (out / f"cand_{i}.jpg").write_bytes(b"jpg")
     (out / "scene_1.jpg").write_bytes(b"jpg")
+    guess = {"skill": "serve", "name": "서브", "fits": ["serve"], "reason": "서브 동작"} if b"serve" in data else None
     return {"candidates": [{"n": i, "image": f"cand_{i}.jpg", "time_sec": 1.0, "recommended": i == 1, "jump": 0.5}
                            for i in range(1, n + 1)],
-            "scenes": [{"image": "scene_1.jpg", "frame": 12, "time_sec": 0.4}]}
+            "scenes": [{"image": "scene_1.jpg", "frame": 12, "time_sec": 0.4}], "guess": guess}
 
 
 def fake_analyze(video, out, choice=0, chosen_by_user=False, on_progress=None, point=None, precise=False,
@@ -355,3 +356,17 @@ def test_coach_knowledge_and_feedback_shape_results(tmp_path, monkeypatch):
 
     assert c.delete(f"/api/coach/knowledge/{key}/{e['id']}", headers=h).json()["ok"]
     assert not c.get(f"/api/jobs/{job}").json()["coach"]["improvements"][0]["videos"][0]["kind"] == "coach"
+
+
+def test_skill_guess_shown_and_skill_changed_when_choosing(client):
+    job = client.post("/api/analyze?skill=spike", files={"video": ("s.mp4", b"serve video", "video/mp4")}).json()["job_id"]
+    for _ in range(100):
+        body = client.get(f"/api/jobs/{job}").json()
+        if body["state"] == "choose":
+            break
+        time.sleep(0.05)
+    assert body["skill"] == "spike" and body["guess"]["skill"] == "serve"
+    assert client.post(f"/api/jobs/{job}/choose", json={"candidate": 0, "skill": "dance"}).status_code == 400
+    assert client.post(f"/api/jobs/{job}/choose", json={"candidate": 0, "skill": "serve"}).json()["ok"]
+    body = wait(client, job, pick=False)
+    assert body["state"] == "done" and body["skill"] == "serve" and body["report"]["skill"] == "serve"
