@@ -32,6 +32,14 @@ gcloud run deploy spike-coach --source . --region asia-northeast3 --memory 2Gi -
 
 - 처음에는 "API를 사용 설정할까요?", "저장소(Artifact Registry)를 만들까요?" 같은 질문이 나옵니다 → 모두 `Y`
 - 5~10분 뒤 `Service URL: https://spike-coach-....run.app` 이 나오면 끝. 이 주소를 선수들에게 공유하세요.
+- `storage.objects.get access` / `Permission ... denied` 오류로 실패하면(새 프로젝트에서 흔함) 빌드 권한을 주고
+  1분 뒤 배포 명령을 다시 실행하세요:
+  ```bash
+  PROJECT=$(gcloud config get-value project); PN=$(gcloud projects describe $PROJECT --format='value(projectNumber)')
+  ```
+  ```bash
+  gcloud projects add-iam-policy-binding $PROJECT --member=serviceAccount:$PN-compute@developer.gserviceaccount.com --role=roles/run.builder
+  ```
 - 저장소가 비공개라서 `git clone`이 GitHub 아이디/비밀번호를 물으면, 비밀번호 자리에는
   GitHub **Personal access token**(Settings → Developer settings → Tokens)을 넣습니다.
 
