@@ -17,3 +17,20 @@
 | 7 | 안드로이드 앱 포장, AI 시범 영상 검토 |
 
 첫 대상 기술: **스파이크** (측면 촬영, 1인, 5~15초)
+
+## 1단계: 스파이크 분석 엔진 (backend/)
+
+```bash
+cd backend
+python -m venv .venv && . .venv/bin/activate
+pip install -r requirements-dev.txt
+python -m volleycoach 내_스파이크.mp4 -o out   # 첫 실행 때 자세 인식 모델(약 9MB) 자동 다운로드
+pytest
+```
+
+결과: `out/report.json`(측정값, 잘한 점, 개선할 점과 방법), `out/*.jpg`(단계별 관절 표시 이미지), `out/summary.jpg`
+
+측정 항목: 도약 전 무릎 굽힘 · 팔 백스윙 · 점프 높이 · 활 당기기(팔꿈치 높이) · 타점 팔꿈치 펴짐 ·
+타점 팔 각도 · 타점 타이밍(최고점 대비) · 착지 무릎 굽힘
+
+촬영 팁: 측면에서, 선수 전신(발 포함)이 보이게, 도움닫기부터 착지까지 5~15초.

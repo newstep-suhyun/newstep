@@ -1,0 +1,54 @@
+import numpy as np
+
+from volleycoach.annotate import save_keyframes
+from volleycoach.geometry import angle, angle_from_vertical_up
+from volleycoach.report import build_report
+from volleycoach.spike import analyze_spike
+
+from .synthetic import make_spike
+
+
+def statuses(analysis):
+    return {m.key: m.status for m in analysis.metrics}
+
+
+def test_geometry():
+    assert np.isclose(angle(np.array([1.0, 0]), np.array([0.0, 0]), np.array([0.0, 1])), 90)
+    assert np.isclose(angle_from_vertical_up(np.array([0.0, 0]), np.array([0.0, -5])), 0)
+
+
+def test_phases_good_spike():
+    a = analyze_spike(make_spike(good=True))
+    ph = a.phases
+    assert a.hitting_arm == "right"
+    assert ph.load < ph.takeoff < ph.peak < ph.landing
+    assert abs(ph.contact - ph.peak) <= 2
+    assert 23 <= ph.load <= 27
+
+
+def test_good_spike_is_mostly_good():
+    s = statuses(analyze_spike(make_spike(good=True)))
+    for key in ("knee_load", "elbow_contact", "arm_reach", "contact_timing", "landing_knee",
+                "elbow_cocking", "jump_height", "arm_backswing"):
+        assert s[key] == "good", (key, s)
+
+
+def test_bad_spike_flags_problems():
+    a = analyze_spike(make_spike(good=False))
+    assert a.hitting_arm == "right"
+    s = statuses(a)
+    for key in ("knee_load", "elbow_contact", "arm_reach", "contact_timing", "landing_knee"):
+        assert s[key] == "improve", (key, s)
+    assert s["elbow_cocking"] != "good"
+    assert s["jump_height"] != "good"
+
+
+def test_report_and_images(tmp_path):
+    seq = make_spike(good=False)
+    a = analyze_spike(seq)
+    frames = [np.full((seq.height, seq.width, 3), 90, np.uint8) for _ in range(len(seq))]
+    images = save_keyframes(frames, seq, a, tmp_path)
+    assert {"load", "takeoff", "contact", "landing", "summary"} <= set(images)
+    r = build_report(a, seq, images)
+    assert r["improvements"] and r["improvements"][0]["how"]
+    assert r["phases"]["contact"]["time_sec"] is not None
