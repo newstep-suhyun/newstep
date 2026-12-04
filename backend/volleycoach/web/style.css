@@ -120,3 +120,17 @@ dialog#viewer .close { position: absolute; right: .5rem; top: .5rem; background:
 .login input { flex: 1; min-width: 0; font: inherit; padding: .75rem .9rem; border: 1.5px solid #cbd2e1; border-radius: 12px; }
 .login input:focus { outline: 2px solid var(--blue); border-color: transparent; }
 .saved { display: block; margin-top: .3rem; color: #a7f3d0; font-weight: 600; }
+
+/* 선수 고르기 */
+.choose .overview { display: block; width: 100%; padding: 0; border: 0; background: #0b1324; border-radius: 12px; overflow: hidden; cursor: zoom-in; margin: .6rem 0 .9rem; }
+.choose .overview img { display: block; width: 100%; max-height: 46vh; object-fit: contain; }
+.cands { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: .7rem; }
+.cand { display: flex; flex-direction: column; align-items: center; gap: .3rem; padding: .5rem; border: 2px solid var(--line); border-radius: 14px; background: #fff; font: inherit; cursor: pointer; transition: .15s; }
+.cand:hover { border-color: var(--blue); }
+.cand.rec { border-color: var(--yellow); box-shadow: 0 0 0 3px #fde4a7; }
+.cand.picked { border-color: var(--blue); background: #eef4ff; }
+.cand:disabled { cursor: default; opacity: .7; }
+.cand.picked:disabled { opacity: 1; }
+.cand img { width: 100%; height: 170px; object-fit: contain; background: #0b1324; border-radius: 10px; }
+.cand-label { font-weight: 700; color: var(--navy); }
+.badge.rec { background: var(--yellow); color: #3b2600; }

@@ -98,3 +98,42 @@ def save_keyframes(frames: list[np.ndarray], seq: PoseSequence, analysis: SpikeA
         cv2.imwrite(str(out_dir / "summary.jpg"), sheet, [cv2.IMWRITE_JPEG_QUALITY, 88])
         saved["summary"] = "summary.jpg"
     return saved
+
+
+def _box(pts: np.ndarray, w: int, h: int, pad: float = 0.18) -> tuple[int, int, int, int]:
+    lo, hi = pts.min(0), pts.max(0)
+    size = max(hi[1] - lo[1], hi[0] - lo[0], 40)
+    x0, y0 = lo - size * pad
+    x1, y1 = hi + size * pad
+    return int(max(0, x0)), int(max(0, y0)), int(min(w, x1)), int(min(h, y1))
+
+
+def save_candidate_images(frames: list[np.ndarray], cands: list[dict], fps: float, out_dir: Path) -> list[dict]:
+    """선수 고르기 화면용 이미지: 후보별 확대 사진(cand_1.jpg …)과 번호가 붙은 전체 장면(people.jpg)."""
+    h, w = frames[0].shape[:2]
+    info = []
+    for n, c in enumerate(cands, 1):
+        t = c["track"]
+        f = min(t, key=lambda k: abs(k - c["peak"]))          # 점프 최고점에 가장 가까운 인식 프레임
+        x0, y0, x1, y1 = _box(t[f][0], w, h)
+        crop = frames[f][y0:y1, x0:x1]
+        scale = 280 / max(crop.shape[0], 1)
+        crop = cv2.resize(crop, (max(1, int(crop.shape[1] * scale)), 280), interpolation=cv2.INTER_AREA)
+        cv2.imwrite(str(out_dir / f"cand_{n}.jpg"), crop, [cv2.IMWRITE_JPEG_QUALITY, 85])
+        info.append({"n": n, "image": f"cand_{n}.jpg", "time_sec": round(c["peak"] / fps, 2),
+                     "recommended": n == 1, "jump": round(float(c["jump"]), 2)})
+
+    # 후보가 가장 많이 함께 보이는 프레임에 번호 상자를 그린다
+    best = max(range(len(frames)), key=lambda i: (sum(i in c["track"] for c in cands), -abs(i - cands[0]["peak"])))
+    img = frames[best].copy()
+    for n, c in reversed(list(enumerate(cands, 1))):
+        if best not in c["track"]:
+            continue
+        x0, y0, x1, y1 = _box(c["track"][best][0], w, h, pad=0.08)
+        color = (73, 191, 252) if n == 1 else (255, 255, 255)
+        cv2.rectangle(img, (x0, y0), (x1, y1), (0, 0, 0), 5)
+        cv2.rectangle(img, (x0, y0), (x1, y1), color, 2)
+        cv2.circle(img, (x0 + 14, max(16, y0 - 2)), 15, color, -1)
+        cv2.putText(img, str(n), (x0 + 7, max(16, y0 - 2) + 7), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (0, 0, 0), 2, cv2.LINE_AA)
+    cv2.imwrite(str(out_dir / "people.jpg"), img, [cv2.IMWRITE_JPEG_QUALITY, 85])
+    return info

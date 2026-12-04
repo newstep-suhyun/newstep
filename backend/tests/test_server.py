@@ -15,22 +15,36 @@ from volleycoach.spike import analyze_spike
 from .synthetic import make_spike
 
 
-def fake_analyze(video, out, on_progress=None):
+def fake_find(video, out, on_progress=None):
     out.mkdir(parents=True, exist_ok=True)
-    if b"broken" in video.read_bytes():
+    data = video.read_bytes()
+    if b"broken" in data:
         raise ValueError("영상에서 프레임을 읽지 못했습니다.")
+    n = 3 if b"crowd" in data else 1
+    for i in range(1, n + 1):
+        (out / f"cand_{i}.jpg").write_bytes(b"jpg")
+    return [{"n": i, "image": f"cand_{i}.jpg", "time_sec": 1.0, "recommended": i == 1, "jump": 0.5} for i in range(1, n + 1)]
+
+
+def fake_analyze(video, out, choice=0, chosen_by_user=False, on_progress=None):
     seq = make_spike(good=False)
     a = analyze_spike(seq)
     frames = [np.full((seq.height, seq.width, 3), 90, np.uint8) for _ in range(len(seq))]
     report = build_report(a, seq, save_keyframes(frames, seq, a, out))
+    report["choice"] = choice
     (out / "report.json").write_text(json.dumps(report, ensure_ascii=False), "utf-8")
     on_progress and on_progress("완료", 1.0)
     return report
 
 
+def use_fakes(monkeypatch):
+    monkeypatch.setattr(server, "find_players", fake_find)
+    monkeypatch.setattr(server, "analyze_player", fake_analyze)
+
+
 @pytest.fixture
 def client(tmp_path, monkeypatch):
-    monkeypatch.setattr(server, "analyze_video", fake_analyze)
+    use_fakes(monkeypatch)
     return TestClient(server.create_app(data_dir=tmp_path))
 
 
@@ -112,7 +126,7 @@ def test_chunked_upload_limits(client):
 
 
 def test_access_code(tmp_path, monkeypatch):
-    monkeypatch.setattr(server, "analyze_video", fake_analyze)
+    use_fakes(monkeypatch)
     c = TestClient(server.create_app(data_dir=tmp_path, access_code="spike2026"))
     assert c.get("/api/session").json() == {"needs_code": True, "ok": False, "max_upload_mb": 200, "archive": False}
     assert c.post("/api/uploads", json={"filename": "a.mp4", "size": 4}).status_code == 401
@@ -136,7 +150,7 @@ def test_login_rate_limit(tmp_path):
 
 
 def test_archive_keeps_results_after_restart(tmp_path, monkeypatch):
-    monkeypatch.setattr(server, "analyze_video", fake_analyze)
+    use_fakes(monkeypatch)
     archive = tmp_path / "archive"
     c = TestClient(server.create_app(data_dir=tmp_path / "a", archive_dir=archive))
     job = c.post("/api/analyze", files={"video": ("s.mp4", b"fake", "video/mp4")}).json()["job_id"]
@@ -150,3 +164,23 @@ def test_archive_keeps_results_after_restart(tmp_path, monkeypatch):
     name = body["report"]["images"]["contact"]
     assert c2.get(f"/api/jobs/{job}/images/{name}").status_code == 200
     assert c2.get("/api/session").json()["archive"] is True
+
+
+def test_choose_player_when_several_people(client, tmp_path):
+    job = client.post("/api/analyze", files={"video": ("s.mp4", b"crowd", "video/mp4")}).json()["job_id"]
+    for _ in range(100):
+        body = client.get(f"/api/jobs/{job}").json()
+        if body["state"] == "choose":
+            break
+        time.sleep(0.05)
+    assert body["state"] == "choose" and len(body["candidates"]) == 3
+    assert body["candidates"][0]["recommended"]
+    assert client.get(f"/api/jobs/{job}/images/cand_2.jpg").status_code == 200
+    assert list((tmp_path / "jobs" / job).glob("input.*"))           # 고를 때까지 영상 보관
+
+    assert client.post(f"/api/jobs/{job}/choose", json={"candidate": 7}).status_code == 400
+    assert client.post(f"/api/jobs/{job}/choose", json={"candidate": 2}).status_code == 200
+    done = wait(client, job)
+    assert done["state"] == "done" and done["report"]["choice"] == 2
+    assert not list((tmp_path / "jobs" / job).glob("input.*"))       # 분석 후 삭제
+    assert client.post(f"/api/jobs/{job}/choose", json={"candidate": 0}).status_code == 409

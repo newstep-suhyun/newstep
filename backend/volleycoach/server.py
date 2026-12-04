@@ -24,17 +24,18 @@ from fastapi import Body, FastAPI, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from .report import analyze_video
+from .report import analyze_player, find_players
 
 WEB_DIR = Path(__file__).parent / "web"
 DATA_DIR = Path(os.environ.get("VOLLEYCOACH_DATA_DIR", Path(__file__).resolve().parent.parent / "data"))
 MAX_UPLOAD_MB = int(os.environ.get("VOLLEYCOACH_MAX_UPLOAD_MB", "200"))
 ALLOWED_EXT = {".mp4", ".mov", ".m4v", ".webm", ".avi", ".3gp", ".mkv"}
 JOB_ID = re.compile(r"^[0-9a-f]{32}$")
-IMAGE_NAME = re.compile(r"^[a-z_]+\.jpg$")
+IMAGE_NAME = re.compile(r"^[a-z]+(_[a-z0-9]+)*\.jpg$")
 KEEP_JOBS = 50          # 오래된 분석 결과는 이 개수만 남기고 삭제
 CHUNK_MAX = 10 * 1024 * 1024   # 나눠 올리기 한 조각 최대 크기 (Cloud Run 요청 한도 32MB 아래)
 UPLOAD_TTL = 3600       # 끝내지 않은 업로드는 1시간 뒤 정리
+CHOOSE_TTL = 86400      # 선수를 고르지 않고 둔 작업은 하루 뒤 정리
 COOKIE = "__session"   # Firebase Hosting을 거칠 때 전달되는 유일한 쿠키 이름
 RESULT_FILES = ("coach.json", "report.json")   # report.json을 마지막에 복사: 있으면 보관 완료
 
@@ -87,27 +88,59 @@ class Jobs:
         self.pool.submit(self._run, job_id, video)
         self.cleanup()
 
-    def _run(self, job_id: str, video: Path):
-        out = self.dir(job_id) / "out"
+    def progress(self, job_id: str):
+        return lambda stage, frac: self.write(job_id, stage=stage, progress=round(frac, 3))
+
+    def _safe(self, job_id: str, video: Path, step):
+        """step()이 True를 돌려주면(선수 선택 대기) 영상을 남기고, 끝나거나 실패하면 지운다."""
+        keep = False
         try:
-            self.write(job_id, state="running", stage="분석 시작", progress=0.01)
-            report = analyze_video(video, out, on_progress=lambda s, f: self.write(job_id, stage=s, progress=round(f, 3)))
-            self.write(job_id, stage="코치 피드백 작성 중", progress=0.97)
-            coach = make_coach(report, out, self.coach)
-            (out / "coach.json").write_text(json.dumps(coach, ensure_ascii=False, indent=2), "utf-8")
-            self.save_to_archive(job_id, out)
-            self.write(job_id, state="done", stage="완료", progress=1.0)
+            keep = bool(step())
         except ValueError as e:          # 사용자에게 보여 줄 수 있는 오류 (영상 문제 등)
             self.write(job_id, state="error", error=str(e))
         except Exception:                # 예상 못 한 오류
             traceback.print_exc()
             self.write(job_id, state="error", error="분석 중 오류가 났습니다. 다른 영상으로 다시 시도해 주세요.")
         finally:
-            video.unlink(missing_ok=True)    # 원본 영상은 분석 후 바로 삭제 (개인정보·용량)
+            if not keep:                 # 원본 영상은 분석 후 바로 삭제 (개인정보·용량)
+                video.unlink(missing_ok=True)
+                (self.dir(job_id) / "out" / "detections.pkl").unlink(missing_ok=True)
+
+    def _run(self, job_id: str, video: Path):
+        def step():
+            self.write(job_id, state="running", stage="분석 시작", progress=0.01)
+            cands = find_players(video, self.dir(job_id) / "out", on_progress=self.progress(job_id))
+            if len(cands) > 1:           # 여러 명이면 사용자에게 선수를 고르게 한다
+                self.write(job_id, state="choose", stage="선수 선택", progress=0.85, candidates=cands)
+                return True
+            self._finish(job_id, video, 0, chosen_by_user=False)
+        self._safe(job_id, video, step)
+
+    def _finish(self, job_id: str, video: Path, choice: int, chosen_by_user: bool):
+        out = self.dir(job_id) / "out"
+        self.write(job_id, state="running", stage="동작 분석 중", progress=0.86)
+        report = analyze_player(video, out, choice, chosen_by_user, on_progress=self.progress(job_id))
+        self.write(job_id, stage="코치 피드백 작성 중", progress=0.97)
+        coach = make_coach(report, out, self.coach)
+        (out / "coach.json").write_text(json.dumps(coach, ensure_ascii=False, indent=2), encoding="utf-8")
+        self.save_to_archive(job_id, out)
+        self.write(job_id, state="done", stage="완료", progress=1.0, candidates=None)
+
+    def choose(self, job_id: str, choice: int):
+        st = self.read(job_id)
+        if not st or st.get("state") != "choose":
+            raise HTTPException(409, "이미 분석 중이거나 끝난 작업입니다.")
+        if not 0 <= choice < len(st.get("candidates") or []):
+            raise HTTPException(400, "선수 번호가 올바르지 않습니다.")
+        video = next(self.dir(job_id).glob("input.*"), None)
+        if video is None:
+            raise HTTPException(404, "영상이 지워졌습니다. 다시 올려 주세요.")
+        self.write(job_id, state="queued", stage="대기 중", progress=0.86, choice=choice, created=time.time())
+        self.pool.submit(self._safe, job_id, video, lambda: self._finish(job_id, video, choice, chosen_by_user=True))
 
     def result_dir(self, job_id: str) -> Path:
         out = self.dir(job_id) / "out"
-        if (out / "report.json").exists() or not self.archive:
+        if out.exists() or not self.archive:      # 분석 중·선수 선택 중에도 로컬 폴더 사용
             return out
         return self.archive / job_id
 
@@ -133,7 +166,8 @@ class Jobs:
                 shutil.rmtree(d, ignore_errors=True)
         for d in jobs:
             st = self.read(d.name) or {}
-            if st.get("state") == "uploading" and time.time() - st.get("updated", 0) > UPLOAD_TTL:
+            age = time.time() - st.get("updated", 0)
+            if (st.get("state") == "uploading" and age > UPLOAD_TTL) or (st.get("state") == "choose" and age > CHOOSE_TTL):
                 shutil.rmtree(d, ignore_errors=True)
 
 
@@ -301,11 +335,20 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
         body = {k: st.get(k) for k in ("state", "stage", "progress", "error")}
         if st["state"] == "queued":
             body["queue_position"] = jobs.queue_position(job_id)
+        if st["state"] == "choose":
+            body["candidates"] = st.get("candidates") or []
         if st["state"] == "done":
             out = jobs.result_dir(job_id)
             body["report"] = json.loads((out / "report.json").read_text("utf-8"))
             body["coach"] = json.loads((out / "coach.json").read_text("utf-8"))
         return body
+
+    @app.post("/api/jobs/{job_id}/choose")
+    def choose(request: Request, job_id: str, candidate: int = Body(..., embed=True)):
+        gate.check(request)
+        check_id(job_id)
+        jobs.choose(job_id, candidate)
+        return {"ok": True}
 
     @app.get("/api/jobs/{job_id}/images/{name}")
     def image(request: Request, job_id: str, name: str):

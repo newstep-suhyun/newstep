@@ -222,9 +222,47 @@ async function showJob(id) {
     return renderResult(id, { ...body, at: history().find((h) => h.id === id)?.at }, stored);
   }
   if (body.state === "error") return showError(body.error);
+  if (body.state === "choose") return renderChoose(id, body.candidates || []);
   const waiting = body.state === "queued" && body.queue_position > 0 ? ` (앞에 ${body.queue_position}개 대기)` : "";
   setProgress(`${body.stage || "분석 중"}…${waiting}`, 0.05 + (body.progress || 0) * 0.95);
   pollTimer = setTimeout(() => showJob(id).catch(handleError), 1000);
+}
+
+// ---------- 선수 고르기: 여러 명이 찍혔을 때 ----------
+function renderChoose(id, candidates) {
+  const img = (name) => `api/jobs/${id}/images/${name}`;
+  const err = el("p", { class: "error", hidden: true });
+  const pick = async (n, button) => {
+    document.querySelectorAll(".cand").forEach((b) => { b.disabled = true; });
+    button.classList.add("picked");
+    try {
+      const { res, body } = await api(`api/jobs/${id}/choose`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ candidate: n - 1 }),
+      });
+      if (!res.ok) throw new Error(body.error || "선택하지 못했어요. 다시 눌러 주세요.");
+      app.replaceChildren(fromTemplate("tpl-progress"));
+      setProgress("선택한 선수를 분석하는 중…", 0.86);
+      pollTimer = setTimeout(() => showJob(id).catch(handleError), 800);
+    } catch (e) {
+      if (e instanceof NeedCode) return handleError(e);
+      document.querySelectorAll(".cand").forEach((b) => { b.disabled = false; b.classList.remove("picked"); });
+      err.textContent = e.message; err.hidden = false;
+    }
+  };
+  app.replaceChildren(
+    el("section", { class: "card choose" },
+      el("h2", {}, "분석할 선수를 골라 주세요"),
+      el("p", { class: "muted small" }, `영상에서 ${candidates.length}명을 찾았어요. 스파이크를 한 선수를 누르세요. `,
+        el("b", {}, "추천"), "은 점프와 팔 동작을 보고 고른 선수예요."),
+      el("button", { class: "overview", type: "button", onclick: () => openViewer(img("people.jpg"), "번호가 붙은 사람이 후보예요") },
+        el("img", { src: img("people.jpg"), alt: "후보 선수 위치" })),
+      el("div", { class: "cands" }, candidates.map((c) =>
+        el("button", { class: `cand ${c.recommended ? "rec" : ""}`, type: "button", onclick: (e) => pick(c.n, e.currentTarget) },
+          el("img", { src: img(c.image), alt: `${c.n}번 선수` }),
+          el("span", { class: "cand-label" }, `${c.n}번`, c.recommended ? el("span", { class: "badge rec" }, "추천") : null),
+          el("span", { class: "muted small" }, `${Number(c.time_sec).toFixed(1)}초에 점프`)))),
+      err),
+  );
 }
 
 function formatValue(m) {

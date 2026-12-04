@@ -245,28 +245,61 @@ def jump_score(pts: np.ndarray, fps: float) -> tuple[float, int]:
     return float(robust[i]), i
 
 
-def select_spiker(detections, fps: float, width: int, height: int) -> PoseSequence:
-    """여러 사람 중 가장 크게 점프한 사람을 고르고, 그 점프 앞뒤 구간만 잘라 반환."""
+MAX_CANDIDATES = 6
+
+
+def rank_candidates(detections, fps: float, width: int, height: int) -> list[dict]:
+    """화면 속 선수 후보를 '스파이커일 가능성' 순으로 정렬.
+
+    점프 높이 + 팔을 머리 위로 올린 정도 + 사람 크기(가까움) + 화면 중앙 + 등장 시간을 함께 본다.
+    """
     n = len(detections)
     tracks = [t for t in track_people(detections) if len(t) >= max(8, int(0.4 * fps))]
     if not tracks:
         raise ValueError("영상에서 사람을 충분히 인식하지 못했습니다. 선수 전신이 보이게 찍어 주세요.")
-    best = None
+    cands = []
     for t in tracks:
         s0, s1 = min(t), max(t)
-        pts, _, det = _track_arrays(t, s0, s1)
-        score, peak = jump_score(smooth(pts), fps)
-        if best is None or score > best[0]:
-            best = (score, t, s0, s1, s0 + peak)
-    score, t, s0, s1, peak = best
-    start = max(s0, peak - int(1.5 * fps))
-    end = min(s1, peak + int(1.2 * fps))
+        pts, _, _ = _track_arrays(t, s0, s1)
+        sp = smooth(pts)
+        jump, peak = jump_score(sp, fps)
+        sh = (sp[:, LM["l_shoulder"]] + sp[:, LM["r_shoulder"]]) / 2
+        hip = (sp[:, LM["l_hip"]] + sp[:, LM["r_hip"]]) / 2
+        torso = max(float(np.median(np.linalg.norm(sh - hip, axis=1))), 1.0)
+        wrist_y = np.minimum(sp[:, LM["l_wrist"], 1], sp[:, LM["r_wrist"], 1])
+        arm = float(np.clip(np.max(sh[:, 1] - wrist_y) / torso, 0, 1.5))   # 손이 어깨 위로 올라간 정도
+        boxes = [_center_scale(p) for p, _ in t.values()]
+        cands.append(dict(track=t, s0=s0, s1=s1, peak=s0 + peak, jump=jump, arm=arm,
+                          size=float(np.median([b[1] for b in boxes])),
+                          cx=float(np.median([b[0][0] for b in boxes])), frames=len(t)))
+    max_size = max(c["size"] for c in cands)
+    cands = [c for c in cands if c["size"] >= 0.3 * max_size]       # 멀리 있는 관중·선수 제외
+    for c in cands:
+        central = 1 - min(abs(c["cx"] - width / 2) / (width / 2), 1.0)
+        c["rank"] = (min(c["jump"], 1.5) + 0.4 * c["arm"] + 0.4 * c["size"] / max_size
+                     + 0.2 * central + 0.3 * c["frames"] / n)
+    cands.sort(key=lambda c: -c["rank"])
+    return cands[:MAX_CANDIDATES]
+
+
+def sequence_for(cand: dict, fps: float, width: int, height: int, prefix: str = "") -> PoseSequence:
+    """후보 선수의 점프 앞뒤 구간(1.5초 전 ~ 1.2초 후)만 잘라 자세 시퀀스로 만든다."""
+    t, peak = cand["track"], cand["peak"]
+    start = max(cand["s0"], peak - int(1.5 * fps))
+    end = min(cand["s1"], peak + int(1.2 * fps))
     pts, vis, det = _track_arrays(t, start, end)
-    note = f"{len(tracks)}명 중 점프가 가장 큰 선수를 분석했습니다 ({start / fps:.1f}~{end / fps:.1f}초 구간)."
-    if score < 0.15:
-        note += " 뚜렷한 점프를 찾지 못했습니다."
+    note = f"{prefix} ({start / fps:.1f}~{end / fps:.1f}초 구간)." if prefix else ""
+    if cand["jump"] < 0.15:
+        note = (note + " 뚜렷한 점프를 찾지 못했습니다.").strip()
     return PoseSequence(points=smooth(pts), visibility=vis, detected=det, fps=fps,
                         width=width, height=height, offset=start, note=note)
+
+
+def select_spiker(detections, fps: float, width: int, height: int) -> PoseSequence:
+    """여러 사람 중 스파이커로 가장 그럴듯한 선수를 자동으로 고른다."""
+    cands = rank_candidates(detections, fps, width, height)
+    prefix = f"{len(cands)}명 중 스파이커로 보이는 선수를 자동으로 골라 분석했습니다" if len(cands) > 1 else ""
+    return sequence_for(cands[0], fps, width, height, prefix)
 
 
 def extract_pose(frames: list[np.ndarray], fps: float, model_path: Path | None = None,
