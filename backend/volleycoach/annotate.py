@@ -33,16 +33,39 @@ def _label(img, text, org, color, scale=0.6):
     cv2.putText(img, text, org, cv2.FONT_HERSHEY_SIMPLEX, scale, color, 2, cv2.LINE_AA)
 
 
+def _zoom_box(seq: PoseSequence, i: int, w: int, h: int) -> tuple[int, int, int, int]:
+    """선수가 작게 찍혔으면 선수 주변(4:3)을 잘라 크게 보여 준다. 충분히 크면 전체 화면."""
+    pts = seq.points[i]
+    lo, hi = np.percentile(pts, 3, axis=0), np.percentile(pts, 97, axis=0)
+    body = max(hi[1] - lo[1], (hi[0] - lo[0]) * 0.75, 20.0)
+    ch = max(body * 1.9, 0.38 * h)
+    if ch >= 0.8 * h:
+        return 0, 0, w, h
+    cw = min(ch * 4 / 3, w)
+    cx, cy = (lo + hi) / 2
+    x0 = int(np.clip(cx - cw / 2, 0, w - cw))
+    y0 = int(np.clip(cy - ch / 2, 0, h - ch))
+    return x0, y0, int(x0 + cw), int(y0 + ch)
+
+
 def draw_frame(frame: np.ndarray, seq: PoseSequence, i: int, analysis: SpikeAnalysis, title: str) -> np.ndarray:
-    img = frame.copy()
+    fh, fw = frame.shape[:2]
+    x0, y0, x1, y1 = _zoom_box(seq, i, fw, fh)
+    scale = max(1.0, 600 / (y1 - y0))
+    img = cv2.resize(frame[y0:y1, x0:x1], (int((x1 - x0) * scale), int((y1 - y0) * scale)), interpolation=cv2.INTER_CUBIC)
+
+    def P(name: str) -> tuple[int, int]:
+        x, y = seq.points[i, LM[name]]
+        return int((x - x0) * scale), int((y - y0) * scale)
+
     p = analysis.hitting_arm[0]
     hit_bones = {(f"{p}_shoulder", f"{p}_elbow"), (f"{p}_elbow", f"{p}_wrist")}
     for a, b in SKELETON:
-        color = (0, 220, 255) if (a, b) in hit_bones else (255, 255, 255)
-        cv2.line(img, _pt(seq, a, i), _pt(seq, b, i), color, 3, cv2.LINE_AA)
+        hit = (a, b) in hit_bones
+        cv2.line(img, P(a), P(b), (0, 220, 255) if hit else (255, 255, 255), 5 if hit else 3, cv2.LINE_AA)
     for name in LM:
         if name != "nose":
-            cv2.circle(img, _pt(seq, name, i), 4, (40, 40, 40), -1, cv2.LINE_AA)
+            cv2.circle(img, P(name), 4, (40, 40, 40), -1, cv2.LINE_AA)
 
     # 이 프레임에 해당하는 지표 표시
     y = 60
@@ -54,7 +77,7 @@ def draw_frame(frame: np.ndarray, seq: PoseSequence, i: int, analysis: SpikeAnal
         if m.key in METRIC_DRAW:
             joint, short = METRIC_DRAW[m.key]
             jname = f"{p}_{joint}" if joint in ("elbow", "shoulder") else f"{p}_knee"
-            cx, cy = _pt(seq, jname, i)
+            cx, cy = P(jname)
             cv2.circle(img, (cx, cy), 14, color, 3, cv2.LINE_AA)
             unit = "deg" if "°" in m.unit else ""
             text = f"{short} {m.value:.0f}{unit}" if unit else f"{short} {m.value:.2f}"
