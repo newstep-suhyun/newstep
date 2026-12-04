@@ -12,6 +12,7 @@ import hmac
 import json
 import os
 import re
+import secrets
 import shutil
 import threading
 import time
@@ -35,6 +36,7 @@ ALLOWED_EXT = {".mp4", ".mov", ".m4v", ".webm", ".avi", ".3gp", ".mkv"}
 JOB_ID = re.compile(r"^[0-9a-f]{32}$")
 IMAGE_NAME = re.compile(r"^[a-z]+(_[a-z0-9]+)*\.jpg$")
 MEDIA_NAME = re.compile(r"^[a-z]+\.mp4$")
+SHARE_TOKEN = re.compile(r"^[A-Za-z0-9_-]{20,40}$")
 KEEP_JOBS = 50          # 오래된 분석 결과는 이 개수만 남기고 삭제
 CHUNK_MAX = 10 * 1024 * 1024   # 나눠 올리기 한 조각 최대 크기 (Cloud Run 요청 한도 32MB 아래)
 UPLOAD_TTL = 3600       # 끝내지 않은 업로드는 1시간 뒤 정리
@@ -265,6 +267,18 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
     # 코치 지식·사용자 평가: 보관 폴더가 있으면 그곳(영구), 없으면 데이터 폴더
     knowledge = Knowledge((jobs.archive / "_knowledge") if jobs.archive else Path(data_dir) / "knowledge")
     app.state.knowledge = knowledge
+    # 공유 링크: 토큰 → 분석 결과. 링크를 아는 사람은 접속 코드 없이 결과만 볼 수 있다
+    shares = (jobs.archive / "_shares") if jobs.archive else Path(data_dir) / "shares"
+    shares.mkdir(parents=True, exist_ok=True)
+
+    def shared_job(token: str) -> str:
+        path = shares / f"{token}.json"
+        if not SHARE_TOKEN.match(token) or not path.exists():
+            raise HTTPException(404, "공유가 중지됐거나 없는 링크예요.")
+        job_id = json.loads(path.read_text("utf-8"))["job_id"]
+        if not (jobs.result_dir(job_id) / "report.json").exists():
+            raise HTTPException(404, "이 분석 결과는 서버에서 지워졌어요.")
+        return job_id
     admin = (admin_code if admin_code is not None else os.environ.get("VOLLEYCOACH_ADMIN_CODE") or "").strip() \
         or gate.code     # 코치 코드를 따로 정하지 않으면 접속 코드와 같다
 
@@ -476,10 +490,7 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
         jobs.reanalyze(job_id)
         return {"ok": True}
 
-    @app.get("/api/jobs/{job_id}/images/{name}")
-    def image(request: Request, job_id: str, name: str):
-        gate.check(request)
-        check_id(job_id)
+    def image_file(job_id: str, name: str):
         if not IMAGE_NAME.match(name):
             raise HTTPException(404)
         path = jobs.result_dir(job_id) / name
@@ -487,17 +498,66 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
             raise HTTPException(404)
         return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
 
-    @app.get("/api/jobs/{job_id}/media/{name}")
-    def media(request: Request, job_id: str, name: str):
+    def media_file(job_id: str, name: str):
         """슬로우 영상(mp4). 구간 요청(Range)을 지원해 원하는 장면으로 바로 이동할 수 있다."""
-        gate.check(request)
-        check_id(job_id)
         if not MEDIA_NAME.match(name):
             raise HTTPException(404)
         path = jobs.result_dir(job_id) / name
         if not path.exists():
             raise HTTPException(404)
         return FileResponse(path, media_type="video/mp4", headers={"Cache-Control": "private, max-age=86400"})
+
+    @app.get("/api/jobs/{job_id}/images/{name}")
+    def image(request: Request, job_id: str, name: str):
+        gate.check(request)
+        check_id(job_id)
+        return image_file(job_id, name)
+
+    @app.get("/api/jobs/{job_id}/media/{name}")
+    def media(request: Request, job_id: str, name: str):
+        gate.check(request)
+        check_id(job_id)
+        return media_file(job_id, name)
+
+    # --- 결과 공유 ---
+    @app.post("/api/jobs/{job_id}/share")
+    def share(request: Request, job_id: str):
+        gate.check(request)
+        check_id(job_id)
+        if not (jobs.result_dir(job_id) / "report.json").exists():
+            raise HTTPException(404, "분석 결과를 찾을 수 없습니다.")
+        mine = shares / f"{job_id}.token"
+        if mine.exists():                  # 같은 결과는 같은 링크
+            return {"token": mine.read_text("utf-8").strip(), "persistent": bool(jobs.archive)}
+        token = secrets.token_urlsafe(18)
+        (shares / f"{token}.json").write_text(json.dumps({"job_id": job_id, "at": time.time()}), "utf-8")
+        mine.write_text(token, "utf-8")
+        return {"token": token, "persistent": bool(jobs.archive)}
+
+    @app.delete("/api/jobs/{job_id}/share")
+    def unshare(request: Request, job_id: str):
+        gate.check(request)
+        check_id(job_id)
+        mine = shares / f"{job_id}.token"
+        if mine.exists():
+            (shares / f"{mine.read_text('utf-8').strip()}.json").unlink(missing_ok=True)
+            mine.unlink()
+        return {"ok": True}
+
+    @app.get("/api/shared/{token}")
+    def shared(token: str):
+        job_id = shared_job(token)
+        out = jobs.result_dir(job_id)
+        coach_fb = json.loads((out / "coach.json").read_text("utf-8"))
+        return {"report": json.loads((out / "report.json").read_text("utf-8")), "coach": knowledge.apply(coach_fb)}
+
+    @app.get("/api/shared/{token}/images/{name}")
+    def shared_image(token: str, name: str):
+        return image_file(shared_job(token), name)
+
+    @app.get("/api/shared/{token}/media/{name}")
+    def shared_media(token: str, name: str):
+        return media_file(shared_job(token), name)
 
     @app.exception_handler(HTTPException)
     async def http_error(_, exc: HTTPException):

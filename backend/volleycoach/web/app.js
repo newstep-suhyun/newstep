@@ -129,6 +129,8 @@ function route() {
   const m = location.hash.match(/^#\/job\/([0-9a-f]{32})$/);
   if (m) return showJob(m[1]).catch(handleError);    // 이 기기에 저장된 결과는 코드 없이도 열림
   if (location.hash === "#/coach") return showCoach().catch(handleError);
+  const sh = location.hash.match(/^#\/s\/([A-Za-z0-9_-]{20,40})$/);
+  if (sh) return showShared(sh[1]).catch(handleError);       // 공유 링크는 접속 코드 없이 열림
   if (session.needs_code && !session.ok) return showLogin();
   showHome();
 }
@@ -257,9 +259,9 @@ function setProgress(stage, frac) {
   b.style.width = `${Math.max(2, Math.round(frac * 100))}%`;
   b.parentElement.setAttribute("aria-valuenow", Math.round(frac * 100));
 }
-function showError(msg) {
+function showError(msg, title = "분석하지 못했어요") {
   if (!document.getElementById("progress-error")) app.replaceChildren(fromTemplate("tpl-progress"));
-  document.getElementById("stage").textContent = "분석하지 못했어요";
+  document.getElementById("stage").textContent = title;
   const e = document.getElementById("progress-error");
   e.textContent = msg; e.hidden = false;
   document.getElementById("progress-note").hidden = true;
@@ -652,7 +654,7 @@ function voteBox(id, imp, skill) {
   return box;
 }
 
-function renderFix(id, imp, i, skill) {
+function renderFix(id, imp, i, skill, readOnly = false) {
   const all = imp.plan?.length ? imp.plan : imp.drill.steps;
   const dose = all.find((st) => st.startsWith("분량:"))?.slice(3).trim() || (imp.plan?.length ? "" : imp.drill.dose);
   const plan = all.filter((st) => !st.startsWith("분량:"));
@@ -673,17 +675,19 @@ function renderFix(id, imp, i, skill) {
     imp.coach_notes?.length ? el("div", { class: "coach-notes" },
       el("p", { class: "plan-title" }, "🧑‍🏫 코치 코멘트"), el("ul", {}, imp.coach_notes.map((n) => el("li", {}, n)))) : null,
     videoLinks(imp),
-    voteBox(id, imp, skill));
+    readOnly ? null : voteBox(id, imp, skill));
 }
 
-function renderResult(id, data, stored = false) {
+// shared: 공유 링크로 연 결과(보기 전용). base: 사진·영상을 받아 올 서버 주소
+function renderResult(id, data, stored = false, shared = null) {
   const { report, coach } = data;
+  const base = shared ? `api/shared/${shared}` : `api/jobs/${id}`;
   const blobUrls = {};
   for (const [name, blob] of Object.entries(data.images || {})) {
     blobUrls[name] = URL.createObjectURL(blob);
     objectUrls.push(blobUrls[name]);
   }
-  const img = (name) => blobUrls[name] || `api/jobs/${id}/images/${name}`;
+  const img = (name) => blobUrls[name] || `${base}/images/${name}`;
   const when = data.at ? new Date(data.at).toLocaleString("ko-KR", { dateStyle: "medium", timeStyle: "short" }) : null;
   const arm = report.hitting_arm === "right" ? "오른팔" : "왼팔";
   const contactT = report.phases?.contact?.time_sec;
@@ -693,7 +697,7 @@ function renderResult(id, data, stored = false) {
       el("img", { src: img(report.images[k]), alt: `${label} 장면`, loading: "lazy" }),
       el("span", {}, label, report.phases?.[k]?.time_sec != null ? ` · ${report.phases[k].time_sec}초` : "")));
 
-  const fixes = coach.improvements.map((imp, i) => renderFix(id, imp, i, report.skill));
+  const fixes = coach.improvements.map((imp, i) => renderFix(id, imp, i, report.skill, !!shared));
 
   const metricRows = report.metrics.map((m) =>
     el("tr", {},
@@ -705,6 +709,7 @@ function renderResult(id, data, stored = false) {
   const notes = [...(report.warnings || [])];
 
   app.replaceChildren(...[
+    shared ? el("p", { class: "shared-note" }, "📩 공유받은 배구 분석 결과예요.") : null,
     el("section", { class: "card summary" },
       el("h2", {}, "코치 총평"),
       el("p", {}, coach.summary),
@@ -712,8 +717,8 @@ function renderResult(id, data, stored = false) {
         when ? ` · ${when}` : "", report.precise ? " · 🔍 고정밀" : "",
         stored ? el("span", { class: "saved" }, "✓ 이 기기에 저장됨") : null)),
 
-    renderMotion(report, coach, report.motion ? (blobUrls[report.motion.file] || `api/jobs/${id}/media/${report.motion.file}`) : null,
-      report.motion ? `api/jobs/${id}/media/${report.motion.file}` : null),
+    renderMotion(report, coach, report.motion ? (blobUrls[report.motion.file] || `${base}/media/${report.motion.file}`) : null,
+      report.motion ? `${base}/media/${report.motion.file}` : null),
 
     frames.length ? el("section", { class: "card" },
       el("h2", {}, "동작 단계별 장면"),
@@ -743,14 +748,71 @@ function renderResult(id, data, stored = false) {
       coach.filming_tips.length ? el("ul", { class: "notes camera", style: "margin-top:.5rem" },
         coach.filming_tips.map((t) => el("li", {}, "📷 ", t))) : null) : null,
 
-    report.precise || data.can_reanalyze === false ? null : el("section", { class: "card reanalyze" },
+    shared || report.precise || data.can_reanalyze === false ? null : el("section", { class: "card reanalyze" },
       el("p", {}, el("b", {}, "뼈대가 선수 몸과 잘 안 맞나요?"), " 고정밀 모델로 같은 선수를 다시 분석할 수 있어요. (분석 후 1시간 안에만 가능, 1~2분 걸려요)"),
       el("button", { class: "btn", type: "button", onclick: (e) => reanalyze(id, e.currentTarget) }, "🔍 고정밀로 다시 분석")),
+    shared ? null : shareCard(id, report),
     el("div", { class: "actions" },
       el("button", { class: "btn ghost", type: "button", onclick: (e) => exportHtml(data, e.currentTarget) }, "⬇ 파일로 저장"),
-      el("a", { class: "btn", href: "#/" }, "새 영상 분석하기")),
+      el("a", { class: "btn", href: "#/" }, shared ? "나도 영상 분석해 보기" : "새 영상 분석하기")),
   ].filter(Boolean));   // 빈 섹션(null)이 "null" 글자로 보이지 않게
-  renderGrowth(id, data).catch(() => {});
+  if (!shared) renderGrowth(id, data).catch(() => {});
+}
+
+// ---------- 결과 공유: 링크를 받은 사람은 접속 코드 없이 이 결과만 볼 수 있다 ----------
+function shareCard(id, report) {
+  const box = el("section", { class: "card share" });
+  const name = report.skill_name || skillOf(report.skill).name;
+  const idle = (msg) => box.replaceChildren(...[
+    el("button", { class: "btn share-btn", type: "button", onclick: () => make() }, "🔗 결과 공유하기"),
+    el("p", { class: "muted small" }, "링크를 받은 사람은 접속 코드 없이 이 분석 결과만 볼 수 있어요. 카톡·문자로 보내기 좋아요."),
+    msg ? el("p", { class: "error" }, msg) : null].filter(Boolean));
+  const make = async () => {
+    box.classList.add("busy");
+    try {
+      const { res, body } = await api(`api/jobs/${id}/share`, { method: "POST" });
+      if (!res.ok) throw new Error(body.error || "링크를 만들지 못했어요.");
+      const url = `${location.origin}${location.pathname}#/s/${body.token}`;
+      const input = el("input", { type: "text", readonly: true, value: url, onfocus: (e) => e.target.select() });
+      const copied = el("span", { class: "muted small" });
+      const copy = async () => {
+        try { await navigator.clipboard.writeText(url); copied.textContent = " ✓ 복사했어요"; }
+        catch { input.focus(); copied.textContent = " 길게 눌러 복사해 주세요"; }
+      };
+      box.replaceChildren(...[
+        el("h2", {}, "🔗 공유 링크"),
+        input,
+        el("div", { class: "share-actions" },
+          navigator.share ? el("button", { class: "btn", type: "button", onclick: () =>
+            navigator.share({ title: `${name} 분석 결과`, text: `배구 코치 ${name} 분석 결과예요.`, url }).catch(() => {}) }, "📤 보내기") : null,
+          el("button", { class: navigator.share ? "btn ghost" : "btn", type: "button", onclick: copy }, "📋 링크 복사"), copied),
+        el("p", { class: "muted small" }, body.persistent
+          ? "이 링크는 공유를 멈추기 전까지 계속 열려요."
+          : "이 링크는 서버에 결과가 남아 있는 동안 열려요(최근 분석 50개)."),
+        el("button", { class: "link", type: "button", onclick: async () => {
+          if (!confirm("공유를 멈출까요? 이미 보낸 링크도 더 이상 열리지 않아요.")) return;
+          await api(`api/jobs/${id}/share`, { method: "DELETE" }).catch(() => {});
+          idle();
+        } }, "공유 중지"),
+      ].filter(Boolean));
+      if (navigator.share) navigator.share({ title: `${name} 분석 결과`, url }).catch(() => {});
+      else copy();
+    } catch (e) {
+      idle(e instanceof NeedCode ? "접속 코드를 다시 입력한 뒤 공유해 주세요." : "링크를 만들지 못했어요. 이 결과가 서버에서 지워졌을 수 있어요.");
+    } finally { box.classList.remove("busy"); }
+  };
+  idle();
+  return box;
+}
+
+async function showShared(token) {
+  app.replaceChildren(fromTemplate("tpl-progress"));
+  setProgress("공유받은 결과를 여는 중…", 0.5);
+  const res = await fetch(`api/shared/${encodeURIComponent(token)}`);
+  let body = {};
+  try { body = await res.json(); } catch {}
+  if (!res.ok) return showError(body.error || "결과를 열지 못했어요.", "결과를 열 수 없어요");
+  renderResult(null, body, false, token);
 }
 
 // ---------- 성장 기록: 같은 선수·같은 기술의 지난 분석과 비교 ----------
@@ -901,7 +963,7 @@ async function exportHtml(data, button) {
   try {
     const css = await fetch("style.css").then((r) => r.text()).catch(() => "");
     const page = app.cloneNode(true);
-    page.querySelectorAll(".actions, .saved, .motion, .reanalyze, .vote").forEach((n) => n.remove());
+    page.querySelectorAll(".actions, .saved, .motion, .reanalyze, .vote, .share, .shared-note").forEach((n) => n.remove());
     for (const im of page.querySelectorAll("img")) {
       im.src = await toDataUrl(im.src);
       im.removeAttribute("loading");

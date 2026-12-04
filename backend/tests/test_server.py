@@ -370,3 +370,28 @@ def test_skill_guess_shown_and_skill_changed_when_choosing(client):
     assert client.post(f"/api/jobs/{job}/choose", json={"candidate": 0, "skill": "serve"}).json()["ok"]
     body = wait(client, job, pick=False)
     assert body["state"] == "done" and body["skill"] == "serve" and body["report"]["skill"] == "serve"
+
+
+def test_share_link_shows_result_without_code(tmp_path, monkeypatch):
+    use_fakes(monkeypatch)
+    c = TestClient(server.create_app(data_dir=tmp_path, access_code="abc"))
+    c.post("/api/login", json={"code": "abc"})
+    job = c.post("/api/analyze", files={"video": ("s.mp4", b"v", "video/mp4")}).json()["job_id"]
+    wait(c, job)
+    tok = c.post(f"/api/jobs/{job}/share").json()["token"]
+    assert c.post(f"/api/jobs/{job}/share").json()["token"] == tok          # 같은 결과는 같은 링크
+
+    friend = TestClient(c.app)                                              # 코드 없는 다른 사람
+    assert friend.get(f"/api/jobs/{job}").status_code == 401
+    body = friend.get(f"/api/shared/{tok}").json()
+    assert body["report"]["metrics"] and body["coach"]["improvements"]
+    name = body["report"]["images"]["contact"]
+    assert friend.get(f"/api/shared/{tok}/images/{name}").status_code == 200
+    assert friend.get(f"/api/shared/{tok}/media/motion.mp4").status_code == 200
+    assert friend.get(f"/api/shared/{tok}/images/..%2Freport.json").status_code == 404
+    assert friend.get(f"/api/shared/{'x' * 24}").status_code == 404
+    assert friend.post(f"/api/jobs/{job}/share").status_code == 401          # 공유는 코드 있는 사람만
+
+    assert c.delete(f"/api/jobs/{job}/share").json()["ok"]
+    assert friend.get(f"/api/shared/{tok}").status_code == 404               # 공유 중지
+    assert c.post(f"/api/jobs/{job}/share").json()["token"] != tok
