@@ -1,0 +1,224 @@
+"use strict";
+
+const app = document.getElementById("app");
+const HISTORY_KEY = "spikecoach.history";
+const PHASES = [["load", "1. 도약 준비"], ["takeoff", "2. 도약"], ["contact", "3. 타점"], ["landing", "4. 착지"]];
+const STATUS_TEXT = { good: "좋음", ok: "보통", improve: "개선 필요", unknown: "측정 불가" };
+let pollTimer = null;
+
+// ---------- 작은 도우미 ----------
+function el(tag, attrs = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k === "class") node.className = v;
+    else if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
+    else node.setAttribute(k, v === true ? "" : v);
+  }
+  for (const c of children.flat()) {
+    if (c === null || c === undefined || c === false) continue;
+    node.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  }
+  return node;
+}
+const fromTemplate = (id) => document.getElementById(id).content.cloneNode(true);
+
+function history() {
+  try { return JSON.parse(localStorage.getItem(HISTORY_KEY)) || []; } catch { return []; }
+}
+function remember(id) {
+  const list = history().filter((h) => h.id !== id);
+  list.unshift({ id, at: Date.now() });
+  localStorage.setItem(HISTORY_KEY, JSON.stringify(list.slice(0, 10)));
+}
+function forget(id) {
+  localStorage.setItem(HISTORY_KEY, JSON.stringify(history().filter((h) => h.id !== id)));
+}
+
+// ---------- 라우팅: #/ 또는 #/job/<id> ----------
+function route() {
+  clearTimeout(pollTimer);
+  const m = location.hash.match(/^#\/job\/([0-9a-f]{32})$/);
+  if (m) showJob(m[1]);
+  else showHome();
+  window.scrollTo(0, 0);
+}
+window.addEventListener("hashchange", route);
+
+// ---------- 첫 화면 ----------
+function showHome() {
+  app.replaceChildren(fromTemplate("tpl-home"));
+  const input = document.getElementById("file");
+  const zone = document.getElementById("dropzone");
+  input.addEventListener("change", () => input.files[0] && upload(input.files[0]));
+  zone.addEventListener("dragover", (e) => { e.preventDefault(); zone.classList.add("drag"); });
+  zone.addEventListener("dragleave", () => zone.classList.remove("drag"));
+  zone.addEventListener("drop", (e) => {
+    e.preventDefault(); zone.classList.remove("drag");
+    if (e.dataTransfer.files[0]) upload(e.dataTransfer.files[0]);
+  });
+
+  const items = history();
+  if (items.length) {
+    document.getElementById("history").hidden = false;
+    document.getElementById("history-list").replaceChildren(...items.map((h) =>
+      el("li", {}, el("a", { href: `#/job/${h.id}` },
+        el("span", {}, "스파이크 분석"),
+        el("span", { class: "muted small" }, new Date(h.at).toLocaleString("ko-KR", { dateStyle: "short", timeStyle: "short" }))))));
+  }
+}
+
+function upload(file) {
+  const err = document.getElementById("upload-error");
+  if (!file.type.startsWith("video/") && !/\.(mp4|mov|m4v|webm|avi|3gp|mkv)$/i.test(file.name)) {
+    err.textContent = "영상 파일만 올릴 수 있어요."; err.hidden = false; return;
+  }
+  if (file.size > 200 * 1024 * 1024) {
+    err.textContent = "영상이 너무 커요. 200MB 이하로 올려 주세요."; err.hidden = false; return;
+  }
+  app.replaceChildren(fromTemplate("tpl-progress"));
+  const form = new FormData();
+  form.append("video", file);
+  const xhr = new XMLHttpRequest();
+  xhr.open("POST", "api/analyze");
+  xhr.upload.onprogress = (e) => {
+    if (e.lengthComputable) setProgress(`업로드 중… ${Math.round((e.loaded / e.total) * 100)}%`, (e.loaded / e.total) * 0.05);
+  };
+  xhr.onload = () => {
+    let body = {};
+    try { body = JSON.parse(xhr.responseText); } catch {}
+    if (xhr.status === 200 && body.job_id) {
+      remember(body.job_id);
+      location.hash = `#/job/${body.job_id}`;
+    } else showError(body.error || "업로드에 실패했어요. 잠시 후 다시 시도해 주세요.");
+  };
+  xhr.onerror = () => showError("서버에 연결하지 못했어요. 인터넷(또는 Wi-Fi) 연결을 확인해 주세요.");
+  xhr.send(form);
+}
+
+// ---------- 진행 / 결과 ----------
+function setProgress(stage, frac) {
+  const s = document.getElementById("stage"), b = document.getElementById("bar");
+  if (!s || !b) return;
+  s.textContent = stage;
+  b.style.width = `${Math.max(2, Math.round(frac * 100))}%`;
+  b.parentElement.setAttribute("aria-valuenow", Math.round(frac * 100));
+}
+function showError(msg) {
+  if (!document.getElementById("progress-error")) app.replaceChildren(fromTemplate("tpl-progress"));
+  document.getElementById("stage").textContent = "분석하지 못했어요";
+  const e = document.getElementById("progress-error");
+  e.textContent = msg; e.hidden = false;
+  document.getElementById("progress-note").hidden = true;
+  document.querySelector(".bar").hidden = true;
+  document.getElementById("progress-back").hidden = false;
+}
+
+async function showJob(id) {
+  if (!document.getElementById("stage")) app.replaceChildren(fromTemplate("tpl-progress"));
+  let body;
+  try {
+    const res = await fetch(`api/jobs/${id}`);
+    body = await res.json();
+    if (res.status === 404) { forget(id); return showError("분석 결과를 찾을 수 없어요. 오래된 결과는 자동으로 지워져요."); }
+    if (!res.ok) throw new Error();
+  } catch {
+    pollTimer = setTimeout(() => showJob(id), 3000);
+    return setProgress("서버 응답을 기다리는 중…", 0.05);
+  }
+  if (body.state === "done") return renderResult(id, body);
+  if (body.state === "error") return showError(body.error);
+  const waiting = body.state === "queued" && body.queue_position > 0 ? ` (앞에 ${body.queue_position}개 대기)` : "";
+  setProgress(`${body.stage || "분석 중"}…${waiting}`, 0.05 + (body.progress || 0) * 0.95);
+  pollTimer = setTimeout(() => showJob(id), 1000);
+}
+
+function formatValue(m) {
+  const v = Number(m.value);
+  if (m.unit.startsWith("°")) return `${Math.round(v)}°`;
+  if (m.unit.startsWith("%")) return `${Math.round(v)}%`;
+  if (m.unit.startsWith("초")) return `${v > 0 ? "+" : ""}${v.toFixed(2)}초`;
+  if (m.unit.startsWith("몸통")) return `몸통 ×${v.toFixed(2)}`;
+  return `${v} ${m.unit}`;
+}
+
+function openViewer(src, caption) {
+  const d = document.getElementById("viewer");
+  document.getElementById("viewer-img").src = src;
+  document.getElementById("viewer-img").alt = caption;
+  document.getElementById("viewer-caption").textContent = caption;
+  d.showModal();
+}
+
+function renderResult(id, { report, coach }) {
+  const img = (name) => `api/jobs/${id}/images/${name}`;
+  const arm = report.hitting_arm === "right" ? "오른팔" : "왼팔";
+  const contactT = report.phases?.contact?.time_sec;
+
+  const frames = PHASES.filter(([k]) => report.images?.[k]).map(([k, label]) =>
+    el("button", { class: "frame", type: "button", onclick: () => openViewer(img(report.images[k]), label) },
+      el("img", { src: img(report.images[k]), alt: `${label} 장면`, loading: "lazy" }),
+      el("span", {}, label, report.phases?.[k]?.time_sec != null ? ` · ${report.phases[k].time_sec}초` : "")));
+
+  const fixes = coach.improvements.map((imp, i) =>
+    el("article", { class: `fix ${imp.confidence === "low" ? "low" : ""}` },
+      el("div", { class: "fix-head" },
+        el("span", { class: "num" }, i + 1),
+        el("h3", {}, imp.title, imp.confidence === "low" ? el("span", { class: "badge" }, "참고용") : null)),
+      el("p", {}, el("span", { class: "label" }, "지금"), imp.problem),
+      el("p", {}, el("span", { class: "label" }, "왜"), imp.why_it_matters),
+      el("div", { class: "cue" }, imp.how_to_fix),
+      el("details", { class: "drill" },
+        el("summary", {}, `연습 드릴: ${imp.drill.name} (${imp.drill.dose})`),
+        el("ol", {}, imp.drill.steps.map((s) => el("li", {}, s))),
+        el("a", { class: "btn yt", target: "_blank", rel: "noopener",
+          href: `https://www.youtube.com/results?search_query=${encodeURIComponent(imp.drill.youtube_search)}` },
+          "▶ 유튜브에서 드릴 영상 보기"))));
+
+  const metricRows = report.metrics.map((m) =>
+    el("tr", {},
+      el("th", {}, el("span", { class: `dot ${m.status}`, title: STATUS_TEXT[m.status] }), m.name,
+        m.confidence === "low" ? el("span", { class: "badge" }, "참고용") : null),
+      el("td", { class: "val" }, m.status === "unknown" || m.value === null ? "–" : formatValue(m)),
+      el("td", { class: "muted small" }, m.reference)));
+
+  const notes = [...(report.warnings || [])];
+
+  app.replaceChildren(
+    el("section", { class: "card summary" },
+      el("h2", {}, "코치 총평"),
+      el("p", {}, coach.summary),
+      el("div", { class: "meta" }, `때리는 팔: ${arm}`, contactT != null ? ` · 타점 ${contactT}초` : "")),
+
+    frames.length ? el("section", { class: "card" },
+      el("h2", {}, "동작 단계별 장면"),
+      el("p", { class: "muted small" }, "노란 선이 때리는 팔이에요. 누르면 크게 볼 수 있어요."),
+      el("div", { class: "frames" }, frames)) : null,
+
+    coach.strengths.length ? el("section", { class: "card" },
+      el("h2", {}, "👍 잘하고 있는 점"),
+      el("ul", { class: "strengths" }, coach.strengths.map((s) => el("li", {}, el("b", {}, s.title), s.detail)))) : null,
+
+    fixes.length ? el("section", { class: "card" }, el("h2", {}, "🎯 개선할 점"), fixes) : null,
+
+    el("section", { class: "card focus" }, el("h2", {}, "다음 연습 집중 포인트"), el("p", {}, coach.focus_next_session)),
+
+    el("section", { class: "card" },
+      el("h2", {}, "측정값"),
+      el("table", { class: "metrics" },
+        el("thead", {}, el("tr", {}, el("th", {}, "항목"), el("th", {}, "결과"), el("th", {}, "권장"))),
+        el("tbody", {}, metricRows))),
+
+    notes.length || coach.filming_tips.length ? el("section", { class: "card" },
+      el("h2", {}, "참고"),
+      notes.length ? el("ul", { class: "notes" }, notes.map((n) => el("li", {}, "⚠ ", n))) : null,
+      coach.filming_tips.length ? el("ul", { class: "notes camera", style: "margin-top:.5rem" },
+        coach.filming_tips.map((t) => el("li", {}, "📷 ", t))) : null) : null,
+
+    el("div", { class: "actions" }, el("a", { class: "btn", href: "#/" }, "새 영상 분석하기")),
+  );
+}
+
+// ---------- 시작 ----------
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+route();

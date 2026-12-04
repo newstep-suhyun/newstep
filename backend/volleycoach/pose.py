@@ -80,16 +80,33 @@ def ensure_model(model_dir: Path = DEFAULT_MODEL_DIR) -> Path:
     return path
 
 
-def read_frames(video_path: str | Path, max_side: int = 960):
-    """영상 프레임을 (BGR 이미지 리스트, fps)로 읽는다. 큰 영상은 축소."""
+MAX_SECONDS = 15.0     # 이보다 긴 영상은 앞부분만 분석 (메모리 보호)
+TARGET_FPS = 30.0      # 60fps 영상 등은 30fps 정도로 솎아서 분석
+
+
+def read_frames(video_path: str | Path, max_side: int = 960, max_seconds: float = MAX_SECONDS):
+    """영상 프레임을 (BGR 이미지 리스트, fps, 잘림 여부)로 읽는다. 큰 영상은 축소, 고프레임은 솎음."""
     cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
-        raise ValueError(f"영상을 열 수 없습니다: {video_path}")
-    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+        raise ValueError("영상을 열 수 없습니다. mp4/mov 형식인지 확인해 주세요.")
+    src_fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    if not (1 <= src_fps <= 1000):
+        src_fps = 30.0
+    step = max(1, round(src_fps / TARGET_FPS))
+    fps = src_fps / step
+    max_frames = int(max_seconds * fps)
     frames = []
+    i = 0
+    truncated = False
     while True:
         ok, frame = cap.read()
         if not ok:
+            break
+        i += 1
+        if (i - 1) % step:
+            continue
+        if len(frames) >= max_frames:
+            truncated = True
             break
         h, w = frame.shape[:2]
         scale = max_side / max(h, w)
@@ -98,8 +115,8 @@ def read_frames(video_path: str | Path, max_side: int = 960):
         frames.append(frame)
     cap.release()
     if not frames:
-        raise ValueError("영상에서 프레임을 읽지 못했습니다.")
-    return frames, float(fps)
+        raise ValueError("영상에서 프레임을 읽지 못했습니다. 다른 영상으로 시도해 주세요.")
+    return frames, float(fps), truncated
 
 
 def _interpolate_missing(arr: np.ndarray, detected: np.ndarray) -> np.ndarray:
@@ -127,7 +144,8 @@ def smooth(arr: np.ndarray, window: int = 5) -> np.ndarray:
     return res.reshape(arr.shape)
 
 
-def detect_people(frames: list[np.ndarray], fps: float, model_path: Path | None = None, max_people: int = 6):
+def detect_people(frames: list[np.ndarray], fps: float, model_path: Path | None = None, max_people: int = 6,
+                  on_progress=None):
     """프레임마다 인식된 사람들의 (좌표 33x2, visibility 33) 목록."""
     import mediapipe as mp
     from mediapipe.tasks.python import BaseOptions, vision
@@ -154,6 +172,8 @@ def detect_people(frames: list[np.ndarray], fps: float, model_path: Path | None 
                 vis = np.array([lm.visibility or 0.0 for lm in lms])
                 people.append((pts, vis))
             out.append(people)
+            if on_progress and (i % 10 == 0 or i == len(frames) - 1):
+                on_progress((i + 1) / len(frames))
     return out
 
 
@@ -249,6 +269,7 @@ def select_spiker(detections, fps: float, width: int, height: int) -> PoseSequen
                         width=width, height=height, offset=start, note=note)
 
 
-def extract_pose(frames: list[np.ndarray], fps: float, model_path: Path | None = None) -> PoseSequence:
+def extract_pose(frames: list[np.ndarray], fps: float, model_path: Path | None = None,
+                 on_progress=None) -> PoseSequence:
     h, w = frames[0].shape[:2]
-    return select_spiker(detect_people(frames, fps, model_path), fps, w, h)
+    return select_spiker(detect_people(frames, fps, model_path, on_progress=on_progress), fps, w, h)

@@ -49,3 +49,31 @@ python -m volleycoach 내_스파이크.mp4 -o out --coach claude   # AI 코치 (
   AI·네트워크·비용 없음. 같은 영상이면 항상 같은 결과. 부상 위험(착지)을 우선 지적.
 - **claude (선택, 유료)**: 측정값과 장면 이미지를 Claude에 보내 더 자연스러운 문장 생성.
 - 촬영 각도 때문에 불확실한 지적은 두 방식 모두 "참고용"으로 표시합니다.
+
+## 3단계: 웹앱 (Windows 브라우저 · 안드로이드)
+
+### Windows PC에서 실행
+1. [Python 3.11 이상](https://www.python.org/downloads/) 설치 (설치 화면에서 "Add python.exe to PATH" 체크)
+2. 이 저장소를 내려받고 명령 프롬프트(cmd)에서:
+   ```bat
+   cd newstep\backend
+   python -m venv .venv
+   .venv\Scripts\activate
+   pip install -r requirements.txt
+   python -m volleycoach.server
+   ```
+3. 브라우저에서 http://localhost:8000 접속 → 영상 올리기
+
+### 안드로이드 폰에서 쓰기
+- PC와 폰을 **같은 Wi-Fi**에 연결하고, 폰 브라우저에서 `http://<PC의 IP 주소>:8000` 접속
+  (PC IP는 cmd에서 `ipconfig` → "IPv4 주소"). Windows 방화벽이 물으면 "허용".
+- "영상 선택 또는 촬영"을 누르면 갤러리에서 고르거나 바로 촬영할 수 있습니다.
+
+### 구성
+- 서버 `volleycoach/server.py` (FastAPI): 업로드 → 백그라운드 분석(한 번에 하나) → 진행률·결과 API
+  - `POST /api/analyze` 영상 업로드(200MB 이하) · `GET /api/jobs/{id}` 진행/결과 · `GET /api/jobs/{id}/images/{name}` 장면 이미지
+  - 원본 영상은 분석이 끝나면 바로 삭제, 결과는 최근 50개만 보관 (`backend/data/`)
+  - 15초보다 긴 영상은 앞 15초만, 60fps 영상은 30fps로 솎아서 분석
+- 화면 `volleycoach/web/` (HTML/CSS/JS, 빌드 불필요, PWA): 업로드 → 진행 표시 → 결과(총평, 단계별 장면, 잘한 점,
+  개선점과 드릴·유튜브 링크, 다음 연습 포인트, 측정값, 촬영 팁), 최근 분석 기록
+- AI 코치를 쓰려면 `python -m volleycoach.server --coach claude` (실패하면 자동으로 무료 템플릿 코치 사용)

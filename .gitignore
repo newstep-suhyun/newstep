@@ -6,3 +6,4 @@ backend/models/
 out/
 *.mp4
 *.mov
+backend/data/

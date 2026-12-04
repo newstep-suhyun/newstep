@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>배구 스파이크 코치</title>
+  <meta name="theme-color" content="#14213d">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icon-192.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <a href="#/" class="brand"><img src="icon.svg" alt="" width="28" height="28"><span>스파이크 코치</span></a>
+  </header>
+
+  <main id="app" aria-live="polite"></main>
+
+  <template id="tpl-home">
+    <section class="hero">
+      <h1>스파이크 영상을 올리면<br>코치가 바로 피드백해 드려요</h1>
+      <p class="muted">잘하고 있는 점, 고칠 점, 연습 방법까지 알려 드립니다.</p>
+    </section>
+
+    <section class="card upload">
+      <label class="dropzone" id="dropzone">
+        <input type="file" id="file" accept="video/*" hidden>
+        <span class="dz-icon" aria-hidden="true">🎬</span>
+        <span class="dz-title">영상 선택 또는 촬영</span>
+        <span class="muted small">5~15초, 스파이크 한 번 · 200MB 이하</span>
+      </label>
+      <p class="error" id="upload-error" hidden></p>
+    </section>
+
+    <section class="card guide">
+      <h2>이렇게 찍으면 정확해요</h2>
+      <ul class="tips">
+        <li><b>옆에서</b> 네트와 나란한 방향, 5~10m 떨어져서</li>
+        <li><b>전신이</b> 발끝부터 손끝까지 화면에 들어오게</li>
+        <li><b>도움닫기부터 착지까지</b> 한 번의 스파이크</li>
+        <li><b>카메라 고정</b> 삼각대나 벤치 위에 세워서</li>
+      </ul>
+    </section>
+
+    <section class="card history" id="history" hidden>
+      <h2>최근 분석</h2>
+      <ul id="history-list"></ul>
+    </section>
+  </template>
+
+  <template id="tpl-progress">
+    <section class="card progress-card">
+      <h2 id="stage">업로드 중…</h2>
+      <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100"><div class="bar-fill" id="bar"></div></div>
+      <p class="muted small" id="progress-note">영상 길이에 따라 30초~2분 정도 걸려요. 이 화면을 닫아도 '최근 분석'에서 다시 볼 수 있어요.</p>
+      <p class="error" id="progress-error" hidden></p>
+      <a href="#/" class="btn ghost" id="progress-back" hidden>처음으로</a>
+    </section>
+  </template>
+
+  <dialog id="viewer">
+    <form method="dialog"><button class="close" aria-label="닫기">✕</button></form>
+    <img id="viewer-img" alt="">
+    <p id="viewer-caption"></p>
+  </dialog>
+
+  <script src="app.js"></script>
+</body>
+</html>
