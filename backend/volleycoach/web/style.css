@@ -134,3 +134,11 @@ dialog#viewer .close { position: absolute; right: .5rem; top: .5rem; background:
 .cand img { width: 100%; height: 170px; object-fit: contain; background: #0b1324; border-radius: 10px; }
 .cand-label { font-weight: 700; color: var(--navy); }
 .badge.rec { background: var(--yellow); color: #3b2600; }
+.manual-toggle { width: 100%; margin-top: 1rem; }
+.manual h3 { margin-top: 0; }
+.tap-stage { position: relative; margin: .6rem 0; border-radius: 12px; overflow: hidden; background: #0b1324; cursor: crosshair; touch-action: manipulation; }
+.tap-stage img { display: block; width: 100%; height: auto; user-select: none; -webkit-user-select: none; }
+.tap-dot { position: absolute; width: 34px; height: 34px; margin: -17px 0 0 -17px; border-radius: 50%; border: 4px solid var(--yellow); box-shadow: 0 0 0 3px rgba(0,0,0,.6), inset 0 0 0 3px rgba(0,0,0,.4); pointer-events: none; }
+.scene-nav { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
+.scene-nav .btn { min-width: 3.2rem; }
+.scene-time { font-weight: 600; color: var(--navy); font-variant-numeric: tabular-nums; }

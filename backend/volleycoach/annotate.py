@@ -112,6 +112,8 @@ def save_candidate_images(frames: list[np.ndarray], cands: list[dict], fps: floa
     """선수 고르기 화면용 이미지: 후보별 확대 사진(cand_1.jpg …)과 번호가 붙은 전체 장면(people.jpg)."""
     h, w = frames[0].shape[:2]
     info = []
+    if not cands:
+        return info
     for n, c in enumerate(cands, 1):
         t = c["track"]
         f = min(t, key=lambda k: abs(k - c["peak"]))          # 점프 최고점에 가장 가까운 인식 프레임
@@ -137,3 +139,16 @@ def save_candidate_images(frames: list[np.ndarray], cands: list[dict], fps: floa
         cv2.putText(img, str(n), (x0 + 7, max(16, y0 - 2) + 7), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (0, 0, 0), 2, cv2.LINE_AA)
     cv2.imwrite(str(out_dir / "people.jpg"), img, [cv2.IMWRITE_JPEG_QUALITY, 85])
     return info
+
+
+def save_scene_images(frames: list[np.ndarray], fps: float, out_dir: Path, count: int = 10) -> list[dict]:
+    """'직접 지정하기'용 장면 사진(scene_1.jpg …): 영상 전체에서 고르게 count장."""
+    idx = sorted(set(np.linspace(0, len(frames) - 1, min(count, len(frames))).astype(int).tolist()))
+    h, w = frames[0].shape[:2]
+    scale = min(1.0, 720 / max(h, w))
+    scenes = []
+    for n, i in enumerate(idx, 1):
+        img = cv2.resize(frames[i], (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA) if scale < 1 else frames[i]
+        cv2.imwrite(str(out_dir / f"scene_{n}.jpg"), img, [cv2.IMWRITE_JPEG_QUALITY, 78])
+        scenes.append({"image": f"scene_{n}.jpg", "frame": int(i), "time_sec": round(i / fps, 1)})
+    return scenes

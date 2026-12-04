@@ -23,15 +23,19 @@ def fake_find(video, out, on_progress=None):
     n = 3 if b"crowd" in data else 1
     for i in range(1, n + 1):
         (out / f"cand_{i}.jpg").write_bytes(b"jpg")
-    return [{"n": i, "image": f"cand_{i}.jpg", "time_sec": 1.0, "recommended": i == 1, "jump": 0.5} for i in range(1, n + 1)]
+    (out / "scene_1.jpg").write_bytes(b"jpg")
+    return {"candidates": [{"n": i, "image": f"cand_{i}.jpg", "time_sec": 1.0, "recommended": i == 1, "jump": 0.5}
+                           for i in range(1, n + 1)],
+            "scenes": [{"image": "scene_1.jpg", "frame": 12, "time_sec": 0.4}]}
 
 
-def fake_analyze(video, out, choice=0, chosen_by_user=False, on_progress=None):
+def fake_analyze(video, out, choice=0, chosen_by_user=False, on_progress=None, point=None):
     seq = make_spike(good=False)
     a = analyze_spike(seq)
     frames = [np.full((seq.height, seq.width, 3), 90, np.uint8) for _ in range(len(seq))]
     report = build_report(a, seq, save_keyframes(frames, seq, a, out))
     report["choice"] = choice
+    report["point"] = point
     (out / "report.json").write_text(json.dumps(report, ensure_ascii=False), "utf-8")
     on_progress and on_progress("완료", 1.0)
     return report
@@ -184,3 +188,18 @@ def test_choose_player_when_several_people(client, tmp_path):
     assert done["state"] == "done" and done["report"]["choice"] == 2
     assert not list((tmp_path / "jobs" / job).glob("input.*"))       # 분석 후 삭제
     assert client.post(f"/api/jobs/{job}/choose", json={"candidate": 0}).status_code == 409
+
+
+def test_pick_player_by_tapping_scene(client):
+    job = client.post("/api/analyze", files={"video": ("s.mp4", b"crowd", "video/mp4")}).json()["job_id"]
+    for _ in range(100):
+        body = client.get(f"/api/jobs/{job}").json()
+        if body["state"] == "choose":
+            break
+        time.sleep(0.05)
+    assert body["scenes"][0]["frame"] == 12
+    assert client.post(f"/api/jobs/{job}/choose", json={"frame": 99, "x": 0.5, "y": 0.5}).status_code == 400
+    assert client.post(f"/api/jobs/{job}/choose", json={"frame": 12, "x": 1.5, "y": 0.5}).status_code == 400
+    assert client.post(f"/api/jobs/{job}/choose", json={"frame": 12, "x": 0.25, "y": 0.6}).status_code == 200
+    done = wait(client, job)
+    assert done["state"] == "done" and done["report"]["point"] == [12, 0.25, 0.6]

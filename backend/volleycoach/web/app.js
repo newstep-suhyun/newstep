@@ -222,34 +222,50 @@ async function showJob(id) {
     return renderResult(id, { ...body, at: history().find((h) => h.id === id)?.at }, stored);
   }
   if (body.state === "error") return showError(body.error);
-  if (body.state === "choose") return renderChoose(id, body.candidates || []);
+  if (body.state === "choose") return renderChoose(id, body.candidates || [], body.scenes || []);
   const waiting = body.state === "queued" && body.queue_position > 0 ? ` (앞에 ${body.queue_position}개 대기)` : "";
   setProgress(`${body.stage || "분석 중"}…${waiting}`, 0.05 + (body.progress || 0) * 0.95);
   pollTimer = setTimeout(() => showJob(id).catch(handleError), 1000);
 }
 
 // ---------- 선수 고르기: 여러 명이 찍혔을 때 ----------
-function renderChoose(id, candidates) {
+async function sendChoice(id, payload) {
+  const { res, body } = await api(`api/jobs/${id}/choose`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error(body.error || "선택하지 못했어요. 다시 해 주세요.");
+  app.replaceChildren(fromTemplate("tpl-progress"));
+  setProgress("선택한 선수를 분석하는 중…", 0.86);
+  pollTimer = setTimeout(() => showJob(id).catch(handleError), 800);
+}
+
+function renderChoose(id, candidates, scenes) {
   const img = (name) => `api/jobs/${id}/images/${name}`;
   const err = el("p", { class: "error", hidden: true });
   const pick = async (n, button) => {
     document.querySelectorAll(".cand").forEach((b) => { b.disabled = true; });
     button.classList.add("picked");
     try {
-      const { res, body } = await api(`api/jobs/${id}/choose`, {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ candidate: n - 1 }),
-      });
-      if (!res.ok) throw new Error(body.error || "선택하지 못했어요. 다시 눌러 주세요.");
-      app.replaceChildren(fromTemplate("tpl-progress"));
-      setProgress("선택한 선수를 분석하는 중…", 0.86);
-      pollTimer = setTimeout(() => showJob(id).catch(handleError), 800);
+      await sendChoice(id, { candidate: n - 1 });
     } catch (e) {
       if (e instanceof NeedCode) return handleError(e);
       document.querySelectorAll(".cand").forEach((b) => { b.disabled = false; b.classList.remove("picked"); });
       err.textContent = e.message; err.hidden = false;
     }
   };
-  app.replaceChildren(
+  const manual = scenes.length ? renderManualPick(id, scenes) : null;
+  if (!candidates.length) {
+    return app.replaceChildren(el("section", { class: "card choose" },
+      el("h2", {}, "선수를 직접 지정해 주세요"),
+      el("p", { class: "muted small" }, "자동으로 선수를 찾지 못했어요. 장면을 넘겨 선수가 잘 보이는 장면에서 선수 몸을 눌러 주세요."),
+      manual));
+  }
+  const manualCard = manual ? el("section", { class: "card choose", hidden: true }, manual) : null;
+  const toggle = manual ? el("button", { class: "btn ghost manual-toggle", type: "button", onclick: () => {
+    manualCard.hidden = false; toggle.hidden = true;
+    manualCard.scrollIntoView({ behavior: "smooth", block: "start" });
+  } }, "원하는 선수가 없어요 → 직접 지정하기") : null;
+  app.replaceChildren(...[
     el("section", { class: "card choose" },
       el("h2", {}, "분석할 선수를 골라 주세요"),
       el("p", { class: "muted small" }, `영상에서 ${candidates.length}명을 찾았어요. 스파이크를 한 선수를 누르세요. `,
@@ -261,8 +277,53 @@ function renderChoose(id, candidates) {
           el("img", { src: img(c.image), alt: `${c.n}번 선수` }),
           el("span", { class: "cand-label" }, `${c.n}번`, c.recommended ? el("span", { class: "badge rec" }, "추천") : null),
           el("span", { class: "muted small" }, `${Number(c.time_sec).toFixed(1)}초에 점프`)))),
-      err),
-  );
+      err,
+      toggle),
+    manualCard,
+  ].filter(Boolean));
+}
+
+// 직접 지정: 장면을 넘기며 선수가 잘 보이는 장면에서 선수 몸을 누른다
+function renderManualPick(id, scenes) {
+  let k = Math.floor(scenes.length / 2), mark = null;
+  const picture = el("img", { alt: "장면", draggable: "false" });
+  const dot = el("span", { class: "tap-dot", hidden: true });
+  const time = el("span", { class: "scene-time" });
+  const go = el("button", { class: "btn", type: "button", disabled: true }, "이 선수 분석하기");
+  const err = el("p", { class: "error", hidden: true });
+  const show = () => {
+    picture.src = `api/jobs/${id}/images/${scenes[k].image}`;
+    time.textContent = `${k + 1} / ${scenes.length} 장면 · ${scenes[k].time_sec}초`;
+    mark = null; dot.hidden = true; go.disabled = true;
+  };
+  const stage = el("div", { class: "tap-stage", onclick: (e) => {
+    const r = picture.getBoundingClientRect();
+    const x = (e.clientX - r.left) / r.width, y = (e.clientY - r.top) / r.height;
+    if (x < 0 || x > 1 || y < 0 || y > 1) return;
+    mark = { x, y };
+    dot.style.left = `${x * 100}%`; dot.style.top = `${y * 100}%`; dot.hidden = false; go.disabled = false;
+  } }, picture, dot);
+  const step = (d) => { k = (k + d + scenes.length) % scenes.length; show(); };
+  go.addEventListener("click", async () => {
+    go.disabled = true; err.hidden = true;
+    try {
+      await sendChoice(id, { frame: scenes[k].frame, x: Number(mark.x.toFixed(4)), y: Number(mark.y.toFixed(4)) });
+    } catch (e) {
+      if (e instanceof NeedCode) return handleError(e);
+      go.disabled = false; err.textContent = e.message; err.hidden = false;
+    }
+  });
+  show();
+  return el("div", { class: "manual" },
+    el("h3", {}, "직접 지정하기"),
+    el("p", { class: "muted small" }, "① ◀ ▶ 로 장면을 넘겨 선수가 잘 보이는 장면을 고르고 ② 그 선수의 몸을 눌러 주세요."),
+    stage,
+    el("div", { class: "scene-nav" },
+      el("button", { class: "btn ghost", type: "button", onclick: () => step(-1), "aria-label": "이전 장면" }, "◀"),
+      time,
+      el("button", { class: "btn ghost", type: "button", onclick: () => step(1), "aria-label": "다음 장면" }, "▶")),
+    el("div", { class: "actions" }, go),
+    err);
 }
 
 function formatValue(m) {

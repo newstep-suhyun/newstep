@@ -6,8 +6,8 @@ import json
 import pickle
 from pathlib import Path
 
-from .annotate import save_candidate_images, save_keyframes
-from .pose import detect_people, rank_candidates, read_frames, sequence_for
+from .annotate import save_candidate_images, save_keyframes, save_scene_images
+from .pose import detect_people, rank_candidates, read_frames, sequence_for, track_from_point
 from .spike import analyze_spike
 
 
@@ -33,8 +33,11 @@ def build_report(analysis, seq, images: dict[str, str]) -> dict:
     return data
 
 
-def find_players(video_path: str | Path, out_dir: str | Path, on_progress=None) -> list[dict]:
-    """1단계: 영상 속 사람을 모두 인식하고 스파이커 후보를 고른다. 후보 정보(사진 포함)를 돌려준다."""
+def find_players(video_path: str | Path, out_dir: str | Path, on_progress=None) -> dict:
+    """1단계: 영상 속 사람을 모두 인식하고 스파이커 후보를 고른다.
+
+    {"candidates": 후보 정보(사진 포함), "scenes": 직접 지정용 장면 사진}을 돌려준다.
+    """
     def progress(stage: str, frac: float):
         if on_progress:
             on_progress(stage, frac)
@@ -47,15 +50,22 @@ def find_players(video_path: str | Path, out_dir: str | Path, on_progress=None) 
     detections = detect_people(frames, fps, on_progress=lambda f: progress("자세 인식 중", 0.05 + 0.75 * f))
     progress("선수 찾는 중", 0.82)
     h, w = frames[0].shape[:2]
-    cands = rank_candidates(detections, fps, w, h)
+    try:
+        cands = rank_candidates(detections, fps, w, h)
+    except ValueError:            # 자동으로 못 찾아도 사용자가 직접 지정할 수 있게 계속 진행
+        cands = []
     with (out_dir / "detections.pkl").open("wb") as f:
         pickle.dump({"detections": detections, "fps": fps, "truncated": truncated, "size": (w, h)}, f)
-    return save_candidate_images(frames, cands, fps, out_dir)
+    return {"candidates": save_candidate_images(frames, cands, fps, out_dir),
+            "scenes": save_scene_images(frames, fps, out_dir)}
 
 
 def analyze_player(video_path: str | Path, out_dir: str | Path, choice: int = 0, chosen_by_user: bool = False,
-                   on_progress=None) -> dict:
-    """2단계: 고른 선수(후보 번호 choice, 0부터)의 스파이크를 분석해 리포트와 이미지를 만든다."""
+                   on_progress=None, point: tuple[int, float, float] | None = None) -> dict:
+    """2단계: 고른 선수의 스파이크를 분석해 리포트와 이미지를 만든다.
+
+    choice: 후보 번호(0부터). point=(프레임, x비율, y비율)이면 그 위치를 누른 선수를 직접 따라가 분석한다.
+    """
     def progress(stage: str, frac: float):
         if on_progress:
             on_progress(stage, frac)
@@ -63,6 +73,20 @@ def analyze_player(video_path: str | Path, out_dir: str | Path, choice: int = 0,
     out_dir = Path(out_dir)
     with (out_dir / "detections.pkl").open("rb") as f:      # 이 서버가 1단계에서 직접 저장한 파일
         saved = pickle.load(f)
+    fps, (w, h) = saved["fps"], saved["size"]
+    frames, _, _ = read_frames(video_path)
+    if point is not None:
+        progress("선택한 선수 따라가는 중", 0.86)
+        f, x, y = point
+        cand = track_from_point(frames, fps, int(f), (x * w, y * h),
+                                on_progress=lambda r: progress("선택한 선수 따라가는 중", 0.86 + 0.08 * r))
+        seq = sequence_for(cand, fps, w, h, "직접 지정한 선수를 분석했습니다")
+    else:
+        seq = _candidate_sequence(saved, choice, chosen_by_user)
+    return _finish_report(seq, frames, saved["truncated"], out_dir, progress)
+
+
+def _candidate_sequence(saved: dict, choice: int, chosen_by_user: bool):
     fps, (w, h) = saved["fps"], saved["size"]
     cands = rank_candidates(saved["detections"], fps, w, h)
     if not 0 <= choice < len(cands):
@@ -73,13 +97,15 @@ def analyze_player(video_path: str | Path, out_dir: str | Path, choice: int = 0,
         prefix = f"{len(cands)}명 중 스파이커로 보이는 선수를 자동으로 골라 분석했습니다"
     else:
         prefix = ""
-    seq = sequence_for(cands[choice], fps, w, h, prefix)
-    progress("동작 분석 중", 0.88)
+    return sequence_for(cands[choice], fps, w, h, prefix)
+
+
+def _finish_report(seq, frames, truncated: bool, out_dir: Path, progress) -> dict:
+    progress("동작 분석 중", 0.95)
     analysis = analyze_spike(seq)
-    if saved["truncated"]:
+    if truncated:
         analysis.warnings.insert(0, "영상이 길어 앞 15초만 분석했습니다. 스파이크 한 번이 담긴 짧은 영상을 올려 주세요.")
-    progress("결과 이미지 만드는 중", 0.92)
-    frames, _, _ = read_frames(video_path)
+    progress("결과 이미지 만드는 중", 0.96)
     clip = frames[seq.offset:seq.offset + len(seq)]
     images = save_keyframes(clip, seq, analysis, out_dir)
     report = build_report(analysis, seq, images)

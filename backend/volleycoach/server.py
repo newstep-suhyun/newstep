@@ -109,34 +109,40 @@ class Jobs:
     def _run(self, job_id: str, video: Path):
         def step():
             self.write(job_id, state="running", stage="분석 시작", progress=0.01)
-            cands = find_players(video, self.dir(job_id) / "out", on_progress=self.progress(job_id))
-            if len(cands) > 1:           # 여러 명이면 사용자에게 선수를 고르게 한다
-                self.write(job_id, state="choose", stage="선수 선택", progress=0.85, candidates=cands)
+            found = find_players(video, self.dir(job_id) / "out", on_progress=self.progress(job_id))
+            if len(found["candidates"]) != 1:   # 여러 명이거나 못 찾으면 사용자에게 고르게(직접 지정) 한다
+                self.write(job_id, state="choose", stage="선수 선택", progress=0.85, **found)
                 return True
             self._finish(job_id, video, 0, chosen_by_user=False)
         self._safe(job_id, video, step)
 
-    def _finish(self, job_id: str, video: Path, choice: int, chosen_by_user: bool):
+    def _finish(self, job_id: str, video: Path, choice: int, chosen_by_user: bool, point=None):
         out = self.dir(job_id) / "out"
         self.write(job_id, state="running", stage="동작 분석 중", progress=0.86)
-        report = analyze_player(video, out, choice, chosen_by_user, on_progress=self.progress(job_id))
+        report = analyze_player(video, out, choice, chosen_by_user, on_progress=self.progress(job_id), point=point)
         self.write(job_id, stage="코치 피드백 작성 중", progress=0.97)
         coach = make_coach(report, out, self.coach)
         (out / "coach.json").write_text(json.dumps(coach, ensure_ascii=False, indent=2), encoding="utf-8")
         self.save_to_archive(job_id, out)
-        self.write(job_id, state="done", stage="완료", progress=1.0, candidates=None)
+        self.write(job_id, state="done", stage="완료", progress=1.0, candidates=None, scenes=None)
 
-    def choose(self, job_id: str, choice: int):
+    def choose(self, job_id: str, choice: int | None = None, point: tuple[int, float, float] | None = None):
         st = self.read(job_id)
         if not st or st.get("state") != "choose":
             raise HTTPException(409, "이미 분석 중이거나 끝난 작업입니다.")
-        if not 0 <= choice < len(st.get("candidates") or []):
+        if point is not None:
+            f, x, y = point
+            if f not in {sc["frame"] for sc in st.get("scenes") or []} or not (0 <= x <= 1 and 0 <= y <= 1):
+                raise HTTPException(400, "선수 위치가 올바르지 않습니다.")
+            choice = 0
+        elif choice is None or not 0 <= choice < len(st.get("candidates") or []):
             raise HTTPException(400, "선수 번호가 올바르지 않습니다.")
         video = next(self.dir(job_id).glob("input.*"), None)
         if video is None:
             raise HTTPException(404, "영상이 지워졌습니다. 다시 올려 주세요.")
-        self.write(job_id, state="queued", stage="대기 중", progress=0.86, choice=choice, created=time.time())
-        self.pool.submit(self._safe, job_id, video, lambda: self._finish(job_id, video, choice, chosen_by_user=True))
+        self.write(job_id, state="queued", stage="대기 중", progress=0.86, choice=choice, point=point, created=time.time())
+        self.pool.submit(self._safe, job_id, video,
+                         lambda: self._finish(job_id, video, choice, chosen_by_user=True, point=point))
 
     def result_dir(self, job_id: str) -> Path:
         out = self.dir(job_id) / "out"
@@ -337,6 +343,7 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
             body["queue_position"] = jobs.queue_position(job_id)
         if st["state"] == "choose":
             body["candidates"] = st.get("candidates") or []
+            body["scenes"] = st.get("scenes") or []
         if st["state"] == "done":
             out = jobs.result_dir(job_id)
             body["report"] = json.loads((out / "report.json").read_text("utf-8"))
@@ -344,10 +351,15 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
         return body
 
     @app.post("/api/jobs/{job_id}/choose")
-    def choose(request: Request, job_id: str, candidate: int = Body(..., embed=True)):
+    def choose(request: Request, job_id: str, candidate: int | None = Body(None), frame: int | None = Body(None),
+               x: float | None = Body(None), y: float | None = Body(None)):
+        """후보 번호(candidate, 0부터) 또는 장면 사진에서 누른 위치(frame, x, y 비율)로 선수를 정한다."""
         gate.check(request)
         check_id(job_id)
-        jobs.choose(job_id, candidate)
+        if frame is not None and x is not None and y is not None:
+            jobs.choose(job_id, point=(frame, x, y))
+        else:
+            jobs.choose(job_id, choice=candidate)
         return {"ok": True}
 
     @app.get("/api/jobs/{job_id}/images/{name}")
