@@ -135,6 +135,12 @@ def _finish_report(seq, frames, truncated: bool, out_dir: Path, progress, precis
         report["guess"] = guess_sequence(seq)
     except Exception:
         report["guess"] = None
+    try:                       # 다음 촬영 때 고칠 점
+        from .filming import check_filming
+
+        report["filming"] = check_filming(seq, report.get("view"))
+    except Exception:
+        report["filming"] = []
     progress("슬로우 영상 만드는 중", 0.98)
     try:
         report["motion"] = save_motion_video(clip, seq, analysis, out_dir)

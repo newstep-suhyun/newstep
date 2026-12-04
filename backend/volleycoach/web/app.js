@@ -5,27 +5,69 @@ const HISTORY_KEY = "spikecoach.history";
 // 기술별 안내. ready=false는 '준비 중'으로 보여 준다
 const SKILLS = {
   spike: { name: "스파이크", ready: true, hint: "5~15초, 스파이크 한 번 · 200MB 이하",
-    tips: [["옆에서", " 네트와 나란한 방향, 5~10m 떨어져서"], ["전신이", " 발끝부터 손끝까지 화면에 들어오게"],
-      ["도움닫기부터 착지까지", " 한 번의 스파이크"], ["카메라 고정", " 삼각대나 벤치 위에 세워서"]],
+    tips: [["사이드라인 밖, 때리는 팔 쪽에서", " 네트와 나란히 바라보게 (오른손잡이는 선수 오른쪽)"],
+      ["도움닫기 방향과 직각", " 선수가 화면을 가로질러 네트로 달려가게"],
+      ["전신과 머리 위 여유", " 발끝부터 점프해서 뻗은 손끝까지 화면에 들어오게"],
+      ["도움닫기부터 착지까지", " 한 번의 스파이크"]],
     span: "도움닫기부터 착지까지" },
   serve: { name: "서브", ready: true, hint: "5~15초, 서브 한 번 · 200MB 이하",
-    tips: [["옆에서", " 엔드라인과 나란한 방향, 서브하는 선수 옆 5~10m에서"],
-      ["전신과 공이", " 발끝부터 토스한 공 높이까지 화면에 들어오게"],
-      ["토스 전부터 팔로스루까지", " 한 번의 서브 (점프 서브는 착지까지)"], ["카메라 고정", " 삼각대나 벤치 위에 세워서"]],
+    tips: [["서브하는 선수 옆, 때리는 팔 쪽에서", " 엔드라인과 나란히 바라보게 (오른손잡이는 선수 오른쪽)"],
+      ["서브 방향과 직각", " 공이 화면을 가로질러 날아가게"],
+      ["전신과 토스 높이", " 발끝부터 토스한 공 높이까지 화면에 들어오게"],
+      ["토스 전부터 팔로스루까지", " 한 번의 서브 (점프 서브는 착지까지)"]],
     span: "토스부터 팔로스루까지" },
   receive: { name: "리시브·디그", ready: true, hint: "5~15초, 공 받기 한 번 · 200MB 이하",
-    tips: [["옆에서", " 공이 오는 방향과 직각인 옆쪽, 5~10m 떨어져서"], ["전신이", " 발끝부터 머리까지 화면에 들어오게"],
-      ["공이 오기 전부터 받은 뒤까지", " 준비 자세 → 받기 → 마무리 한 번"], ["카메라 고정", " 삼각대나 벤치 위에 세워서"]],
+    tips: [["선수의 바로 옆에서", " 공이 오는 방향과 직각으로 (정면·대각선은 무릎 각도가 틀려져요)"],
+      ["전신이", " 발끝부터 머리까지, 앞으로 뻗은 팔까지 화면에 들어오게"],
+      ["공이 오기 전부터 받은 뒤까지", " 준비 자세 → 받기 → 마무리 한 번"],
+      ["다른 선수가 가리지 않게", " 카메라와 선수 사이를 비워 두기"]],
     span: "준비 자세부터 마무리까지", arms: "노란 선이 두 팔(플랫폼)이에요." },
   block: { name: "블로킹", ready: true, hint: "5~15초, 블로킹 한 번 · 200MB 이하",
-    tips: [["옆에서", " 네트와 나란한 방향, 5~10m 떨어져서"], ["전신과 네트 위가", " 발끝부터 뻗은 손끝까지 화면에 들어오게"],
-      ["준비 자세부터 착지까지", " 한 번의 블로킹"], ["카메라 고정", " 삼각대나 벤치 위에 세워서"]],
+    tips: [["네트 기둥 바깥에서", " 네트를 따라 바라보게 (선수 옆모습)"],
+      ["전신과 네트 위", " 발끝부터 네트 위로 뻗은 손끝까지 화면에 들어오게"],
+      ["준비 자세부터 착지까지", " 한 번의 블로킹"],
+      ["네트 기둥·심판대가 가리지 않게", " 조금 비켜서 찍기"]],
     span: "준비 자세부터 착지까지", arms: "노란 선이 두 팔이에요." },
   toss: { name: "토스", ready: true, hint: "5~15초, 토스 한 번 · 200MB 이하",
-    tips: [["옆에서", " 토스를 보내는 방향과 나란한 옆쪽, 5~10m 떨어져서"], ["전신과 손 위가", " 발끝부터 머리 위 손끝까지 화면에 들어오게"],
-      ["공이 오기 전부터 보낸 뒤까지", " 준비 → 받기 → 팔 뻗기 한 번"], ["카메라 고정", " 삼각대나 벤치 위에 세워서"]],
+    tips: [["토스 방향과 직각인 옆쪽에서", " 공이 화면을 가로질러 날아가게 (세터 옆모습)"],
+      ["전신과 머리 위", " 발끝부터 머리 위로 뻗은 손끝까지 (가까이서 찍어 다리가 잘리지 않게)"],
+      ["공이 오기 전부터 보낸 뒤까지", " 준비 → 받기 → 팔 뻗기 한 번"],
+      ["카메라 고정", " 삼각대나 벤치 위에 세워서"]],
     span: "준비부터 팔 뻗기까지", arms: "노란 선이 두 팔이에요." },
 };
+// 모든 기술 공통 촬영 요령
+const COMMON_TIPS = [
+  ["카메라 높이는 허리~가슴(약 1m)", " 관중석처럼 위에서 내려다보면 무릎·팔 각도가 틀려져요"],
+  ["5~8m 거리, 가로 화면", " 선수가 화면 높이의 1/3~2/3 크기로"],
+  ["60fps 설정", " 휴대폰 카메라 설정에서 60fps로 찍으면 타점을 더 정확하게 잡아요"],
+  ["고정해서, 줌 없이", " 삼각대·벤치에 세우고 카메라를 따라 움직이지 않기"],
+  ["밝은 곳에서", " 창문(역광)을 등지지 않게"],
+];
+// 위에서 본 촬영 위치 그림. 좌표는 240x150 상자 기준
+const SHOT_PLAN = {
+  spike: { line: [20, 25, 220, 25, "네트"], player: [110, 105], move: [110, 140, 110, 55, "도움닫기"], cam: [215, 95] },
+  serve: { line: [20, 70, 220, 70, "엔드라인"], player: [100, 100], move: [100, 100, 100, 20, "서브 방향"], cam: [215, 100] },
+  receive: { line: [20, 15, 220, 15, "네트 쪽"], player: [150, 105], move: [150, 30, 150, 85, "공"], cam: [30, 105] },
+  block: { line: [40, 60, 200, 60, "네트"], player: [130, 75], move: null, cam: [15, 60], note: "제자리 점프" },
+  toss: { line: [20, 25, 220, 25, "네트"], player: [170, 45], move: [160, 45, 50, 45, "토스 방향"], cam: [170, 135] },
+};
+function shotPlan(k) {
+  const p = SHOT_PLAN[k]; if (!p) return null;
+  const [x1, y1, x2, y2, lab] = p.line, [px, py] = p.player, [cx, cy] = p.cam;
+  const mv = p.move ? `<line x1="${p.move[0]}" y1="${p.move[1]}" x2="${p.move[2]}" y2="${p.move[3]}" class="sp-move" marker-end="url(#sp-arr)"/>` +
+    `<text x="${(p.move[0] + p.move[2]) / 2 + 6}" y="${(p.move[1] + p.move[3]) / 2 - 4}" class="sp-t">${p.move[4]}</text>` : "";
+  const svg = `<svg viewBox="0 0 240 150" role="img" aria-label="위에서 본 촬영 위치">
+    <defs><marker id="sp-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" class="sp-head"/></marker></defs>
+    <line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" class="sp-line"/><text x="${x2}" y="${y1 - 5}" text-anchor="end" class="sp-t">${lab}</text>
+    ${mv}
+    <line x1="${cx}" y1="${cy}" x2="${px}" y2="${py}" class="sp-sight"/>
+    <circle cx="${px}" cy="${py}" r="8" class="sp-player"/><text x="${px}" y="${py + 22}" text-anchor="middle" class="sp-t">선수${p.note ? " · " + p.note : ""}</text>
+    <rect x="${cx - 9}" y="${cy - 7}" width="18" height="14" rx="3" class="sp-cam"/><text x="${cx}" y="${cy - 11}" text-anchor="middle" class="sp-t">📷</text>
+  </svg>`;
+  const box = el("figure", { class: "shot-plan" });
+  box.innerHTML = svg + `<figcaption>위에서 본 그림 · 점선이 카메라가 바라보는 방향(선수의 옆모습)</figcaption>`;
+  return box;
+}
 const SKILL_KEY = "spikecoach.skill";
 const PLAYER_KEY = "spikecoach.player";
 const COACH_KEY = "spikecoach.coachcode";
@@ -175,6 +217,8 @@ function renderSkillPicker() {
     document.getElementById("dz-hint").textContent = info.hint;
     document.getElementById("guide-title").textContent = `${info.name}, 이렇게 찍으면 정확해요`;
     document.getElementById("guide-tips").replaceChildren(...info.tips.map(([b, t]) => el("li", {}, el("b", {}, b), t)));
+    document.getElementById("guide-plan").replaceChildren(...[shotPlan(k)].filter(Boolean));
+    document.getElementById("guide-common").replaceChildren(...COMMON_TIPS.map(([b, t]) => el("li", {}, el("b", {}, b), t)));
   };
   box.replaceChildren(...Object.entries(SKILLS).map(([k, info]) =>
     el("button", { class: `chip ${info.ready ? "" : "soon"}`, type: "button", "data-k": k, disabled: !info.ready,
@@ -749,10 +793,12 @@ function renderResult(id, data, stored = false, shared = null) {
         el("thead", {}, el("tr", {}, el("th", {}, "항목"), el("th", {}, "결과"), el("th", {}, "권장"))),
         el("tbody", {}, metricRows))),
 
-    notes.length || coach.filming_tips.length ? el("section", { class: "card" },
+    filmingCard(report),
+
+    notes.length || (!report.filming && coach.filming_tips.length) ? el("section", { class: "card" },
       el("h2", {}, "참고"),
       notes.length ? el("ul", { class: "notes" }, notes.map((n) => el("li", {}, "⚠ ", n))) : null,
-      coach.filming_tips.length ? el("ul", { class: "notes camera", style: "margin-top:.5rem" },
+      !report.filming && coach.filming_tips.length ? el("ul", { class: "notes camera", style: "margin-top:.5rem" },
         coach.filming_tips.map((t) => el("li", {}, "📷 ", t))) : null) : null,
 
     shared || report.precise || data.can_reanalyze === false ? null : el("section", { class: "card reanalyze" },
@@ -764,6 +810,20 @@ function renderResult(id, data, stored = false, shared = null) {
       el("a", { class: "btn", href: "#/" }, shared ? "나도 영상 분석해 보기" : "새 영상 분석하기")),
   ].filter(Boolean));   // 빈 섹션(null)이 "null" 글자로 보이지 않게
   if (!shared) renderGrowth(id, data).catch(() => {});
+}
+
+// 이 영상이 분석하기 좋게 찍혔는지: 통과/고칠 점
+function filmingCard(report) {
+  const items = report.filming || [];
+  if (!items.length) return null;
+  const pass = items.filter((x) => x.ok).length;
+  return el("section", { class: "card filming" },
+    el("h2", {}, "📷 촬영 점검 ", el("span", { class: "muted small" }, `${pass}/${items.length} 통과`)),
+    el("p", { class: "muted small" }, pass === items.length
+      ? "분석하기 좋은 영상이에요. 다음에도 이렇게 찍어 주세요."
+      : "아래를 고쳐서 찍으면 다음 분석이 더 정확해져요. 가장 중요한 건 '선수의 옆모습'이에요."),
+    el("ul", { class: "film-list" }, items.map((x) =>
+      el("li", { class: x.ok ? "ok" : "bad" }, el("span", { class: "mark" }, x.ok ? "✓" : "!"), el("b", {}, x.label), " ", x.text))));
 }
 
 // ---------- 결과 공유: 링크를 받은 사람은 접속 코드 없이 이 결과만 볼 수 있다 ----------
@@ -973,7 +1033,7 @@ async function exportHtml(data, button) {
   try {
     const css = await fetch("style.css").then((r) => r.text()).catch(() => "");
     const page = app.cloneNode(true);
-    page.querySelectorAll(".actions, .saved, .motion, .reanalyze, .vote, .share, .shared-note, .guess").forEach((n) => n.remove());
+    page.querySelectorAll(".actions, .saved, .motion, .reanalyze, .vote, .share, .shared-note, .guess, .filming").forEach((n) => n.remove());
     for (const im of page.querySelectorAll("img")) {
       im.src = await toDataUrl(im.src);
       im.removeAttribute("loading");

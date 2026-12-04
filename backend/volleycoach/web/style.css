@@ -214,3 +214,23 @@ dialog#viewer .close { position: absolute; right: .5rem; top: .5rem; background:
 .share input { width: 100%; box-sizing: border-box; font: inherit; font-size: .85rem; padding: .6rem .7rem; border: 1px solid var(--line); border-radius: 10px; background: #f8faff; }
 .share-actions { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; justify-content: center; margin: .7rem 0 .2rem; }
 .share.busy { opacity: .6; pointer-events: none; }
+
+/* 촬영 위치 그림 */
+.shot-plan { margin: 0 0 .8rem; }
+.shot-plan svg { width: 100%; max-width: 340px; display: block; margin: 0 auto; background: color-mix(in srgb, var(--good) 8%, transparent); border-radius: 10px; }
+.shot-plan figcaption { text-align: center; font-size: .8rem; opacity: .7; margin-top: .3rem; }
+.sp-line { stroke: currentColor; stroke-width: 3; opacity: .55; }
+.sp-move { stroke: #f5a524; stroke-width: 2.5; }
+.sp-head { fill: #f5a524; }
+.sp-sight { stroke: currentColor; stroke-width: 1.5; stroke-dasharray: 5 4; opacity: .7; }
+.sp-player { fill: #f5a524; }
+.sp-cam { fill: currentColor; opacity: .85; }
+.sp-t { font-size: 10px; fill: currentColor; }
+.common-tips { margin-top: .8rem; }
+.common-tips summary { cursor: pointer; font-weight: 600; margin-bottom: .5rem; }
+/* 촬영 점검 */
+.film-list { list-style: none; margin: .4rem 0 0; padding: 0; display: grid; gap: .5rem; }
+.film-list li { padding-left: 1.7rem; position: relative; line-height: 1.5; }
+.film-list .mark { position: absolute; left: 0; width: 1.2rem; height: 1.2rem; border-radius: 50%; text-align: center; font-weight: 700; font-size: .8rem; line-height: 1.2rem; }
+.film-list li.ok .mark { background: var(--good); color: #fff; }
+.film-list li.bad .mark { background: #f5a524; color: #fff; }
