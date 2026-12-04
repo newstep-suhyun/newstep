@@ -80,7 +80,8 @@ async function saveLocal(id, body) {
   const motion = body.report.motion?.file;
   if (motion) {
     const r = await fetch(`api/jobs/${id}/media/${motion}`, { credentials: "same-origin" });
-    if (r.ok) images[motion] = await r.blob();
+    const blob = r.ok ? await r.blob() : null;
+    if (blob && blob.size > 1000 && (blob.type || "video/mp4").startsWith("video/")) images[motion] = blob;
   }
   const at = history().find((h) => h.id === id)?.at || Date.now();
   await idbDo("readwrite", (st) => st.put({ id, at, report: body.report, coach: body.coach, images }));
@@ -349,7 +350,7 @@ function renderManualPick(id, scenes) {
 // ---------- 슬로우 모션 + 장면별 코멘트 ----------
 const MOTION_PHASES = { load: "1. 도약 준비", takeoff: "2. 도약", contact: "3. 타점", landing: "4. 착지" };
 
-function renderMotion(report, coach, src) {
+function renderMotion(report, coach, src, serverSrc) {
   const m = report.motion;
   if (!m || !src) return null;
   const fixBy = {};
@@ -370,6 +371,16 @@ function renderMotion(report, coach, src) {
 
   const video = el("video", { src, playsinline: true, muted: true, preload: "auto" });
   video.muted = true;
+  const videoErr = el("p", { class: "error", hidden: true });
+  video.addEventListener("error", () => {
+    // 기기에 저장된 영상이 깨졌으면 서버에서 다시 받아 본다. 그래도 안 되면 이유를 보여 준다
+    if (serverSrc && video.src !== new URL(serverSrc, location.href).href) { video.src = serverSrc; video.load(); return; }
+    const code = video.error?.code;
+    videoErr.textContent = code === 4
+      ? "이 브라우저에서 영상을 열지 못했어요(형식 문제). 크롬이나 엣지 최신 버전에서 열어 주세요. [코드 4]"
+      : `영상을 불러오지 못했어요. 새로고침해 보세요. 오래된 결과면 서버에서 영상이 지워졌을 수 있어요. [코드 ${code ?? "?"}]`;
+    videoErr.hidden = false;
+  });
   const caption = el("div", { class: "caption" });
   const playBtn = el("button", { class: "btn", type: "button" }, "▶ 재생");
   const autoStop = el("input", { type: "checkbox", checked: true });
@@ -430,6 +441,7 @@ function renderMotion(report, coach, src) {
     el("h2", {}, "🎬 슬로우 모션"),
     el("p", { class: "muted small" }, `도움닫기부터 착지까지 ${m.duration}초 구간이에요. 장면 버튼을 누르면 그 순간으로 이동해요.`),
     el("div", { class: "player" }, video),
+    videoErr,
     el("div", { class: "chips" }, chips),
     el("div", { class: "motion-controls" }, playBtn,
       el("div", { class: "chips" }, speeds),
@@ -503,7 +515,8 @@ function renderResult(id, data, stored = false) {
         when ? ` · ${when}` : "", report.precise ? " · 🔍 고정밀" : "",
         stored ? el("span", { class: "saved" }, "✓ 이 기기에 저장됨") : null)),
 
-    renderMotion(report, coach, report.motion ? (blobUrls[report.motion.file] || `api/jobs/${id}/media/${report.motion.file}`) : null),
+    renderMotion(report, coach, report.motion ? (blobUrls[report.motion.file] || `api/jobs/${id}/media/${report.motion.file}`) : null,
+      report.motion ? `api/jobs/${id}/media/${report.motion.file}` : null),
 
     frames.length ? el("section", { class: "card" },
       el("h2", {}, "동작 단계별 장면"),
