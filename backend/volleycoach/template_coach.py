@@ -685,7 +685,7 @@ def template_feedback(report: dict, max_improvements: int = 3) -> CoachFeedback:
             title=rule.title, problem=problem, why_it_matters=rule.why, how_to_fix=rule.cue,
             drill=main.drill, related_metric=ms[0]["key"], confidence="low" if low else "high",
             cause=rule.cause.format(symptoms=symptoms), plan=list(rule.plan), videos=video_links(rule.search),
-            key=rule.key, covers=[m["key"] for m in ms],
+            key=rule.key, covers=[m["key"] for m in ms], check=rule.check, myth=rule.myth,
         )))
     covered = {k for _, imp in diag for k in imp.covers}
     # 2) 진단에 묶이지 않은 개별 항목

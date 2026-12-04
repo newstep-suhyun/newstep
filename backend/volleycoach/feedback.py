@@ -37,6 +37,8 @@ class Improvement(BaseModel):
     key: str = Field(default="", description="피드백·코치 지식과 연결하는 키(측정 항목 key 또는 진단 key)")
     coach_notes: list[str] = Field(default_factory=list, description="코치가 직접 남긴 전문 코멘트")
     covers: list[str] = Field(default_factory=list, description="이 진단이 함께 설명하는 측정 항목들")
+    check: str = Field(default="", description="혼자서 나아졌는지 확인하는 방법")
+    myth: str = Field(default="", description="흔히 하는 잘못된 교정")
 
 
 class CoachFeedback(BaseModel):

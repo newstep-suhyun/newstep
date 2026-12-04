@@ -632,6 +632,8 @@ function renderFix(id, imp, i, skill) {
     el("div", { class: "plan" },
       el("p", { class: "plan-title" }, "🏋 이렇게 훈련해 보세요", dose ? el("span", { class: "muted small" }, ` (${dose})`) : null),
       el("ol", {}, plan.map((st) => el("li", {}, st.replace(/^\d+단계:\s*/, ""))))),
+    imp.check ? el("p", { class: "check" }, el("span", { class: "label" }, "✔ 나아졌는지 확인하는 법"), imp.check) : null,
+    imp.myth ? el("p", { class: "myth" }, el("span", { class: "label" }, "⚠ 흔한 잘못된 교정"), imp.myth) : null,
     imp.coach_notes?.length ? el("div", { class: "coach-notes" },
       el("p", { class: "plan-title" }, "🧑‍🏫 코치 코멘트"), el("ul", {}, imp.coach_notes.map((n) => el("li", {}, n)))) : null,
     videoLinks(imp),
