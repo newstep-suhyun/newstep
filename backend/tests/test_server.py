@@ -52,9 +52,13 @@ def client(tmp_path, monkeypatch):
     return TestClient(server.create_app(data_dir=tmp_path))
 
 
-def wait(client, job_id):
+def wait(client, job_id, pick=True):
     for _ in range(100):
         body = client.get(f"/api/jobs/{job_id}").json()
+        if pick and body["state"] == "choose":           # 선수 선택 화면: 추천(0번) 선수 선택
+            assert body["candidates"] and body["scenes"]
+            client.post(f"/api/jobs/{job_id}/choose", json={"candidate": 0})
+            continue
         if body["state"] in ("done", "error"):
             return body
         time.sleep(0.05)

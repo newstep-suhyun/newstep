@@ -267,9 +267,11 @@ function renderChoose(id, candidates, scenes) {
   } }, "원하는 선수가 없어요 → 직접 지정하기") : null;
   app.replaceChildren(...[
     el("section", { class: "card choose" },
-      el("h2", {}, "분석할 선수를 골라 주세요"),
-      el("p", { class: "muted small" }, `영상에서 ${candidates.length}명을 찾았어요. 스파이크를 한 선수를 누르세요. `,
-        el("b", {}, "추천"), "은 점프와 팔 동작을 보고 고른 선수예요."),
+      el("h2", {}, candidates.length === 1 ? "이 선수를 분석할까요?" : "분석할 선수를 골라 주세요"),
+      candidates.length === 1
+        ? el("p", { class: "muted small" }, "맞으면 선수 사진을 누르세요. 다른 선수라면 아래 ", el("b", {}, "직접 지정하기"), "를 눌러 주세요.")
+        : el("p", { class: "muted small" }, `영상에서 ${candidates.length}명을 찾았어요. 스파이크를 한 선수를 누르세요. `,
+          el("b", {}, "추천"), "은 점프와 팔 동작을 보고 고른 선수예요."),
       el("button", { class: "overview", type: "button", onclick: () => openViewer(img("people.jpg"), "번호가 붙은 사람이 후보예요") },
         el("img", { src: img("people.jpg"), alt: "후보 선수 위치" })),
       el("div", { class: "cands" }, candidates.map((c) =>

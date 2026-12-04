@@ -110,10 +110,9 @@ class Jobs:
         def step():
             self.write(job_id, state="running", stage="분석 시작", progress=0.01)
             found = find_players(video, self.dir(job_id) / "out", on_progress=self.progress(job_id))
-            if len(found["candidates"]) != 1:   # 여러 명이거나 못 찾으면 사용자에게 고르게(직접 지정) 한다
-                self.write(job_id, state="choose", stage="선수 선택", progress=0.85, **found)
-                return True
-            self._finish(job_id, video, 0, chosen_by_user=False)
+            # 후보가 한 명이어도 엉뚱한 사람일 수 있으니 항상 확인받는다(추천 선수는 미리 표시)
+            self.write(job_id, state="choose", stage="선수 선택", progress=0.85, **found)
+            return True
         self._safe(job_id, video, step)
 
     def _finish(self, job_id: str, video: Path, choice: int, chosen_by_user: bool, point=None):
