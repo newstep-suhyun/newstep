@@ -164,3 +164,8 @@ dialog#viewer .close { position: absolute; right: .5rem; top: .5rem; background:
 .cap-fix { margin-top: .25rem; color: #7a4b00; font-weight: 700; font-size: .92rem; }
 
 .cap-hold { margin: 0 0 6px; color: var(--blue); font-weight: 600; font-size: 0.9rem; }
+
+.pick-title { margin: 0 0 8px; font-weight: 700; }
+.skills { margin-bottom: 14px; }
+.chip.soon { opacity: 0.45; cursor: not-allowed; }
+.chip.soon small { font-size: 0.72em; }

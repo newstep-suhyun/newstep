@@ -42,6 +42,8 @@ class Phases:
     peak: int | None = None      # 점프 최고점
     contact: int | None = None   # 타점(손목이 가장 높은 순간)
     landing: int | None = None   # 착지
+    toss: int | None = None      # (서브) 토스한 손이 가장 높은 순간
+    follow: int | None = None    # (서브) 팔로스루가 끝난 순간
 
     def to_dict(self) -> dict:
         return {k: v for k, v in asdict(self).items()}
@@ -54,19 +56,28 @@ class SpikeAnalysis:
     metrics: list[Metric]
     warnings: list[str] = field(default_factory=list)
     view: str = "side"                   # side / oblique / front_back
+    skill: str = "spike"
+    phase_order: list[tuple[str, str]] = field(default_factory=lambda: list(SPIKE_PHASES))
+    kind: str = ""                       # 세부 종류 (서브: float / jump)
 
     def to_dict(self, fps: float, offset: int = 0) -> dict:
         def t(i):
             return None if i is None else round((i + offset) / fps, 2)
 
         return {
-            "skill": "spike",
+            "skill": self.skill,
+            "kind": self.kind,
             "hitting_arm": self.hitting_arm,
             "view": self.view,
             "phases": {k: {"frame": v, "time_sec": t(v)} for k, v in self.phases.to_dict().items()},
+            "phase_order": [{"key": k, "label": label} for k, label in self.phase_order],
             "metrics": [m.to_dict() for m in self.metrics],
             "warnings": self.warnings,
         }
+
+
+# 결과 화면에 보여 줄 동작 단계 (키, 한국어 이름)
+SPIKE_PHASES = [("load", "도약 준비"), ("takeoff", "도약"), ("contact", "타점"), ("landing", "착지")]
 
 
 def _grade(value: float, good: tuple[float, float], ok: tuple[float, float]) -> str:

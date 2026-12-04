@@ -18,7 +18,7 @@ MODEL = "claude-opus-5-5"
 IMAGE_ORDER = ["load", "takeoff", "contact", "landing"]
 
 
-SYSTEM_PROMPT = """당신은 경험 많은 배구 공격(스파이크) 코치입니다. 중·고등학생과 생활체육 선수에게
+SYSTEM_PROMPT = """당신은 경험 많은 배구 기술(스파이크·서브 등) 코치입니다. 중·고등학생과 생활체육 선수에게
 한국어로, 존댓말로, 짧고 구체적으로 피드백합니다.
 
 입력으로 자세 인식 엔진이 측정한 리포트(JSON)와 동작 단계별 장면 이미지를 받습니다.
@@ -44,17 +44,18 @@ def _image_block(path: Path) -> dict:
 def build_messages(report: dict, image_dir: Path) -> list[dict]:
     content: list[dict] = []
     images = report.get("images", {})
-    labels = {"load": "도약 준비", "takeoff": "도약", "contact": "타점", "landing": "착지"}
-    for phase in IMAGE_ORDER:
+    order = [(p["key"], p["label"]) for p in report.get("phase_order") or []] or \
+        list(zip(IMAGE_ORDER, ["도약 준비", "도약", "타점", "착지"]))
+    for phase, label in order:
         name = images.get(phase)
         if name and (image_dir / name).exists():
-            content.append({"type": "text", "text": f"[장면: {labels[phase]}]"})
+            content.append({"type": "text", "text": f"[장면: {label}]"})
             content.append(_image_block(image_dir / name))
     slim = {k: v for k, v in report.items() if k not in ("images", "strengths", "improvements")}
     content.append({
         "type": "text",
         "text": "측정 리포트(JSON):\n" + json.dumps(slim, ensure_ascii=False, indent=1)
-                + "\n\n위 자료로 이 선수의 스파이크를 코칭해 주세요.",
+                + f"\n\n위 자료로 이 선수의 {report.get('skill_name') or '스파이크'}를 코칭해 주세요.",
     })
     return [{"role": "user", "content": content}]
 

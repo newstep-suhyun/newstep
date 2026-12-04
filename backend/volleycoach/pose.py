@@ -434,14 +434,33 @@ def track_from_point(frames: list[np.ndarray], fps: float, start: int, xy: tuple
     return dict(track=track, s0=s0, s1=s1, peak=s0 + peak, jump=jump)
 
 
-def sequence_for(cand: dict, fps: float, width: int, height: int, prefix: str = "") -> PoseSequence:
-    """후보 선수의 점프 앞뒤 구간(1.5초 전 ~ 1.2초 후)만 잘라 자세 시퀀스로 만든다."""
-    t, peak = cand["track"], cand["peak"]
-    start = max(cand["s0"], peak - int(1.5 * fps))
-    end = min(cand["s1"], peak + int(1.2 * fps))
+def arm_action_frame(cand: dict) -> int:
+    """손이 머리 위로 가장 높이 올라간 프레임(토스·타점 무렵). 점프 없는 서브의 구간을 잡는 기준."""
+    t = cand["track"]
+    pts, _, _ = _track_arrays(t, cand["s0"], cand["s1"])
+    sp = smooth(pts)
+    sh = (sp[:, LM["l_shoulder"]] + sp[:, LM["r_shoulder"]]) / 2
+    hip = (sp[:, LM["l_hip"]] + sp[:, LM["r_hip"]]) / 2
+    torso = np.maximum(np.linalg.norm(sh - hip, axis=1), 1.0)
+    wrist_y = np.minimum(sp[:, LM["l_wrist"], 1], sp[:, LM["r_wrist"], 1])
+    return cand["s0"] + int(np.argmax((sh[:, 1] - wrist_y) / torso))
+
+
+def sequence_for(cand: dict, fps: float, width: int, height: int, prefix: str = "", skill: str = "spike") -> PoseSequence:
+    """후보 선수의 동작 구간만 잘라 자세 시퀀스로 만든다.
+
+    스파이크: 점프 최고점 1.5초 전 ~ 1.2초 후. 서브: 손이 가장 높이 올라간 순간 2.2초 전 ~ 1.6초 후(토스~팔로스루).
+    """
+    t = cand["track"]
+    if skill == "serve":
+        center = arm_action_frame(cand)
+        start, end = max(cand["s0"], center - int(2.2 * fps)), min(cand["s1"], center + int(1.6 * fps))
+    else:
+        peak = cand["peak"]
+        start, end = max(cand["s0"], peak - int(1.5 * fps)), min(cand["s1"], peak + int(1.2 * fps))
     pts, vis, det = _track_arrays(t, start, end)
     note = f"{prefix} ({start / fps:.1f}~{end / fps:.1f}초 구간)." if prefix else ""
-    if cand["jump"] < 0.15:
+    if cand["jump"] < 0.15 and skill == "spike":
         note = (note + " 뚜렷한 점프를 찾지 못했습니다.").strip()
     return PoseSequence(points=smooth(pts), visibility=vis, detected=det, fps=fps,
                         width=width, height=height, offset=start, note=note)

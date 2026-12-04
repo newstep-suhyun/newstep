@@ -2,7 +2,26 @@
 
 const app = document.getElementById("app");
 const HISTORY_KEY = "spikecoach.history";
-const PHASES = [["load", "1. 도약 준비"], ["takeoff", "2. 도약"], ["contact", "3. 타점"], ["landing", "4. 착지"]];
+// 기술별 안내. ready=false는 '준비 중'으로 보여 준다
+const SKILLS = {
+  spike: { name: "스파이크", ready: true, hint: "5~15초, 스파이크 한 번 · 200MB 이하",
+    tips: [["옆에서", " 네트와 나란한 방향, 5~10m 떨어져서"], ["전신이", " 발끝부터 손끝까지 화면에 들어오게"],
+      ["도움닫기부터 착지까지", " 한 번의 스파이크"], ["카메라 고정", " 삼각대나 벤치 위에 세워서"]],
+    span: "도움닫기부터 착지까지" },
+  serve: { name: "서브", ready: true, hint: "5~15초, 서브 한 번 · 200MB 이하",
+    tips: [["옆에서", " 엔드라인과 나란한 방향, 서브하는 선수 옆 5~10m에서"],
+      ["전신과 공이", " 발끝부터 토스한 공 높이까지 화면에 들어오게"],
+      ["토스 전부터 팔로스루까지", " 한 번의 서브 (점프 서브는 착지까지)"], ["카메라 고정", " 삼각대나 벤치 위에 세워서"]],
+    span: "토스부터 팔로스루까지" },
+  receive: { name: "리시브·디그", ready: false },
+  block: { name: "블로킹", ready: false },
+  toss: { name: "토스", ready: false },
+};
+const SKILL_KEY = "spikecoach.skill";
+const skillOf = (k) => SKILLS[k] || SKILLS.spike;
+const SPIKE_ORDER = [{ key: "load", label: "도약 준비" }, { key: "takeoff", label: "도약" }, { key: "contact", label: "타점" }, { key: "landing", label: "착지" }];
+// 결과의 동작 단계 [키, "1. 이름"] (예전 결과에는 phase_order가 없어 스파이크 순서를 쓴다)
+const phasesOf = (report) => (report.phase_order || SPIKE_ORDER).map((p, i) => [p.key, `${i + 1}. ${p.label}`]);
 const STATUS_TEXT = { good: "좋음", ok: "보통", improve: "개선 필요", unknown: "측정 불가" };
 const KEEP_LOCAL = 30;   // 이 기기에 보관할 결과 수
 let pollTimer = null;
@@ -39,9 +58,10 @@ const fromTemplate = (id) => document.getElementById(id).content.cloneNode(true)
 function history() {
   try { return JSON.parse(localStorage.getItem(HISTORY_KEY)) || []; } catch { return []; }
 }
-function remember(id) {
+function remember(id, skill) {
+  const old = history().find((h) => h.id === id);
   const list = history().filter((h) => h.id !== id);
-  list.unshift({ id, at: Date.now() });
+  list.unshift({ id, at: old?.at || Date.now(), skill: skill || old?.skill || "spike" });
   for (const old of list.slice(KEEP_LOCAL)) localDel(old.id);
   localStorage.setItem(HISTORY_KEY, JSON.stringify(list.slice(0, KEEP_LOCAL)));
 }
@@ -125,8 +145,31 @@ function showLogin() {
 window.addEventListener("hashchange", route);
 
 // ---------- 첫 화면 ----------
+function currentSkill() {
+  const k = localStorage.getItem(SKILL_KEY);
+  return SKILLS[k]?.ready ? k : "spike";
+}
+
+// 기술 고르기: 고른 기술에 맞게 촬영 안내를 바꾼다
+function renderSkillPicker() {
+  const box = document.getElementById("skills");
+  const paint = () => {
+    const k = currentSkill(), info = SKILLS[k];
+    box.querySelectorAll(".chip").forEach((b) => b.classList.toggle("on", b.dataset.k === k));
+    document.getElementById("dz-hint").textContent = info.hint;
+    document.getElementById("guide-title").textContent = `${info.name}, 이렇게 찍으면 정확해요`;
+    document.getElementById("guide-tips").replaceChildren(...info.tips.map(([b, t]) => el("li", {}, el("b", {}, b), t)));
+  };
+  box.replaceChildren(...Object.entries(SKILLS).map(([k, info]) =>
+    el("button", { class: `chip ${info.ready ? "" : "soon"}`, type: "button", "data-k": k, disabled: !info.ready,
+      onclick: () => { localStorage.setItem(SKILL_KEY, k); paint(); } },
+      info.name, info.ready ? null : el("small", {}, " 준비 중"))));
+  paint();
+}
+
 function showHome() {
   app.replaceChildren(fromTemplate("tpl-home"));
+  renderSkillPicker();
   const input = document.getElementById("file");
   const zone = document.getElementById("dropzone");
   input.addEventListener("change", () => input.files[0] && upload(input.files[0]));
@@ -142,7 +185,7 @@ function showHome() {
     document.getElementById("history").hidden = false;
     document.getElementById("history-list").replaceChildren(...items.map((h) =>
       el("li", {}, el("a", { href: `#/job/${h.id}` },
-        el("span", {}, "스파이크 분석"),
+        el("span", {}, `${h.name || skillOf(h.skill).name} 분석`),
         el("span", { class: "muted small" }, new Date(h.at).toLocaleString("ko-KR", { dateStyle: "short", timeStyle: "short" }))))));
   }
 }
@@ -161,7 +204,7 @@ async function upload(file) {
     // 큰 영상도 올라가도록 4MB씩 나눠 보내고, 끊기면 받은 곳부터 이어서 보낸다
     let { res, body } = await api("api/uploads", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ filename: file.name || "video.mp4", size: file.size }),
+      body: JSON.stringify({ filename: file.name || "video.mp4", size: file.size, skill: currentSkill() }),
     });
     if (!res.ok) return showError(body.error || "업로드를 시작하지 못했어요.");
     const id = body.upload_id, chunk = body.chunk_size;
@@ -184,7 +227,7 @@ async function upload(file) {
     }
     ({ res, body } = await api(`api/uploads/${id}/complete`, { method: "POST" }));
     if (!res.ok) return showError(body.error || "업로드를 마치지 못했어요.");
-    remember(body.job_id);
+    remember(body.job_id, currentSkill());
     location.hash = `#/job/${body.job_id}`;
   } catch (e) { handleError(e); }
 }
@@ -227,12 +270,17 @@ async function showJob(id) {
     delete body.error;
     let stored = true;
     try { await saveLocal(id, body); } catch (e) { stored = false; console.warn("이 기기에 저장하지 못함", e); }
-    renderResult(id, { ...body, at: history().find((h) => h.id === id)?.at }, stored);
+    const list = history(), h = list.find((x) => x.id === id);
+    if (h && body.report?.skill_name && h.name !== body.report.skill_name) {     // 최근 분석 목록에 '플로터 서브' 등으로 표시
+      h.name = body.report.skill_name; h.skill = body.report.skill || h.skill;
+      localStorage.setItem(HISTORY_KEY, JSON.stringify(list));
+    }
+    renderResult(id, { ...body, at: h?.at }, stored);
     if (notice) app.prepend(el("p", { class: "error" }, `고정밀 다시 분석에 실패해 기존 결과를 보여 드려요. ${notice}`));
     return;
   }
   if (body.state === "error") return showError(body.error);
-  if (body.state === "choose") return renderChoose(id, body.candidates || [], body.scenes || [], body.error);
+  if (body.state === "choose") return renderChoose(id, body.candidates || [], body.scenes || [], body.error, body.skill);
   const waiting = body.state === "queued" && body.queue_position > 0 ? ` (앞에 ${body.queue_position}개 대기)` : "";
   setProgress(`${body.stage || "분석 중"}…${waiting}`, 0.05 + (body.progress || 0) * 0.95);
   pollTimer = setTimeout(() => showJob(id).catch(handleError), 1000);
@@ -250,7 +298,8 @@ async function sendChoice(id, payload) {
   pollTimer = setTimeout(() => showJob(id).catch(handleError), 800);
 }
 
-function renderChoose(id, candidates, scenes, failed) {
+function renderChoose(id, candidates, scenes, failed, skill) {
+  const sk = skillOf(skill);
   const img = (name) => `api/jobs/${id}/images/${name}`;
   const err = el("p", { class: "error", hidden: true });
   // 방금 고른 선수를 끝까지 따라가지 못했으면, 다시 고를 수 있게 이 화면으로 돌아온다
@@ -288,7 +337,7 @@ function renderChoose(id, candidates, scenes, failed) {
       failNote,
       candidates.length === 1
         ? el("p", { class: "muted small" }, "맞으면 선수 사진을 누르세요. 다른 선수라면 아래 ", el("b", {}, "직접 지정하기"), "를 눌러 주세요.")
-        : el("p", { class: "muted small" }, `영상에서 ${candidates.length}명을 찾았어요. 스파이크를 한 선수를 누르세요. `,
+        : el("p", { class: "muted small" }, `영상에서 ${candidates.length}명을 찾았어요. ${sk.name}를 한 선수를 누르세요. `,
           el("b", {}, "추천"), "은 점프와 팔 동작을 보고 고른 선수예요."),
       el("button", { class: "overview", type: "button", onclick: () => openViewer(img("people.jpg"), "번호가 붙은 사람이 후보예요") },
         el("img", { src: img("people.jpg"), alt: "후보 선수 위치" })),
@@ -348,14 +397,13 @@ function renderManualPick(id, scenes) {
 }
 
 // ---------- 슬로우 모션 + 장면별 코멘트 ----------
-const MOTION_PHASES = { load: "1. 도약 준비", takeoff: "2. 도약", contact: "3. 타점", landing: "4. 착지" };
 
 function renderMotion(report, coach, src, serverSrc) {
   const m = report.motion;
   if (!m || !src) return null;
   const fixBy = {};
   for (const imp of coach.improvements || []) if (imp.related_metric) fixBy[imp.related_metric] = imp.how_to_fix;
-  const cues = Object.entries(MOTION_PHASES)
+  const cues = phasesOf(report)
     .map(([k, label]) => ({ k, label, f: report.phases?.[k]?.frame }))
     .filter((c) => c.f != null && c.f < m.frames)
     .sort((a, b) => a.f - b.f)
@@ -460,7 +508,7 @@ function renderMotion(report, coach, src, serverSrc) {
 
   return el("section", { class: "card motion" },
     el("h2", {}, "🎬 슬로우 모션"),
-    el("p", { class: "muted small" }, `도움닫기부터 착지까지 ${m.duration}초 구간이에요. 장면 버튼을 누르면 그 순간으로 이동해요.`),
+    el("p", { class: "muted small" }, `${(report.skill === "serve" && report.kind === "jump") ? "토스부터 착지까지" : skillOf(report.skill).span || "동작"} ${m.duration}초 구간이에요. 장면 버튼을 누르면 그 순간으로 이동해요.`),
     el("div", { class: "player" }, video),
     videoErr,
     el("div", { class: "chips" }, chips),
@@ -499,7 +547,7 @@ function renderResult(id, data, stored = false) {
   const arm = report.hitting_arm === "right" ? "오른팔" : "왼팔";
   const contactT = report.phases?.contact?.time_sec;
 
-  const frames = PHASES.filter(([k]) => report.images?.[k]).map(([k, label]) =>
+  const frames = phasesOf(report).filter(([k]) => report.images?.[k]).map(([k, label]) =>
     el("button", { class: "frame", type: "button", onclick: () => openViewer(img(report.images[k]), label) },
       el("img", { src: img(report.images[k]), alt: `${label} 장면`, loading: "lazy" }),
       el("span", {}, label, report.phases?.[k]?.time_sec != null ? ` · ${report.phases[k].time_sec}초` : "")));
@@ -532,7 +580,7 @@ function renderResult(id, data, stored = false) {
     el("section", { class: "card summary" },
       el("h2", {}, "코치 총평"),
       el("p", {}, coach.summary),
-      el("div", { class: "meta" }, `때리는 팔: ${arm}`, contactT != null ? ` · 타점 ${contactT}초` : "",
+      el("div", { class: "meta" }, el("b", {}, report.skill_name || skillOf(report.skill).name), ` · 때리는 팔: ${arm}`, contactT != null ? ` · 타점 ${contactT}초` : "",
         when ? ` · ${when}` : "", report.precise ? " · 🔍 고정밀" : "",
         stored ? el("span", { class: "saved" }, "✓ 이 기기에 저장됨") : null)),
 
@@ -610,12 +658,13 @@ async function exportHtml(data, button) {
     }
     const d = new Date(data.at || Date.now());
     const pad = (n) => String(n).padStart(2, "0");
+    const name = data.report?.skill_name || skillOf(data.report?.skill).name;
     const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}`;
     const html = `<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8">` +
-      `<meta name="viewport" content="width=device-width, initial-scale=1"><title>스파이크 분석 ${stamp}</title>` +
-      `<style>${css}</style></head><body><header class="topbar"><span class="brand">스파이크 코치 · 분석 결과</span></header>` +
+      `<meta name="viewport" content="width=device-width, initial-scale=1"><title>${name} 분석 ${stamp}</title>` +
+      `<style>${css}</style></head><body><header class="topbar"><span class="brand">배구 코치 · ${name} 분석 결과</span></header>` +
       `<main>${page.innerHTML}</main></body></html>`;
-    const a = el("a", { href: URL.createObjectURL(new Blob([html], { type: "text/html" })), download: `spike-coach_${stamp}.html` });
+    const a = el("a", { href: URL.createObjectURL(new Blob([html], { type: "text/html" })), download: `volley-coach_${data.report?.skill || "spike"}_${stamp}.html` });
     document.body.append(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 10000);
   } catch (e) {

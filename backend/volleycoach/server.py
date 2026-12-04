@@ -25,6 +25,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from .report import analyze_player, find_players
+from .skills import DEFAULT as DEFAULT_SKILL, SKILLS
 
 WEB_DIR = Path(__file__).parent / "web"
 DATA_DIR = Path(os.environ.get("VOLLEYCOACH_DATA_DIR", Path(__file__).resolve().parent.parent / "data"))
@@ -85,8 +86,8 @@ class Jobs:
         waiting.sort()
         return next((i for i, (_, j) in enumerate(waiting) if j == job_id), -1)
 
-    def submit(self, job_id: str, video: Path):
-        self.write(job_id, state="queued", stage="대기 중", progress=0.0, created=time.time())
+    def submit(self, job_id: str, video: Path, skill: str = DEFAULT_SKILL):
+        self.write(job_id, state="queued", stage="대기 중", progress=0.0, skill=skill, created=time.time())
         self.pool.submit(self._run, job_id, video)
         self.cleanup()
 
@@ -128,7 +129,7 @@ class Jobs:
         out = self.dir(job_id) / "out"
         self.write(job_id, state="running", stage="동작 분석 중", progress=0.86)
         report = analyze_player(video, out, choice, chosen_by_user, on_progress=self.progress(job_id),
-                                point=point, precise=precise)
+                                point=point, precise=precise, skill=(self.read(job_id) or {}).get("skill") or DEFAULT_SKILL)
         self.write(job_id, stage="코치 피드백 작성 중", progress=0.97)
         coach = make_coach(report, out, self.coach)
         (out / "coach.json").write_text(json.dumps(coach, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -283,6 +284,10 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
         response.set_cookie(COOKIE, gate.token, max_age=30 * 86400, httponly=True, samesite="lax", secure=https)
         return {"ok": True}
 
+    def check_skill(skill: str):
+        if skill not in SKILLS:
+            raise HTTPException(400, "아직 분석할 수 없는 기술입니다.")
+
     def check_ext(filename: str) -> str:
         ext = Path(filename or "").suffix.lower()
         if ext not in ALLOWED_EXT:
@@ -291,8 +296,10 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
 
     # --- 나눠 올리기: 시작 → 조각들 → 완료 ---
     @app.post("/api/uploads")
-    def upload_start(request: Request, filename: str = Body(...), size: int = Body(...)):
+    def upload_start(request: Request, filename: str = Body(...), size: int = Body(...),
+                     skill: str = Body(DEFAULT_SKILL)):
         gate.check(request)
+        check_skill(skill)
         ext = check_ext(filename)
         if size <= 0:
             raise HTTPException(400, "빈 파일입니다.")
@@ -301,7 +308,7 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
         job_id = uuid.uuid4().hex
         jobs.dir(job_id).mkdir(parents=True)
         (jobs.dir(job_id) / "upload.part").touch()
-        jobs.write(job_id, state="uploading", size=size, ext=ext, created=time.time())
+        jobs.write(job_id, state="uploading", size=size, ext=ext, skill=skill, created=time.time())
         return {"upload_id": job_id, "chunk_size": 4 * 1024 * 1024}   # Firebase Hosting 경유 시 요청당 60초 제한 → 작은 조각
 
     @app.put("/api/uploads/{job_id}")
@@ -338,13 +345,14 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
         if part.stat().st_size != st["size"]:
             raise HTTPException(400, "영상이 끝까지 올라가지 않았습니다. 다시 올려 주세요.")
         video = part.rename(jobs.dir(job_id) / f"input{st['ext']}")
-        jobs.submit(job_id, video)
+        jobs.submit(job_id, video, st.get("skill") or DEFAULT_SKILL)
         return {"job_id": job_id}
 
     # --- 한 번에 올리기 (작은 파일, 테스트·명령줄용) ---
     @app.post("/api/analyze")
-    async def analyze(request: Request, video: UploadFile):
+    async def analyze(request: Request, video: UploadFile, skill: str = DEFAULT_SKILL):
         gate.check(request)
+        check_skill(skill)
         ext = check_ext(video.filename)
         job_id = uuid.uuid4().hex
         d = jobs.dir(job_id)
@@ -362,7 +370,7 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
         if size == 0:
             shutil.rmtree(d, ignore_errors=True)
             raise HTTPException(400, "빈 파일입니다.")
-        jobs.submit(job_id, path)
+        jobs.submit(job_id, path, skill)
         return {"job_id": job_id}
 
     @app.get("/api/jobs/{job_id}")
@@ -373,6 +381,7 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
         if st is None or st.get("state") == "uploading":
             raise HTTPException(404, "분석 결과를 찾을 수 없습니다.")
         body = {k: st.get(k) for k in ("state", "stage", "progress", "error")}
+        body["skill"] = st.get("skill") or DEFAULT_SKILL
         if st["state"] == "done":
             video = next(jobs.dir(job_id).glob("input.*"), None)
             body["can_reanalyze"] = bool(video and (jobs.dir(job_id) / "out" / "detections.pkl").exists())

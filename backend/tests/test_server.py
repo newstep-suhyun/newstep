@@ -29,7 +29,8 @@ def fake_find(video, out, on_progress=None):
             "scenes": [{"image": "scene_1.jpg", "frame": 12, "time_sec": 0.4}]}
 
 
-def fake_analyze(video, out, choice=0, chosen_by_user=False, on_progress=None, point=None, precise=False):
+def fake_analyze(video, out, choice=0, chosen_by_user=False, on_progress=None, point=None, precise=False,
+                 skill="spike"):
     if point and point[1] == 0.99 or (precise and point and point[1] == 0.77):   # 선수를 놓친 경우 흉내
         raise ValueError("선수를 충분히 따라가지 못했습니다.")
     seq = make_spike(good=False)
@@ -39,6 +40,7 @@ def fake_analyze(video, out, choice=0, chosen_by_user=False, on_progress=None, p
     report["choice"] = choice
     report["point"] = point
     report["precise"] = precise
+    report["skill"] = skill
     (out / "detections.pkl").write_bytes(b"x")
     (out / "motion.mp4").write_bytes(bytes(range(256)) * 4)
     report["motion"] = {"file": "motion.mp4", "fps": 30.0, "frames": 80, "duration": 2.67}
@@ -108,7 +110,7 @@ def test_rejects_non_video_and_bad_paths(client):
 
 def test_serves_web_app(client):
     r = client.get("/")
-    assert r.status_code == 200 and "스파이크 코치" in r.text
+    assert r.status_code == 200 and "배구 코치" in r.text
     assert client.get("/manifest.webmanifest").status_code == 200
 
 
@@ -294,3 +296,17 @@ def test_failed_precise_reanalysis_keeps_result(client):
     client.post(f"/api/jobs/{job}/reanalyze")
     st = _settle(client, job)
     assert st["state"] == "done" and "따라가지" in st["error"] and st["report"]["precise"] is False
+
+
+def test_skill_is_chosen_at_upload(client):
+    r = client.post("/api/uploads", json={"filename": "s.mp4", "size": 5, "skill": "serve"})
+    up = r.json()["upload_id"]
+    client.put(f"/api/uploads/{up}?offset=0", content=b"crowd")
+    job = client.post(f"/api/uploads/{up}/complete").json()["job_id"]
+    done = wait(client, job)
+    assert done["skill"] == "serve" and done["report"]["skill"] == "serve"
+
+
+def test_unknown_skill_rejected(client):
+    r = client.post("/api/uploads", json={"filename": "s.mp4", "size": 5, "skill": "dance"})
+    assert r.status_code == 400

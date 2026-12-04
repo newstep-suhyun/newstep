@@ -11,7 +11,13 @@ from .pose import LM, SKELETON, PoseSequence
 from .spike import SpikeAnalysis
 
 COLORS = {"good": (80, 175, 76), "ok": (0, 170, 255), "improve": (60, 60, 230), "unknown": (160, 160, 160)}
-PHASE_LABEL = {"load": "1 LOAD", "takeoff": "2 TAKEOFF", "contact": "3 CONTACT", "landing": "4 LANDING"}
+PHASE_EN = {"load": "LOAD", "takeoff": "TAKEOFF", "contact": "CONTACT", "landing": "LANDING",
+            "toss": "TOSS", "follow": "FOLLOW"}
+
+
+def phase_labels(analysis: SpikeAnalysis) -> dict[str, str]:
+    """이미지에 쓸 단계 이름(영문, 한글 글꼴이 없어도 보이게). 기술마다 단계가 다르다."""
+    return {k: f"{n} {PHASE_EN.get(k, k.upper())}" for n, (k, _) in enumerate(analysis.phase_order, 1)}
 
 # 지표별로 이미지에 표시할 관절(각도 꼭짓점)과 짧은 영문 라벨
 METRIC_DRAW = {
@@ -20,6 +26,10 @@ METRIC_DRAW = {
     "arm_reach": ("shoulder", "Arm"),
     "landing_knee": ("knee", "Knee"),
     "elbow_cocking": ("elbow", "Elbow lift"),
+    "serve_elbow_contact": ("elbow", "Elbow"),
+    "serve_arm_reach": ("shoulder", "Arm"),
+    "serve_elbow_cocking": ("elbow", "Elbow lift"),
+    "serve_landing_knee": ("knee", "Knee"),
 }
 
 
@@ -98,7 +108,8 @@ def save_keyframes(frames: list[np.ndarray], seq: PoseSequence, analysis: SpikeA
     out_dir.mkdir(parents=True, exist_ok=True)
     saved: dict[str, str] = {}
     tiles = []
-    for phase, label in PHASE_LABEL.items():
+    labels = phase_labels(analysis)
+    for phase, label in labels.items():
         i = getattr(analysis.phases, phase)
         if i is None:
             continue
@@ -109,7 +120,7 @@ def save_keyframes(frames: list[np.ndarray], seq: PoseSequence, analysis: SpikeA
         saved[phase] = path.name
         tiles.append(img)
     for m in analysis.metrics:
-        if m.frame is not None and m.frame not in [getattr(analysis.phases, p) for p in PHASE_LABEL]:
+        if m.frame is not None and m.frame not in [getattr(analysis.phases, p) for p in labels]:
             img = draw_frame(frames[m.frame], seq, m.frame, analysis, f"{m.key}  t={(m.frame + seq.offset) / seq.fps:.2f}s")
             path = out_dir / f"{m.key}.jpg"
             cv2.imwrite(str(path), img, [cv2.IMWRITE_JPEG_QUALITY, 90])

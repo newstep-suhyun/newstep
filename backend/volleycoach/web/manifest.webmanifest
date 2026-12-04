@@ -1,6 +1,6 @@
 {
-  "name": "배구 스파이크 코치",
-  "short_name": "스파이크 코치",
+  "name": "배구 코치",
+  "short_name": "배구 코치",
   "lang": "ko",
   "start_url": "./",
   "scope": "./",

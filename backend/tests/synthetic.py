@@ -78,3 +78,60 @@ def make_spike(good: bool = True, fps: float = 30.0, n: int = 66) -> PoseSequenc
             pts[i, LM[name]] = p
     return PoseSequence(points=pts, visibility=np.ones((n, 33)), detected=np.ones(n, bool),
                         fps=fps, width=1280, height=720)
+
+
+def make_serve(good: bool = True, jump: bool = False, fps: float = 30.0, n: int = 60) -> PoseSequence:
+    """가상 서브(오른손, +x 방향으로 서브). 프레임 12 토스, 24 타점.
+
+    good=False: 굽은 팔로 토스, 팔꿈치 처진 백스윙, 굽은 팔로 낮게 타격, 상체 뒤로 젖힘, 체중 이동 없음, 크게 휘두름.
+    jump=True: 타점 무렵 점프(도약 18, 최고점 24, 착지 31).
+    """
+    toss, contact = 12, 24
+    air = np.zeros(n)
+    knee = {0: 168, 15: 168, 17: 125, 19: 168, 31: 168, 34: 135, 40: 165, 59: 168} if jump else {0: 168, 59: 168}
+    if jump:
+        for i in range(18, 31):
+            u = (i - 18) / 12
+            air[i] = 90 * 4 * u * (1 - u)
+    knee_a = np.radians(_lerp_keys(knee, n))
+    hip_x = _lerp_keys({0: 400, toss: 410, contact: 470 if good else 410, 59: 480 if good else 410}, n)
+    if jump:
+        hip_x = _lerp_keys({0: 250, 18: 420, contact: 470, 59: 490}, n)
+    lean = 0.0 if good else -0.35          # 몸통 길이 대비 어깨가 뒤로 밀린 정도
+    if good:
+        toss_up = {0: 0.3, toss - 6: 1.6, toss: np.pi - 0.15, contact - 2: np.pi - 0.3, contact + 4: 0.6, 59: 0.2}
+        toss_fore = toss_up
+        # 백스윙은 천천히(토스~타점 4프레임 전), 스윙은 빠르게(4프레임)
+        hit_up = {0: 0.2, toss - 4: 0.4, contact - 4: np.pi + 0.7, contact: np.pi - 0.15, contact + 3: 2.3, 59: 1.0}
+        hit_fore = {0: 0.2, toss - 4: 0.4, contact - 4: 5.6, contact: np.pi - 0.15, contact + 3: 2.3, 59: 1.0}
+    else:
+        toss_up = {0: 0.3, toss: 2.0, contact: 1.0, 59: 0.2}
+        toss_fore = {0: 0.3, toss: 3.4, contact: 1.0, 59: 0.2}
+        hit_up = {0: 0.2, toss - 4: 0.4, contact - 4: 1.3, contact: 2.2, contact + 3: 0.6, contact + 5: 0.2, 59: 0.2}
+        hit_fore = {0: 0.2, toss - 4: 0.4, contact - 4: 3.1, contact: 2.9, contact + 3: 0.6, contact + 5: 0.2, 59: 0.2}
+    tu, tf, hu, hf = (_lerp_keys(k, n) for k in (toss_up, toss_fore, hit_up, hit_fore))
+    lean_t = _lerp_keys({0: 0, toss: lean * 0.5, contact: lean, 59: lean * 0.5}, n)
+
+    pts = np.zeros((n, 33, 2))
+    for i in range(n):
+        d = 2 * THIGH * np.sin(knee_a[i] / 2)
+        ankle = np.array([hip_x[i], GROUND - air[i]])
+        hip = ankle - [0, d]
+        knee_pt = (hip + ankle) / 2 + [THIGH * np.cos(knee_a[i] / 2), 0]
+        sh = hip - [-lean_t[i] * TORSO, TORSO]
+        r_el = sh + UPPER * _dir(hu[i])
+        r_wr = r_el + FORE * _dir(hf[i])
+        l_el = sh + UPPER * _dir(tu[i])
+        l_wr = l_el + FORE * _dir(tf[i])
+        J = {
+            "nose": sh + [15, -60],
+            "l_shoulder": sh, "r_shoulder": sh,
+            "l_elbow": l_el, "r_elbow": r_el, "l_wrist": l_wr, "r_wrist": r_wr,
+            "l_hip": hip, "r_hip": hip, "l_knee": knee_pt, "r_knee": knee_pt,
+            "l_ankle": ankle, "r_ankle": ankle,
+        }
+        for name, p in J.items():
+            pts[i, LM[name]] = p
+        pts[i, 7] = pts[i, 8] = sh + [-12, -55]          # 귀: 코보다 뒤(서브 방향 반대쪽)
+    return PoseSequence(points=pts, visibility=np.ones((n, 33)), detected=np.ones(n, bool),
+                        fps=fps, width=1280, height=720)

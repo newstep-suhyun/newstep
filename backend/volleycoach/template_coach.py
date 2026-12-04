@@ -152,10 +152,163 @@ LIBRARY: dict[str, Advice] = {
     ),
 }
 
+
+# ---------- 서브 ----------
+LIBRARY.update({
+    "serve_toss_arm": Advice(
+        title="팔을 펴서 일정하게 토스하기",
+        cues=["토스는 던지지 말고 팔을 편 채 '들어 올리기'",
+              "공이 손을 떠날 때 손바닥은 하늘로",
+              "토스한 팔은 공을 가리킨 채 잠깐 멈추기"],
+        why="서브 실수의 대부분은 토스에서 시작합니다. 팔을 편 채 어깨로 들어 올려야 공이 매번 같은 높이·위치로 갑니다.",
+        drill=_drill("토스만 10번 연속",
+                     ["서브 자세로 서서 때리지 않고 토스만 한다",
+                      "팔을 편 채 들어 올려, 공이 때리는 어깨 앞 위로 가게 한다",
+                      "공이 떨어지면 앞발 앞(한 뼘)에 떨어지는지 본다",
+                      "10번 중 8번 이상 같은 곳에 떨어지면 때리기로 넘어간다"],
+                     "3세트 × 10회", "배구 서브 토스 연습 방법"),
+        strength_title="일정한 토스 동작",
+        praise=["좋은 서브는 좋은 토스에서 나옵니다."],
+    ),
+    "serve_elbow_cocking": Advice(
+        title="백스윙 때 팔꿈치 높이 들기",
+        cues=["토스와 동시에 때리는 팔꿈치를 귀 높이로",
+              "활 당기듯 팔꿈치를 뒤로, 손은 머리 옆에",
+              "팔꿈치가 어깨 아래로 처지지 않게"],
+        why="팔꿈치가 처지면 공을 아래에서 밀어 치게 되어 서브가 뜨고 힘이 실리지 않습니다.",
+        drill=_drill("벽 보고 백스윙 멈추기",
+                     ["벽을 보고 서브 자세로 선다",
+                      "토스하는 팔을 위로 뻗고, 때리는 팔꿈치를 귀 높이로 뒤로 당긴다",
+                      "3초 멈춰 팔꿈치가 어깨보다 높은지 확인한다",
+                      "그 자세에서 공을 벽에 가볍게 쳐 본다"],
+                     "2세트 × 12회", "배구 서브 팔 스윙 백스윙 자세"),
+        strength_title="높은 백스윙",
+        praise=["빠르고 강한 스윙의 출발점입니다."],
+    ),
+    "serve_elbow_contact": Advice(
+        title="팔을 쭉 펴서 높은 타점",
+        cues=["팔을 끝까지 펴서 가장 높은 곳에서",
+              "손바닥 아랫부분으로 공 가운데를 '탁'",
+              "공을 기다리지 말고 올라가서 맞히기"],
+        why="팔이 굽은 채 치면 타점이 낮아져 네트에 걸리기 쉽고, 공에 힘이 제대로 전해지지 않습니다.",
+        drill=_drill("한 손 벽 서브",
+                     ["벽에서 4~5m 떨어져 선다",
+                      "토스 후 팔을 끝까지 펴서 손바닥으로 공 가운데를 맞힌다",
+                      "벽의 같은 높이(네트 높이보다 위)에 맞도록 반복한다"],
+                     "3세트 × 15회", "배구 플로터 서브 타점 연습"),
+        strength_title="높은 타점",
+        praise=["높은 타점은 서브를 네트 위로 낮고 빠르게 보내는 비결입니다."],
+    ),
+    "serve_arm_reach": Advice(
+        title="머리 앞 위에서 공 맞히기",
+        cues=["토스는 때리는 어깨 앞 위로",
+              "공이 떨어질 때까지 기다리지 않기",
+              "팔은 귀 옆으로 곧게"],
+        why="공이 몸 옆이나 뒤로 가면 팔이 기울어 타점이 낮아지고, 서브 방향이 매번 달라집니다.",
+        drill=_drill("토스 위치 표시 연습",
+                     ["앞발 앞 한 뼘 위치에 테이프나 수건을 놓는다",
+                      "토스한 공이 그 표시 위로 떨어지도록 토스만 반복한다",
+                      "잘 되면 같은 토스에서 팔을 편 채 때린다"],
+                     "3세트 × 10회", "배구 서브 토스 위치 타점"),
+        strength_title="좋은 타점 위치",
+        praise=["토스 위치가 안정적이라는 뜻입니다."],
+    ),
+    "serve_body_lean": Advice(
+        title="타점에서 몸을 공 뒤에, 체중은 앞으로",
+        cues=["때리는 순간 배꼽이 네트 쪽으로",
+              "상체를 뒤로 젖히지 말고 공 뒤에서",
+              "앞발로 체중을 옮기며 맞히기"],
+        why="상체가 뒤로 젖혀지면 공을 아래에서 퍼 올리게 되어 서브가 길게 나가고, 너무 숙이면 네트에 걸립니다.",
+        drill=_drill("스텝-히트 서브",
+                     ["뒷발에 체중을 두고 선다",
+                      "토스와 함께 앞발을 한 걸음 내딛는다",
+                      "앞발이 땅에 닿는 순간 체중을 앞으로 실으며 때린다",
+                      "때린 뒤 뒷발이 따라 나오는지 확인한다"],
+                     "3세트 × 10회", "배구 서브 체중 이동 스텝"),
+        strength_title="안정된 타점 자세",
+        praise=["공을 앞으로 곧게 보내기 좋은 자세입니다."],
+    ),
+    "serve_weight_shift": Advice(
+        title="체중을 앞으로 옮기며 치기",
+        cues=["토스와 함께 앞발 한 걸음",
+              "뒷발 → 앞발로 체중 넘기며 '탁'",
+              "팔이 아니라 몸으로 밀어 치기"],
+        why="체중을 앞으로 실어야 팔 힘을 덜 쓰고도 서브가 멀리, 낮고 빠르게 날아갑니다.",
+        drill=_drill("한 걸음 서브",
+                     ["엔드라인 뒤 한 걸음 떨어져 선다",
+                      "토스와 동시에 앞발을 내딛는다",
+                      "앞발에 체중이 실리는 순간 때린다",
+                      "서브 거리가 늘어나는지 확인한다"],
+                     "3세트 × 10회", "배구 플로터 서브 체중 이동"),
+        strength_title="체중 이동",
+        praise=["힘들이지 않고 멀리 보내는 비결입니다."],
+    ),
+    "serve_float_stop": Advice(
+        title="플로터는 짧게 끊어 치기",
+        cues=["맞히는 순간 손바닥 단단히, '탁' 멈추기",
+              "팔을 아래로 휘두르지 말고 앞으로만 살짝",
+              "공에 회전이 걸리지 않게 가운데를 정확히"],
+        why="플로터 서브는 회전이 없어야 공이 흔들리며 받기 어려워집니다. 팔을 크게 휘두르면 회전이 걸립니다.",
+        drill=_drill("무회전 확인 서브",
+                     ["공의 상표나 무늬가 잘 보이게 쥔다",
+                      "손바닥 아랫부분으로 공 가운데를 맞히고 팔을 바로 멈춘다",
+                      "날아가는 공의 무늬가 돌지 않는지 동료가 확인한다"],
+                     "3세트 × 10회", "배구 플로터 서브 무회전 치는 법"),
+        strength_title="플로터 끊어 치기",
+        praise=["흔들리는 플로터 서브의 핵심 동작입니다."],
+    ),
+    "serve_jump_height": Advice(
+        title="점프 서브 점프 높이 키우기",
+        cues=["토스를 높고 앞으로, 따라가서 위로 뛰기",
+              "마지막 두 스텝은 빠르고 낮게",
+              "팔 스윙과 점프를 한 박자에"],
+        why="높이 뛸수록 네트 위에서 내려꽂는 각도가 생겨 강한 서브를 넣을 수 있습니다.",
+        drill=_drill("토스 따라가기 점프",
+                     ["엔드라인 3~4m 뒤에서 높고 앞으로 토스한다",
+                      "스파이크처럼 3~4스텝 도움닫기로 따라간다",
+                      "때리지 말고 점프 최고점에서 두 손으로 공을 잡는다"],
+                     "3세트 × 8회", "배구 점프 서브 토스 도움닫기"),
+        strength_title="점프 높이",
+        praise=["높은 점프는 강한 점프 서브의 바탕입니다."],
+    ),
+    "serve_contact_timing": Advice(
+        title="점프 최고점에서 때리기",
+        cues=["토스 높이를 매번 같게",
+              "공이 꼭대기에서 내려올 때 출발",
+              "'올라가서-멈춘 순간' 때리기"],
+        why="최고점에서 쳐야 높은 타점과 강한 스윙을 함께 얻고, 서브가 네트에 덜 걸립니다.",
+        drill=_drill("토스-출발 타이밍 맞추기",
+                     ["같은 높이로 토스만 10번 해서 높이를 맞춘다",
+                      "토스가 꼭대기에 닿는 순간 출발 신호를 스스로 외친다",
+                      "점프 최고점에서 공을 잡아 타이밍을 확인한다"],
+                     "3세트 × 8회", "배구 점프 서브 타이밍"),
+        strength_title="타점 타이밍",
+        praise=["토스와 도움닫기가 잘 맞고 있습니다."],
+    ),
+    "serve_landing_knee": Advice(
+        title="점프 서브 뒤 부드러운 착지",
+        cues=["코트 안으로 두 발, 무릎 굽혀 '사뿐히'",
+              "발 앞쪽부터 닿기",
+              "착지 후 바로 수비 자세로"],
+        why="무릎을 편 채 착지하면 충격이 무릎과 발목에 그대로 전해져 부상 위험이 커집니다.",
+        drill=_drill("조용한 착지 연습",
+                     ["낮은 상자(20~30cm) 위에서 두 발로 내려온다",
+                      "발 앞쪽부터 닿으며 무릎과 엉덩이를 굽혀 2초 멈춘다",
+                      "익숙해지면 점프 서브 동작 뒤 같은 착지를 한다"],
+                     "2세트 × 10회", "배구 점프 착지 부상 예방 연습"),
+        strength_title="안전한 착지",
+        praise=["오래 운동하려면 가장 중요한 습관입니다."],
+    ),
+})
+
 DIRECTIONAL_CUES = {
     ("knee_load", "deep"): ["너무 깊게 앉지 말고 무릎 90~120°에서 바로 튕기기"],
     ("contact_timing", "early"): ["도움닫기 출발을 반 박자 늦게"],
     ("contact_timing", "late"): ["도움닫기 출발을 반 박자 빠르게"],
+    ("serve_contact_timing", "early"): ["토스를 조금 더 높게, 출발은 반 박자 늦게"],
+    ("serve_contact_timing", "late"): ["공이 꼭대기에 닿기 전에 출발"],
+    ("serve_body_lean", "back"): ["상체를 뒤로 젖히지 말고 공 뒤에서 앞으로"],
+    ("serve_body_lean", "forward"): ["너무 숙이지 말고 가슴을 펴고 높은 곳에서"],
 }
 
 SUMMARY_OPEN = [
@@ -166,11 +319,11 @@ SUMMARY_OPEN = [
 SUMMARY_FIX = [
     "지금 가장 먼저 다듬을 부분은 '{title}'입니다.",
     "다음 단계로 가려면 '{title}'에 집중해 보세요.",
-    "'{title}'만 고쳐도 공격이 한층 좋아질 거예요.",
+    "'{title}'만 고쳐도 {skill}가 한층 좋아질 거예요.",
 ]
 SUMMARY_ALL_GOOD = [
-    "큰 문제 없이 안정적인 스파이크입니다. 지금 동작을 유지하면서 반복 횟수를 늘려 보세요.",
-    "전체적으로 기본기가 잘 잡힌 스파이크입니다. 지금 감각을 꾸준히 반복하는 게 좋습니다.",
+    "큰 문제 없이 안정적인 {skill}입니다. 지금 동작을 유지하면서 반복 횟수를 늘려 보세요.",
+    "전체적으로 기본기가 잘 잡힌 {skill}입니다. 지금 감각을 꾸준히 반복하는 게 좋습니다.",
 ]
 FOCUS = [
     "다음 연습에서는 '{cue}' 한 가지만 생각하며 10번 이상 반복해 보세요.",
@@ -186,18 +339,21 @@ def _seed(report: dict) -> int:
 def _direction(m: dict) -> str | None:
     if m["key"] == "knee_load" and m["value"] is not None and m["value"] < 90:
         return "deep"
-    if m["key"] == "contact_timing" and m["value"] is not None:
+    if m["key"] in ("contact_timing", "serve_contact_timing") and m["value"] is not None:
         return "early" if m["value"] < 0 else "late"
+    if m["key"] == "serve_body_lean" and m["value"] is not None:
+        return "back" if m["value"] < 0 else "forward"
     return None
 
 
 def _order(m: dict) -> tuple:
-    injury_first = 0 if (m["key"] == "landing_knee" and m["confidence"] == "high") else 1
+    injury_first = 0 if (m["key"] in ("landing_knee", "serve_landing_knee") and m["confidence"] == "high") else 1
     return (m["confidence"] == "low", m["status"] != "improve", injury_first, m.get("priority", 5))
 
 
 def template_feedback(report: dict, max_improvements: int = 3) -> CoachFeedback:
     rng = random.Random(_seed(report))
+    skill = report.get("skill_name") or "스파이크"
     metrics = [m for m in report.get("metrics", []) if m["key"] in LIBRARY]
 
     strengths = []
@@ -231,22 +387,26 @@ def template_feedback(report: dict, max_improvements: int = 3) -> CoachFeedback:
         focus = f"옆에서 찍은 영상으로 다시 분석해 보세요. 그 전에 연습한다면 '{improvements[0].how_to_fix}'를 의식해 보세요."
     elif improvements:
         summary = rng.choice(SUMMARY_OPEN).format(good=len(strengths), total=total) if strengths else ""
-        summary = (summary + " " + rng.choice(SUMMARY_FIX).format(title=improvements[0].title)).strip()
+        summary = (summary + " " + rng.choice(SUMMARY_FIX).format(title=improvements[0].title, skill=skill)).strip()
         focus = rng.choice(FOCUS).format(cue=improvements[0].how_to_fix)
     else:
-        summary = rng.choice(SUMMARY_ALL_GOOD)
-        focus = "지금 동작을 유지하면서 다양한 토스 높이와 위치에서 같은 자세가 나오는지 연습해 보세요."
+        summary = rng.choice(SUMMARY_ALL_GOOD).format(skill=skill)
+        focus = ("지금 동작을 유지하면서 코트의 여러 곳(왼쪽·가운데·오른쪽 뒤)을 노려 같은 자세가 나오는지 연습해 보세요."
+                 if report.get("skill") == "serve" else
+                 "지금 동작을 유지하면서 다양한 토스 높이와 위치에서 같은 자세가 나오는지 연습해 보세요.")
     if report.get("view", "side") != "side" and "측면" not in summary:
         summary += " 이번 영상은 측면이 아닌 방향에서 찍혀 일부 판단은 참고용입니다."
 
     tips = []
     if report.get("view", "side") != "side":
-        tips.append("네트와 나란한 옆쪽, 5~10m 떨어진 곳에서 찍으면 각도를 정확히 잴 수 있습니다.")
+        tips.append("선수 옆쪽(서브는 엔드라인과 나란히, 공격은 네트와 나란히) 5~10m 떨어진 곳에서 찍으면 "
+                    "각도를 정확히 잴 수 있습니다.")
     if report.get("video", {}).get("detection_rate", 1) < 0.6:
         tips.append("선수 전신(발 포함)이 화면에 크게 나오도록 찍어 주세요.")
     if any(m["key"] == "jump_height" and m["status"] == "unknown" for m in report.get("metrics", [])):
         tips.append("카메라를 고정하고, 선수가 화면 안쪽이 아니라 옆으로 지나가도록 찍으면 점프 높이를 잴 수 있습니다.")
-    if report.get("phases", {}).get("landing", {}).get("frame") is None:
+    has_landing = any(p.get("key") == "landing" for p in report.get("phase_order") or [{"key": "landing"}])
+    if has_landing and report.get("phases", {}).get("landing", {}).get("frame") is None:
         tips.append("착지까지 영상에 담아 주세요.")
 
     return CoachFeedback(summary=summary, strengths=strengths, improvements=improvements,
