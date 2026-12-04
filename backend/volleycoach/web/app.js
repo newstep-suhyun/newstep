@@ -384,13 +384,15 @@ function renderMotion(report, coach, src, serverSrc) {
   const caption = el("div", { class: "caption" });
   const playBtn = el("button", { class: "btn", type: "button" }, "▶ 재생");
   const autoStop = el("input", { type: "checkbox", checked: true });
-  let speed = 0.5, current = null, lastT = 0, resumeTimer = null;
+  let speed = 0.5, current = null, lastT = 0, resumeTimer = null, playFrom = 0, playErr = "", holding = false, playId = 0;
 
-  const showCue = (c) => {
+  const showCue = (c, hold = 0) => {
     current = c;
+    holding = hold > 0;
     chips.forEach((b) => b.classList.toggle("on", b.dataset.k === c?.k));
     if (!c) { caption.replaceChildren(el("p", { class: "muted" }, "▶ 재생을 누르면 느리게 보면서 장면마다 코멘트를 보여 드려요.")); return; }
     caption.replaceChildren(
+      hold ? el("p", { class: "cap-hold" }, `⏸ 장면 설명 중 — ${Math.round(hold / 1000)}초 뒤 이어서 재생해요`) : "",
       el("b", { class: "cap-title" }, c.label),
       c.items.length ? el("ul", {}, c.items.map((mt) => el("li", {},
         el("span", { class: `dot ${mt.status}` }), el("b", {}, mt.name), ` ${formatValue(mt)} · ${STATUS_TEXT[mt.status]}`,
@@ -400,6 +402,7 @@ function renderMotion(report, coach, src, serverSrc) {
         : el("p", { class: "muted small" }, "이 장면에서 잰 항목은 없어요. 자세를 눈으로 확인해 보세요."));
   };
   const seek = (c) => {
+    playId++;
     clearTimeout(resumeTimer);
     video.pause();
     video.currentTime = c.t + tol / 2;
@@ -414,25 +417,43 @@ function renderMotion(report, coach, src, serverSrc) {
 
   video.addEventListener("loadedmetadata", () => { video.playbackRate = speed; });
   video.addEventListener("play", () => { playBtn.textContent = "❚❚ 멈춤"; });
-  video.addEventListener("pause", () => { playBtn.textContent = "▶ 재생"; });
+  video.addEventListener("pause", () => { playBtn.textContent = holding ? "▶ 이어서 재생" : "▶ 재생"; });
   video.addEventListener("ended", () => { playBtn.textContent = "↺ 다시 보기"; });
   video.addEventListener("timeupdate", () => {
     const t = video.currentTime;
     const crossed = cues.find((c) => lastT < c.t - tol && c.t - tol <= t);
     const active = [...cues].reverse().find((c) => c.t - tol <= t) || null;
     if (active !== current) showCue(active);
-    if (crossed && autoStop.checked && !video.paused) {    // 중요한 장면에서 잠깐 멈춰 코멘트를 읽게 한다
+    // 중요한 장면에서 잠깐 멈춰 코멘트를 읽게 한다(재생을 누르자마자 멈추면 고장 같아 보이니 시작 직후는 건너뜀)
+    if (crossed && autoStop.checked && !video.paused && crossed.t - playFrom > 0.3) {
+      const wait = crossed.items.length ? 3000 : 1200;
       video.pause();
       video.currentTime = crossed.t + tol / 2;
-      showCue(crossed);
-      resumeTimer = setTimeout(() => video.play().catch(() => {}), crossed.items.length ? 2800 : 1200);
+      showCue(crossed, wait);
+      playBtn.textContent = "▶ 이어서 재생";
+      resumeTimer = setTimeout(() => play(), wait);
     }
     lastT = t;
   });
-  playBtn.addEventListener("click", () => {
+  const play = () => {
     clearTimeout(resumeTimer);
+    const id = ++playId;
+    videoErr.hidden = true;
+    playFrom = video.currentTime;
+    video.playbackRate = speed;
+    playErr = "";
+    video.play().catch((e) => { playErr = `${e.name}: ${e.message}`; });
+    // 눌렀는데 영상이 움직이지 않으면 이유를 화면에 보여 준다(원인을 찾기 위한 정보)
+    setTimeout(() => {
+      if (id !== playId || video.currentTime > playFrom + 0.01 || holding || video.ended) return;
+      videoErr.textContent = `재생이 시작되지 않았어요. 새로고침(Ctrl+Shift+R) 후 다시 눌러 보세요. ` +
+        `[상태 ${video.paused ? "멈춤" : "재생"}/${video.readyState}/${video.networkState}${video.error ? `/오류${video.error.code}` : ""}${playErr ? ` · ${playErr}` : ""}]`;
+      videoErr.hidden = false;
+    }, 2000);
+  };
+  playBtn.addEventListener("click", () => {
     if (video.ended) { video.currentTime = 0; lastT = 0; }
-    if (video.paused) { video.playbackRate = speed; video.play().catch(() => {}); } else video.pause();
+    if (video.paused) play(); else { playId++; clearTimeout(resumeTimer); video.pause(); showCue(current); }
   });
   video.addEventListener("click", () => playBtn.click());
   showCue(null);
