@@ -301,6 +301,109 @@ LIBRARY.update({
     ),
 })
 
+# ---------- 리시브·디그 ----------
+LIBRARY.update({
+    "receive_ready_knee": Advice(
+        title="낮고 가벼운 준비 자세",
+        cues=["무릎 살짝 굽히고 발 앞쪽에 체중",
+              "발은 어깨너비보다 조금 넓게, 뒤꿈치 살짝 들기",
+              "공이 오기 전부터 '언제든 출발' 자세"],
+        why="준비 자세가 높으면 공이 왔을 때 첫발이 늦고, 너무 낮으면 오히려 움직이기 어렵습니다.",
+        drill=_drill("준비 자세 → 사이드 스텝",
+                     ["무릎을 가볍게 굽힌 준비 자세로 선다",
+                      "코치나 동료가 가리키는 방향(왼쪽·오른쪽·앞)으로 두 스텝 이동한다",
+                      "멈출 때 다시 같은 높이의 준비 자세를 만든다",
+                      "머리 높이가 오르내리지 않게 한다"],
+                     "3세트 × 30초", "배구 리시브 준비 자세 풋워크"),
+        strength_title="준비 자세",
+        praise=["좋은 리시브는 좋은 준비 자세에서 시작합니다."],
+    ),
+    "receive_contact_knee": Advice(
+        title="몸을 낮춰 공 밑으로 들어가기",
+        cues=["팔보다 발이 먼저, 공 밑으로",
+              "무릎 굽혀 공보다 몸을 낮게",
+              "엉덩이를 뒤로 빼고 앉듯이 받기"],
+        why="몸이 높은 채 팔만 내밀면 공이 팔에 튕겨 원하는 곳으로 가지 않습니다. 발로 먼저 공 밑에 들어가야 합니다.",
+        drill=_drill("벽 앞 낮은 자세 패스",
+                     ["벽에서 2m 떨어져 무릎을 굽혀 앉듯이 선다",
+                      "공을 벽에 언더핸드로 보내고, 돌아오는 공을 같은 낮은 자세로 계속 받는다",
+                      "자세가 올라오면 멈추고 다시 낮춘다"],
+                     "3세트 × 20회", "배구 언더핸드 패스 낮은 자세 연습"),
+        strength_title="낮은 자세로 받기",
+        praise=["공 밑으로 들어가는 습관이 잘 잡혀 있습니다."],
+    ),
+    "receive_platform": Advice(
+        title="두 팔을 쭉 펴서 평평한 면 만들기",
+        cues=["엄지 나란히, 팔꿈치는 안으로 모아 쭉",
+              "팔은 하나의 판자처럼",
+              "손목 위 팔뚝 넓은 면에 맞히기"],
+        why="팔꿈치가 굽으면 공이 맞는 면이 울퉁불퉁해져 공이 어디로 갈지 알 수 없습니다.",
+        drill=_drill("플랫폼 고정 혼자 패스",
+                     ["두 손을 포개고 팔꿈치를 펴서 팔 사이를 붙인다",
+                      "공을 머리 높이로 혼자 계속 띄워 받는다",
+                      "팔꿈치가 굽으면 처음부터 다시 센다"],
+                     "3세트 × 연속 20회", "배구 언더핸드 패스 플랫폼 만들기"),
+        strength_title="평평한 플랫폼",
+        praise=["공을 일정한 방향으로 보내는 핵심 자세입니다."],
+    ),
+    "receive_hands": Advice(
+        title="두 손을 끝까지 모으기",
+        cues=["공이 보이면 바로 두 손 포개기",
+              "받을 때까지 손 떼지 않기",
+              "엄지 두 개를 나란히"],
+        why="두 손이 벌어지면 공이 한쪽 팔에만 맞아 옆으로 튑니다.",
+        drill=_drill("손 모으기 반응 연습",
+                     ["팔을 편하게 내리고 선다",
+                      "동료가 공을 던지는 순간 두 손을 빠르게 포갠다",
+                      "포갠 채로 받아 동료에게 돌려보낸다"],
+                     "3세트 × 15회", "배구 리시브 손 모양 잡는 법"),
+        strength_title="손 모으기",
+        praise=["공이 한 면에 고르게 맞습니다."],
+    ),
+    "receive_height": Advice(
+        title="허리 높이 몸 앞에서 받기",
+        cues=["공이 허리 높이에 올 때 받기",
+              "몸 앞에서, 몸 옆으로 받지 않기",
+              "공이 높으면 한 걸음 물러나기"],
+        why="공을 너무 높거나 낮은 곳에서 받으면 팔 각도를 맞추기 어려워 공이 엉뚱한 곳으로 갑니다.",
+        drill=_drill("거리 맞추기 패스",
+                     ["동료가 짧게·길게 번갈아 공을 던져 준다",
+                      "발을 움직여 공이 허리 높이 몸 앞에 오도록 자리를 잡는다",
+                      "자리를 잡은 뒤에만 팔을 모아 받는다"],
+                     "3세트 × 12회", "배구 리시브 풋워크 공 밑으로 들어가기"),
+        strength_title="좋은 받는 위치",
+        praise=["발로 공을 따라가는 움직임이 좋습니다."],
+    ),
+    "receive_swing": Advice(
+        title="팔은 휘두르지 말고 다리로 보내기",
+        cues=["팔은 각도만, 힘은 다리로",
+              "받은 뒤 손은 어깨 아래에서 멈추기",
+              "무릎을 펴며 밀어 주기"],
+        why="팔을 휘두르면 공의 세기와 높이를 조절할 수 없어 공이 너무 멀리 가거나 높이 솟습니다.",
+        drill=_drill("무릎으로 보내는 패스",
+                     ["동료와 3m 떨어져 선다",
+                      "팔은 플랫폼 각도로 고정하고, 무릎을 펴는 힘만으로 공을 보낸다",
+                      "손이 어깨 위로 올라가면 다시 한다"],
+                     "3세트 × 15회", "배구 리시브 팔 스윙 하지 않기"),
+        strength_title="다리로 보내는 패스",
+        praise=["세터가 받기 좋은 부드러운 공이 나옵니다."],
+    ),
+    "receive_lean": Advice(
+        title="상체를 앞으로, 체중을 공 쪽으로",
+        cues=["어깨가 무릎보다 앞에",
+              "공 쪽으로 기대듯이",
+              "뒤로 젖히지 말고 앞으로 받아 내기"],
+        why="상체가 서 있거나 뒤로 젖혀지면 공이 뒤로 튀거나 위로 솟고, 너무 숙이면 공이 바닥으로 떨어집니다.",
+        drill=_drill("무릎 꿇고 패스",
+                     ["한쪽 무릎을 꿇고 상체를 앞으로 숙인다",
+                      "동료가 가볍게 던진 공을 플랫폼으로 받아 돌려보낸다",
+                      "어깨가 무릎보다 앞에 있는 느낌을 익힌 뒤 서서 같은 자세로 받는다"],
+                     "2세트 × 15회", "배구 리시브 상체 자세 체중 이동"),
+        strength_title="체중을 실은 상체 자세",
+        praise=["공을 앞으로 안정적으로 보낼 수 있는 자세입니다."],
+    ),
+})
+
 DIRECTIONAL_CUES = {
     ("knee_load", "deep"): ["너무 깊게 앉지 말고 무릎 90~120°에서 바로 튕기기"],
     ("contact_timing", "early"): ["도움닫기 출발을 반 박자 늦게"],
@@ -309,6 +412,11 @@ DIRECTIONAL_CUES = {
     ("serve_contact_timing", "late"): ["공이 꼭대기에 닿기 전에 출발"],
     ("serve_body_lean", "back"): ["상체를 뒤로 젖히지 말고 공 뒤에서 앞으로"],
     ("serve_body_lean", "forward"): ["너무 숙이지 말고 가슴을 펴고 높은 곳에서"],
+    ("receive_height", "high"): ["공이 높으면 한 걸음 물러나 허리 높이에서"],
+    ("receive_height", "low"): ["공이 떨어지기 전에 더 빨리 들어가기"],
+    ("receive_lean", "back"): ["어깨가 무릎보다 앞에, 공 쪽으로 기대듯이"],
+    ("receive_lean", "forward"): ["너무 숙이지 말고 등을 펴고 무릎으로 낮추기"],
+    ("receive_ready_knee", "deep"): ["너무 깊게 앉지 말고 무릎은 가볍게"],
 }
 
 SUMMARY_OPEN = [
@@ -343,6 +451,12 @@ def _direction(m: dict) -> str | None:
         return "early" if m["value"] < 0 else "late"
     if m["key"] == "serve_body_lean" and m["value"] is not None:
         return "back" if m["value"] < 0 else "forward"
+    if m["key"] == "receive_height" and m["value"] is not None:
+        return "high" if m["value"] < 0 else "low"
+    if m["key"] == "receive_lean" and m["value"] is not None:
+        return "back" if m["value"] < 15 else "forward"
+    if m["key"] == "receive_ready_knee" and m["value"] is not None and m["value"] < 100:
+        return "deep"
     return None
 
 
@@ -391,15 +505,17 @@ def template_feedback(report: dict, max_improvements: int = 3) -> CoachFeedback:
         focus = rng.choice(FOCUS).format(cue=improvements[0].how_to_fix)
     else:
         summary = rng.choice(SUMMARY_ALL_GOOD).format(skill=skill)
-        focus = ("지금 동작을 유지하면서 코트의 여러 곳(왼쪽·가운데·오른쪽 뒤)을 노려 같은 자세가 나오는지 연습해 보세요."
-                 if report.get("skill") == "serve" else
-                 "지금 동작을 유지하면서 다양한 토스 높이와 위치에서 같은 자세가 나오는지 연습해 보세요.")
+        focus = {
+            "serve": "지금 동작을 유지하면서 코트의 여러 곳(왼쪽·가운데·오른쪽 뒤)을 노려 같은 자세가 나오는지 연습해 보세요.",
+            "receive": "지금 자세를 유지하면서 빠른 서브·짧은 공·옆으로 오는 공에서도 같은 자세가 나오는지 연습해 보세요.",
+        }.get(report.get("skill"), "지금 동작을 유지하면서 다양한 토스 높이와 위치에서 같은 자세가 나오는지 연습해 보세요.")
     if report.get("view", "side") != "side" and "측면" not in summary:
         summary += " 이번 영상은 측면이 아닌 방향에서 찍혀 일부 판단은 참고용입니다."
 
     tips = []
     if report.get("view", "side") != "side":
-        tips.append("선수 옆쪽(서브는 엔드라인과 나란히, 공격은 네트와 나란히) 5~10m 떨어진 곳에서 찍으면 "
+        tips.append("선수 옆쪽(서브는 엔드라인과 나란히, 공격은 네트와 나란히, 리시브는 공이 오는 방향과 직각) "
+                    "5~10m 떨어진 곳에서 찍으면 "
                     "각도를 정확히 잴 수 있습니다.")
     if report.get("video", {}).get("detection_rate", 1) < 0.6:
         tips.append("선수 전신(발 포함)이 화면에 크게 나오도록 찍어 주세요.")

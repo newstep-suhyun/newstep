@@ -12,7 +12,7 @@ from .spike import SpikeAnalysis
 
 COLORS = {"good": (80, 175, 76), "ok": (0, 170, 255), "improve": (60, 60, 230), "unknown": (160, 160, 160)}
 PHASE_EN = {"load": "LOAD", "takeoff": "TAKEOFF", "contact": "CONTACT", "landing": "LANDING",
-            "toss": "TOSS", "follow": "FOLLOW"}
+            "toss": "TOSS", "follow": "FOLLOW", "ready": "READY"}
 
 
 def phase_labels(analysis: SpikeAnalysis) -> dict[str, str]:
@@ -30,7 +30,16 @@ METRIC_DRAW = {
     "serve_arm_reach": ("shoulder", "Arm"),
     "serve_elbow_cocking": ("elbow", "Elbow lift"),
     "serve_landing_knee": ("knee", "Knee"),
+    "receive_ready_knee": ("knee", "Knee"),
+    "receive_contact_knee": ("knee", "Knee"),
+    "receive_platform": ("elbow", "Elbow"),
 }
+
+
+def highlight_bones(analysis: SpikeAnalysis) -> set[tuple[str, str]]:
+    """노란색으로 강조할 뼈: 때리는 팔. 리시브는 두 팔(플랫폼)."""
+    sides = ["l", "r"] if analysis.skill == "receive" else [analysis.hitting_arm[0]]
+    return {b for q in sides for b in ((f"{q}_shoulder", f"{q}_elbow"), (f"{q}_elbow", f"{q}_wrist"))}
 
 
 def _pt(seq: PoseSequence, name: str, i: int) -> tuple[int, int]:
@@ -69,7 +78,7 @@ def draw_frame(frame: np.ndarray, seq: PoseSequence, i: int, analysis: SpikeAnal
         return int((x - x0) * scale), int((y - y0) * scale)
 
     p = analysis.hitting_arm[0]
-    hit_bones = {(f"{p}_shoulder", f"{p}_elbow"), (f"{p}_elbow", f"{p}_wrist")}
+    hit_bones = highlight_bones(analysis)
     for a, b in SKELETON:
         hit = (a, b) in hit_bones
         cv2.line(img, P(a), P(b), (0, 220, 255) if hit else (255, 255, 255), 5 if hit else 3, cv2.LINE_AA)
@@ -217,8 +226,7 @@ def save_motion_video(clip: list[np.ndarray], seq: PoseSequence, analysis: Spike
         x1, y1 = int(x0 + cw), int(y0 + ch)
     scale = 540 / (y1 - y0)
     W, H = int((x1 - x0) * scale) // 2 * 2, 540
-    p = analysis.hitting_arm[0]
-    hit = {(f"{p}_shoulder", f"{p}_elbow"), (f"{p}_elbow", f"{p}_wrist")}
+    hit = highlight_bones(analysis)
     path = out_dir / name
     writer = imageio_ffmpeg.write_frames(
         str(path), (W, H), fps=seq.fps, codec="libx264", pix_fmt_out="yuv420p", macro_block_size=2,

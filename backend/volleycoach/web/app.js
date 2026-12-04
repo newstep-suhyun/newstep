@@ -13,7 +13,10 @@ const SKILLS = {
       ["전신과 공이", " 발끝부터 토스한 공 높이까지 화면에 들어오게"],
       ["토스 전부터 팔로스루까지", " 한 번의 서브 (점프 서브는 착지까지)"], ["카메라 고정", " 삼각대나 벤치 위에 세워서"]],
     span: "토스부터 팔로스루까지" },
-  receive: { name: "리시브·디그", ready: false },
+  receive: { name: "리시브·디그", ready: true, hint: "5~15초, 공 받기 한 번 · 200MB 이하",
+    tips: [["옆에서", " 공이 오는 방향과 직각인 옆쪽, 5~10m 떨어져서"], ["전신이", " 발끝부터 머리까지 화면에 들어오게"],
+      ["공이 오기 전부터 받은 뒤까지", " 준비 자세 → 받기 → 마무리 한 번"], ["카메라 고정", " 삼각대나 벤치 위에 세워서"]],
+    span: "준비 자세부터 마무리까지", arms: "노란 선이 두 팔(플랫폼)이에요." },
   block: { name: "블로킹", ready: false },
   toss: { name: "토스", ready: false },
 };
@@ -580,7 +583,7 @@ function renderResult(id, data, stored = false) {
     el("section", { class: "card summary" },
       el("h2", {}, "코치 총평"),
       el("p", {}, coach.summary),
-      el("div", { class: "meta" }, el("b", {}, report.skill_name || skillOf(report.skill).name), ` · 때리는 팔: ${arm}`, contactT != null ? ` · 타점 ${contactT}초` : "",
+      el("div", { class: "meta" }, el("b", {}, report.skill_name || skillOf(report.skill).name), report.skill === "receive" ? "" : ` · 때리는 팔: ${arm}`, contactT != null ? ` · ${report.skill === "receive" ? "공 받는 순간" : "타점"} ${contactT}초` : "",
         when ? ` · ${when}` : "", report.precise ? " · 🔍 고정밀" : "",
         stored ? el("span", { class: "saved" }, "✓ 이 기기에 저장됨") : null)),
 
@@ -589,7 +592,7 @@ function renderResult(id, data, stored = false) {
 
     frames.length ? el("section", { class: "card" },
       el("h2", {}, "동작 단계별 장면"),
-      el("p", { class: "muted small" }, "노란 선이 때리는 팔이에요. 누르면 크게 볼 수 있어요."),
+      el("p", { class: "muted small" }, `${skillOf(report.skill).arms || "노란 선이 때리는 팔이에요."} 누르면 크게 볼 수 있어요.`),
       el("div", { class: "frames" }, frames)) : null,
 
     coach.strengths.length ? el("section", { class: "card" },

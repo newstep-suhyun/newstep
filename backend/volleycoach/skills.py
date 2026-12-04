@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from .receive import analyze_receive
 from .serve import KIND_NAME, analyze_serve
 from .spike import analyze_spike
 
 SKILLS = {
     "spike": {"name": "스파이크", "analyze": analyze_spike},
     "serve": {"name": "서브", "analyze": analyze_serve},
+    "receive": {"name": "리시브", "analyze": analyze_receive},
 }
 DEFAULT = "spike"
 

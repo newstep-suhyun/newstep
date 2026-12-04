@@ -446,6 +446,20 @@ def arm_action_frame(cand: dict) -> int:
     return cand["s0"] + int(np.argmax((sh[:, 1] - wrist_y) / torso))
 
 
+def platform_frame(cand: dict) -> int:
+    """두 손을 모으고 팔을 아래로 뻗은(리시브 플랫폼) 자세가 가장 뚜렷한 프레임. 리시브 구간을 잡는 기준."""
+    pts, _, _ = _track_arrays(cand["track"], cand["s0"], cand["s1"])
+    sp = smooth(pts)
+    sh = (sp[:, LM["l_shoulder"]] + sp[:, LM["r_shoulder"]]) / 2
+    hip = (sp[:, LM["l_hip"]] + sp[:, LM["r_hip"]]) / 2
+    torso = np.maximum(np.linalg.norm(sh - hip, axis=1), 1.0)
+    lw, rw = sp[:, LM["l_wrist"]], sp[:, LM["r_wrist"]]
+    joined = np.linalg.norm(lw - rw, axis=1) / torso                 # 두 손 사이 거리
+    reach = np.linalg.norm((lw + rw) / 2 - sh, axis=1) / torso       # 어깨에서 손까지(팔을 뻗을수록 큼)
+    below = ((lw[:, 1] + rw[:, 1]) / 2 > sh[:, 1]).astype(float)     # 손이 어깨보다 아래
+    return cand["s0"] + int(np.argmax(below * (reach - joined)))
+
+
 def sequence_for(cand: dict, fps: float, width: int, height: int, prefix: str = "", skill: str = "spike") -> PoseSequence:
     """후보 선수의 동작 구간만 잘라 자세 시퀀스로 만든다.
 
@@ -455,6 +469,9 @@ def sequence_for(cand: dict, fps: float, width: int, height: int, prefix: str = 
     if skill == "serve":
         center = arm_action_frame(cand)
         start, end = max(cand["s0"], center - int(2.2 * fps)), min(cand["s1"], center + int(1.6 * fps))
+    elif skill == "receive":
+        center = platform_frame(cand)
+        start, end = max(cand["s0"], center - int(1.6 * fps)), min(cand["s1"], center + int(1.2 * fps))
     else:
         peak = cand["peak"]
         start, end = max(cand["s0"], peak - int(1.5 * fps)), min(cand["s1"], peak + int(1.2 * fps))

@@ -44,6 +44,7 @@ class Phases:
     landing: int | None = None   # 착지
     toss: int | None = None      # (서브) 토스한 손이 가장 높은 순간
     follow: int | None = None    # (서브) 팔로스루가 끝난 순간
+    ready: int | None = None     # (리시브) 공이 오기 전 준비 자세
 
     def to_dict(self) -> dict:
         return {k: v for k, v in asdict(self).items()}

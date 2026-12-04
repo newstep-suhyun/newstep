@@ -135,3 +135,50 @@ def make_serve(good: bool = True, jump: bool = False, fps: float = 30.0, n: int 
         pts[i, 7] = pts[i, 8] = sh + [-12, -55]          # 귀: 코보다 뒤(서브 방향 반대쪽)
     return PoseSequence(points=pts, visibility=np.ones((n, 33)), detected=np.ones(n, bool),
                         fps=fps, width=1280, height=720)
+
+
+def make_receive(good: bool = True, fps: float = 30.0, n: int = 55) -> PoseSequence:
+    """가상 리시브(+x 쪽에서 오는 공을 받음). 프레임 8~16 준비 자세, 30 공 받기.
+
+    good=False: 선 채로, 팔꿈치 굽히고 손 벌린 채, 상체를 세우고 받은 뒤 팔을 어깨 위로 휘두름.
+    """
+    contact = 30
+    if good:
+        knee = {0: 165, 8: 135, 16: 135, 26: 115, contact: 110, 40: 140, 54: 160}
+        lean = {0: 0.1, 16: 0.35, contact: 0.55, 54: 0.4}        # 어깨가 엉덩이보다 앞(+x)으로 나간 정도
+        arm = {0: 0.3, 16: 0.5, 24: 0.75, contact: 0.8, 38: 1.2, 54: 0.6}   # 팔 방향(0: 아래, π/2: 앞)
+        bend, gap = 0.0, 0.0
+    else:
+        knee = {0: 172, 8: 168, 16: 168, contact: 165, 54: 170}
+        lean = {0: 0.0, contact: 0.02, 54: 0.0}
+        arm = {0: 0.3, 16: 0.4, 24: 0.9, contact: 1.0, 36: 2.6, 54: 0.6}
+        bend, gap = 0.7, 70.0
+    knee_a = np.radians(_lerp_keys(knee, n))
+    ln, ar = _lerp_keys(lean, n), _lerp_keys(arm, n)
+    bend_t = _lerp_keys({0: 0.3, 20: bend, contact: bend, 54: 0.3}, n)
+    gap_t = _lerp_keys({0: 60, 20: gap, contact: gap, 40: gap, 54: 60}, n)
+    hip_x = _lerp_keys({0: 600, 20: 620, contact: 625, 54: 625}, n)
+
+    pts = np.zeros((n, 33, 2))
+    for i in range(n):
+        d = 2 * THIGH * np.sin(knee_a[i] / 2)
+        ankle = np.array([hip_x[i] - 20, GROUND])
+        hip = np.array([hip_x[i] - 20 - THIGH * np.cos(knee_a[i] / 2) * 0.6, GROUND - d])
+        knee_pt = (hip + ankle) / 2 + [THIGH * np.cos(knee_a[i] / 2), 0]
+        lean_x = ln[i] * TORSO
+        sh = hip + [lean_x, -np.sqrt(max(TORSO ** 2 - lean_x ** 2, 1.0))]
+        el = sh + UPPER * _dir(ar[i])
+        wr = el + FORE * _dir(ar[i] + bend_t[i])
+        J = {
+            "nose": sh + [15, -60],
+            "l_shoulder": sh, "r_shoulder": sh,
+            "l_elbow": el - [0, gap_t[i] / 2], "r_elbow": el + [0, gap_t[i] / 2],
+            "l_wrist": wr - [0, gap_t[i] / 2], "r_wrist": wr + [0, gap_t[i] / 2],
+            "l_hip": hip, "r_hip": hip, "l_knee": knee_pt, "r_knee": knee_pt,
+            "l_ankle": ankle, "r_ankle": ankle,
+        }
+        for name, p in J.items():
+            pts[i, LM[name]] = p
+        pts[i, 7] = pts[i, 8] = sh + [-12, -55]
+    return PoseSequence(points=pts, visibility=np.ones((n, 33)), detected=np.ones(n, bool),
+                        fps=fps, width=1280, height=720)

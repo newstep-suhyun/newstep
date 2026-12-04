@@ -7,7 +7,7 @@ import pickle
 from pathlib import Path
 
 from .annotate import save_candidate_images, save_keyframes, save_motion_video, save_scene_images
-from .pose import _center_scale, arm_action_frame, detect_people, ensure_model, rank_candidates, read_frames, sequence_for, track_from_point
+from .pose import _center_scale, arm_action_frame, detect_people, platform_frame, ensure_model, rank_candidates, read_frames, sequence_for, track_from_point
 from .skills import DEFAULT, analyze, skill_name
 
 
@@ -80,7 +80,7 @@ def analyze_player(video_path: str | Path, out_dir: str | Path, choice: int = 0,
     if precise and point is None:
         # 후보 선수: 점프 최고점 근처에서 그 선수 위치를 시작점으로 삼아 고정밀로 다시 따라간다
         cand = rank_candidates(saved["detections"], fps, w, h)[choice]
-        key = arm_action_frame(cand) if skill == "serve" else cand["peak"]
+        key = {"serve": arm_action_frame, "receive": platform_frame}.get(skill, lambda c: c["peak"])(cand)
         f = min(cand["track"], key=lambda k: abs(k - key))
         cx, cy = _center_scale(cand["track"][f][0])[0]
         point = (f, cx / w, cy / h)
