@@ -222,12 +222,16 @@ async function showJob(id) {
     return setProgress("서버 응답을 기다리는 중…", 0.05);
   }
   if (body.state === "done") {
+    const notice = body.error;               // 고정밀 재분석이 실패해 기존 결과를 그대로 보여 주는 경우
+    delete body.error;
     let stored = true;
     try { await saveLocal(id, body); } catch (e) { stored = false; console.warn("이 기기에 저장하지 못함", e); }
-    return renderResult(id, { ...body, at: history().find((h) => h.id === id)?.at }, stored);
+    renderResult(id, { ...body, at: history().find((h) => h.id === id)?.at }, stored);
+    if (notice) app.prepend(el("p", { class: "error" }, `고정밀 다시 분석에 실패해 기존 결과를 보여 드려요. ${notice}`));
+    return;
   }
   if (body.state === "error") return showError(body.error);
-  if (body.state === "choose") return renderChoose(id, body.candidates || [], body.scenes || []);
+  if (body.state === "choose") return renderChoose(id, body.candidates || [], body.scenes || [], body.error);
   const waiting = body.state === "queued" && body.queue_position > 0 ? ` (앞에 ${body.queue_position}개 대기)` : "";
   setProgress(`${body.stage || "분석 중"}…${waiting}`, 0.05 + (body.progress || 0) * 0.95);
   pollTimer = setTimeout(() => showJob(id).catch(handleError), 1000);
@@ -245,9 +249,12 @@ async function sendChoice(id, payload) {
   pollTimer = setTimeout(() => showJob(id).catch(handleError), 800);
 }
 
-function renderChoose(id, candidates, scenes) {
+function renderChoose(id, candidates, scenes, failed) {
   const img = (name) => `api/jobs/${id}/images/${name}`;
   const err = el("p", { class: "error", hidden: true });
+  // 방금 고른 선수를 끝까지 따라가지 못했으면, 다시 고를 수 있게 이 화면으로 돌아온다
+  const failNote = failed ? el("p", { class: "error" }, "⚠ ", failed,
+    " 🔍 고정밀 모드를 켜고 다시 해 봐도 좋아요.") : null;
   const pick = async (n, button) => {
     document.querySelectorAll(".cand").forEach((b) => { b.disabled = true; });
     button.classList.add("picked");
@@ -265,18 +272,19 @@ function renderChoose(id, candidates, scenes) {
     el("span", {}, el("b", {}, "🔍 고정밀 모드"), " — 선수가 작거나 팔이 잘 안 잡히는 영상에 써 보세요. 더 정확하지만 시간이 1.5~2배 걸려요."));
   if (!candidates.length) {
     return app.replaceChildren(el("section", { class: "card choose" },
-      el("h2", {}, "선수를 직접 지정해 주세요"),
+      el("h2", {}, "선수를 직접 지정해 주세요"), failNote,
       el("p", { class: "muted small" }, "자동으로 선수를 찾지 못했어요. 장면을 넘겨 선수가 잘 보이는 장면에서 선수 몸을 눌러 주세요."),
       preciseBox, manual));
   }
-  const manualCard = manual ? el("section", { class: "card choose", hidden: true }, manual) : null;
-  const toggle = manual ? el("button", { class: "btn ghost manual-toggle", type: "button", onclick: () => {
+  const manualCard = manual ? el("section", { class: "card choose", hidden: !failed }, manual) : null;
+  const toggle = manual && !failed ? el("button", { class: "btn ghost manual-toggle", type: "button", onclick: () => {
     manualCard.hidden = false; toggle.hidden = true;
     manualCard.scrollIntoView({ behavior: "smooth", block: "start" });
   } }, "원하는 선수가 없어요 → 직접 지정하기") : null;
   app.replaceChildren(...[
     el("section", { class: "card choose" },
       el("h2", {}, candidates.length === 1 ? "이 선수를 분석할까요?" : "분석할 선수를 골라 주세요"),
+      failNote,
       candidates.length === 1
         ? el("p", { class: "muted small" }, "맞으면 선수 사진을 누르세요. 다른 선수라면 아래 ", el("b", {}, "직접 지정하기"), "를 눌러 주세요.")
         : el("p", { class: "muted small" }, `영상에서 ${candidates.length}명을 찾았어요. 스파이크를 한 선수를 누르세요. `,

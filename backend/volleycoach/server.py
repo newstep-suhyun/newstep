@@ -93,13 +93,20 @@ class Jobs:
     def progress(self, job_id: str):
         return lambda stage, frac: self.write(job_id, stage=stage, progress=round(frac, 3))
 
-    def _safe(self, job_id: str, video: Path, step):
-        """step()이 True를 돌려주면(선수 선택 대기·다시 분석 대기) 영상을 남기고, 실패하면 지운다."""
+    def _safe(self, job_id: str, video: Path, step, back: dict | None = None):
+        """step()이 True를 돌려주면(선수 선택 대기·다시 분석 대기) 영상을 남기고, 실패하면 지운다.
+
+        back: 선수를 못 따라가는 등 다시 시도할 수 있는 실패면, 이 상태로 되돌리고 영상을 남긴다.
+        """
         keep = False
         try:
             keep = bool(step())
         except ValueError as e:          # 사용자에게 보여 줄 수 있는 오류 (영상 문제 등)
-            self.write(job_id, state="error", error=str(e))
+            if back is not None:
+                self.write(job_id, **back, error=str(e))
+                keep = True
+            else:
+                self.write(job_id, state="error", error=str(e))
         except Exception:                # 예상 못 한 오류
             traceback.print_exc()
             self.write(job_id, state="error", error="분석 중 오류가 났습니다. 다른 영상으로 다시 시도해 주세요.")
@@ -144,9 +151,11 @@ class Jobs:
         video = next(self.dir(job_id).glob("input.*"), None)
         if video is None:
             raise HTTPException(404, "영상이 지워졌습니다. 다시 올려 주세요.")
-        self.write(job_id, state="queued", stage="대기 중", progress=0.86, choice=choice, point=point, created=time.time())
+        self.write(job_id, state="queued", stage="대기 중", progress=0.86, choice=choice, point=point,
+                   error=None, created=time.time())
         self.pool.submit(self._safe, job_id, video,
-                         lambda: self._finish(job_id, video, choice, chosen_by_user=True, point=point, precise=precise))
+                         lambda: self._finish(job_id, video, choice, chosen_by_user=True, point=point, precise=precise),
+                         back={"state": "choose", "stage": "선수 선택", "progress": 0.85})
 
     def reanalyze(self, job_id: str):
         """끝난 분석을 같은 선수로, 고정밀 모델로 다시 한다."""
@@ -158,9 +167,12 @@ class Jobs:
             raise HTTPException(410, "원본 영상이 지워져서(분석 후 1시간 보관) 다시 분석할 수 없습니다. 영상을 다시 올려 주세요.")
         point = tuple(st["point"]) if st.get("point") else None
         choice = st.get("choice") or 0
-        self.write(job_id, state="queued", stage="대기 중", progress=0.86, created=time.time())
+        prev = {k: st.get(k) for k in ("precise", "finished")}
+        self.write(job_id, state="queued", stage="대기 중", progress=0.86, error=None, created=time.time())
+        # 고정밀로도 선수를 못 따라가면 기존 결과를 그대로 두고 알려 준다
         self.pool.submit(self._safe, job_id, video,
-                         lambda: self._finish(job_id, video, choice, chosen_by_user=True, point=point, precise=True))
+                         lambda: self._finish(job_id, video, choice, chosen_by_user=True, point=point, precise=True),
+                         back={"state": "done", "stage": "완료", "progress": 1.0, **prev})
 
     def result_dir(self, job_id: str) -> Path:
         out = self.dir(job_id) / "out"

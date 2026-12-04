@@ -30,6 +30,8 @@ def fake_find(video, out, on_progress=None):
 
 
 def fake_analyze(video, out, choice=0, chosen_by_user=False, on_progress=None, point=None, precise=False):
+    if point and point[1] == 0.99 or (precise and point and point[1] == 0.77):   # 선수를 놓친 경우 흉내
+        raise ValueError("선수를 충분히 따라가지 못했습니다.")
     seq = make_spike(good=False)
     a = analyze_spike(seq)
     frames = [np.full((seq.height, seq.width, 3), 90, np.uint8) for _ in range(len(seq))]
@@ -254,3 +256,41 @@ def test_motion_video_with_range(client):
     part = client.get(f"/api/jobs/{job}/media/motion.mp4", headers={"Range": "bytes=100-199"})
     assert part.status_code == 206 and part.content == (bytes(range(256)) * 4)[100:200]   # 원하는 장면으로 이동
     assert client.get(f"/api/jobs/{job}/media/..%2Freport.json").status_code == 404
+
+
+def _to_choose(client):
+    job = client.post("/api/analyze", files={"video": ("s.mp4", b"crowd", "video/mp4")}).json()["job_id"]
+    for _ in range(100):
+        if client.get(f"/api/jobs/{job}").json()["state"] == "choose":
+            return job
+        time.sleep(0.05)
+    raise AssertionError("choose 상태가 안 됨")
+
+
+def _settle(client, job):
+    for _ in range(200):
+        st = client.get(f"/api/jobs/{job}").json()
+        if st["state"] not in ("queued", "running"):
+            return st
+        time.sleep(0.05)
+    raise AssertionError("끝나지 않음")
+
+
+def test_lost_player_returns_to_choose(client):
+    job = _to_choose(client)
+    client.post(f"/api/jobs/{job}/choose", json={"frame": 12, "x": 0.99, "y": 0.5})
+    st = _settle(client, job)
+    assert st["state"] == "choose" and "따라가지" in st["error"] and st["scenes"]      # 막다른 오류 대신 다시 고르기
+    client.post(f"/api/jobs/{job}/choose", json={"frame": 12, "x": 0.3, "y": 0.5})
+    done = wait(client, job)
+    assert done["state"] == "done" and not done.get("error")
+
+
+def test_failed_precise_reanalysis_keeps_result(client):
+    job = _to_choose(client)
+    client.post(f"/api/jobs/{job}/choose", json={"frame": 12, "x": 0.77, "y": 0.5})
+    first = wait(client, job)
+    assert first["report"]["precise"] is False
+    client.post(f"/api/jobs/{job}/reanalyze")
+    st = _settle(client, job)
+    assert st["state"] == "done" and "따라가지" in st["error"] and st["report"]["precise"] is False

@@ -88,7 +88,8 @@ def analyze_player(video_path: str | Path, out_dir: str | Path, choice: int = 0,
         f, x, y = point
         model = ensure_model(variant="heavy") if precise else None
         cand = track_from_point(frames, fps, int(f), (x * w, y * h), model_path=model,
-                                on_progress=lambda r: progress(stage, 0.86 + 0.08 * r))
+                                on_progress=lambda r: progress(stage, 0.86 + 0.08 * r),
+                                detections=saved["detections"])
         seq = sequence_for(cand, fps, w, h, "고정밀 모드로 선택한 선수를 분석했습니다" if precise
                            else "직접 지정한 선수를 분석했습니다")
     else:

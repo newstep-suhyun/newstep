@@ -309,11 +309,26 @@ def _color_dist(a, b) -> float:
     return float(cv2.compareHist(a, b, cv2.HISTCMP_BHATTACHARYYA))
 
 
+def _seen_scale(pts: np.ndarray, vis: np.ndarray) -> tuple[np.ndarray, float]:
+    """잘 보이는 관절만으로 (몸 중심, 전신 키). 가려지거나 흐린 관절이 엉뚱한 곳에 찍혀도 크기가 튀지 않게."""
+    ok = vis >= 0.3
+    if ok.sum() >= 6:
+        lo, hi = pts[ok].min(0), pts[ok].max(0)
+        return (lo + hi) / 2, max(float(hi[1] - lo[1]), float(hi[0] - lo[0]), 20.0)
+    return _center_scale(pts)
+
+
+# 같은 사람으로 볼 기준: (크기 변화 한도, 옷 색 차이 한도, 총비용 한도, 놓쳐도 되는 시간(초))
+_STRICT = (0.45, 0.6, 1.2, 0.7)
+_LOOSE = (0.8, 0.85, 2.0, 1.2)       # 처음 기준으로 금방 놓치면 한 번 더: 흐림·가림·팔 동작에 너그럽게
+
+
 def track_from_point(frames: list[np.ndarray], fps: float, start: int, xy: tuple[float, float],
-                     model_path: Path | None = None, on_progress=None) -> dict:
+                     model_path: Path | None = None, on_progress=None, detections=None) -> dict:
     """사용자가 누른 위치(start 프레임의 xy 픽셀)의 선수를 앞뒤로 따라가며 자세를 인식한다.
 
-    선수 주변만 잘라 크게 인식하므로, 멀리 있거나 작게 찍힌 선수도 잡을 수 있다. 결과는 후보(dict) 형식.
+    선수 주변만 잘라 크게 인식하므로, 멀리 있거나 작게 찍힌 선수도 잡을 수 있다. 잘라서 못 찾은 프레임은
+    처음 전체 화면 인식 결과(detections)에서 가까운 사람을 보충한다. 결과는 후보(dict) 형식.
     """
     import mediapipe as mp
     from mediapipe.tasks.python import BaseOptions, vision
@@ -321,74 +336,98 @@ def track_from_point(frames: list[np.ndarray], fps: float, start: int, xy: tuple
     options = vision.PoseLandmarkerOptions(
         base_options=BaseOptions(model_asset_path=str(model_path or ensure_model())),
         running_mode=vision.RunningMode.IMAGE, num_poses=3,
-        min_pose_detection_confidence=0.3, min_pose_presence_confidence=0.3,
+        min_pose_detection_confidence=0.25, min_pose_presence_confidence=0.25,
     )
     n = len(frames)
     h, w = frames[0].shape[:2]
     short = min(h, w)
+    need = max(8, int(0.4 * fps))
+    cache: dict[tuple, list] = {}
 
     def detect(lm, i, center, side):
         side = int(np.clip(side, 0.3 * short, short))
         x0 = int(np.clip(center[0] - side / 2, 0, w - side))
         y0 = int(np.clip(center[1] - side / 2, 0, h - side))
-        crop = np.ascontiguousarray(cv2.cvtColor(frames[i][y0:y0 + side, x0:x0 + side], cv2.COLOR_BGR2RGB))
-        result = lm.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=crop))
-        return [(np.array([(p.x * side + x0, p.y * side + y0) for p in lms]),
-                 np.array([p.visibility or 0.0 for p in lms])) for lms in result.pose_landmarks or []]
+        key = (i, x0 // 8, y0 // 8, side // 8)
+        if key not in cache:
+            crop = np.ascontiguousarray(cv2.cvtColor(frames[i][y0:y0 + side, x0:x0 + side], cv2.COLOR_BGR2RGB))
+            result = lm.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=crop))
+            cache[key] = [(np.array([(p.x * side + x0, p.y * side + y0) for p in lms]),
+                           np.array([p.visibility or 0.0 for p in lms])) for lms in result.pose_landmarks or []]
+        return cache[key]
 
-    track: dict[int, tuple[np.ndarray, np.ndarray]] = {}
-    tap = np.array(xy, dtype=float)
-    done = 0
-    with vision.PoseLandmarker.create_from_options(options) as lm:
-        # 누른 곳 주변에서 시작: 누른 점을 품은(또는 가장 가까운) 사람
-        first = None
-        for side in (0.45 * short, 0.7 * short, short):
-            people = detect(lm, start, tap, side)
-            def miss(p):
-                lo, hi = p[0].min(0), p[0].max(0)
-                inside = np.all(tap >= lo - 10) and np.all(tap <= hi + 10)
-                return (0 if inside else 1, np.linalg.norm(_center_scale(p[0])[0] - tap))
-            if people:
-                first = min(people, key=miss)
-                if miss(first)[1] < 0.5 * side:
-                    break
-        if first is None:
-            raise ValueError("누른 곳에서 선수를 찾지 못했습니다. 선수가 잘 보이는 장면에서 몸 가운데를 눌러 주세요.")
-        track[start] = first
+    def follow(lm, first, gates):
+        max_grow, max_color, max_cost, max_miss = gates
+        track = {start: first}
         ref0 = torso_hist(frames[start], first[0])
         for step in (1, -1):
-            center, scale = _center_scale(first[0])
+            center, scale = _seen_scale(*first)
             ref = ref0
             vel, misses = np.zeros(2), 0
             i = start + step
-            while 0 <= i < n and misses <= int(0.7 * fps):
+            while 0 <= i < n and misses <= int(max_miss * fps):
                 pred = center + vel
                 best = None
-                for p in detect(lm, i, pred, 2.6 * scale):
-                    c, sz = _center_scale(p[0])
+                found = detect(lm, i, pred, 2.6 * scale)
+                if detections is not None and i < len(detections):
+                    found = found + list(detections[i])
+                for p in found:
+                    c, sz = _seen_scale(*p)
                     grow = abs(np.log(sz / scale))
                     hist = torso_hist(frames[i], p[0])
                     color = _color_dist(ref, hist)
-                    if grow > 0.45 or color > 0.6:          # 크기가 확 바뀌거나 옷 색이 다르면 다른 사람
+                    if grow > max_grow or color > max_color:     # 크기가 확 바뀌거나 옷 색이 다르면 다른 사람
                         continue
                     cost = np.linalg.norm(c - pred) / max(scale, sz) + 0.8 * grow + 1.2 * color
-                    if cost < 1.2 and (best is None or cost < best[0]):
+                    if cost < max_cost and (best is None or cost < best[0]):
                         best = (cost, p, c, sz, hist)
                 if best:
                     _, p, c, sz, hist = best
                     if ref is not None and hist is not None:
                         ref = cv2.normalize(0.9 * ref + 0.1 * hist, None).flatten()
+                    elif ref is None:
+                        ref = hist
                     vel = 0.6 * vel + 0.4 * (c - center)
                     center, scale, misses = c, 0.7 * scale + 0.3 * sz, 0
                     track[i] = p
                 else:
                     center, misses = pred, misses + 1
+                    vel *= 0.8
                 i += step
-                done += 1
-                if on_progress and done % 10 == 0:
-                    on_progress(min(done / n, 1.0))
-    if len(track) < max(8, int(0.4 * fps)):
-        raise ValueError("선수를 충분히 따라가지 못했습니다. 선수가 더 크게 보이는 장면에서 다시 눌러 주세요.")
+        return track
+
+    tap = np.array(xy, dtype=float)
+    with vision.PoseLandmarker.create_from_options(options) as lm:
+        # 누른 곳 주변에서 시작: 누른 점을 품은(또는 가장 가까운) 사람. 여러 크기로 잘라 보고 가장 잘 맞는 사람
+        def miss(p):
+            lo, hi = p[0].min(0), p[0].max(0)
+            inside = np.all(tap >= lo - 10) and np.all(tap <= hi + 10)
+            return (0 if inside else 1, np.linalg.norm(_seen_scale(*p)[0] - tap) / _seen_scale(*p)[1])
+        people = []
+        for side in (0.35 * short, 0.5 * short, 0.75 * short, short):
+            people += detect(lm, start, tap, side)
+        if detections is not None and start < len(detections):
+            people += list(detections[start])
+        people = [p for p in people if miss(p)[1] < 1.5]
+        if not people:
+            raise ValueError("누른 곳에서 선수를 찾지 못했습니다. 선수가 잘 보이는 장면에서 몸 가운데를 눌러 주세요.")
+        # 누른 사람으로 보이는 후보들(가장 잘 맞는 순) 중 가장 오래 따라가지는 것을 쓴다
+        people.sort(key=lambda p: (miss(p)[0], miss(p)[1], -float(p[1].mean())))
+        best = {}
+        for k, first in enumerate(people[:3]):
+            for gates in (_STRICT, _LOOSE):
+                t = follow(lm, first, gates)
+                if len(t) > len(best):
+                    best = t
+                if len(best) >= max(need, int(1.5 * fps)):
+                    break
+            if on_progress:
+                on_progress(min((k + 1) / 3, 1.0))
+            if len(best) >= max(need, int(1.5 * fps)):
+                break
+    track = best
+    if len(track) < need:
+        raise ValueError("선수를 충분히 따라가지 못했습니다. 다른 장면에서 선수 몸 가운데를 눌러 보세요.")
     s0, s1 = min(track), max(track)
     pts, _, _ = _track_arrays(track, s0, s1)
     jump, peak = jump_score(smooth(pts), fps)
