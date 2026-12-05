@@ -23,6 +23,7 @@ LOCATE_WHISTLES = 8          # 주심 자리를 찾을 때 볼 서브 호루라�
 NEAR = 0.07                  # 같은 자리로 보는 거리(화면 너비 비율)
 STEP = 0.1                   # 신호를 볼 때 프레임 간격(초)
 WINDOW = (-0.2, 1.2)         # 서브 호루라기 기준으로 신호를 볼 구간(초)
+HOLD_CHECK = (-3.5, -2.5, 2.5, 3.5)    # 이때도 같은 팔이 뻗어 있으면 신호가 아니라 계속 그런 자세
 MIN_AGREE = 0.7              # 공 궤적 서브 쪽과 이만큼 맞아야 주심 신호를 믿는다
 MIN_PAIRS = 4
 
@@ -49,7 +50,13 @@ class _Models:
 
 
 def arm_of(models: _Models, img: np.ndarray, box) -> str | None:
-    """사람 상자 안에서 옆으로(어깨 높이) 뻗은 팔: "L"(본인 왼팔) | "R" | None."""
+    """사람 상자 안에서 옆으로(어깨 높이) 뻗은 팔: "L"(본인 왼팔) | "R" | None(안 들거나 두 팔 다)."""
+    up = arms_out(models, img, box)
+    return next(iter(up)) if up and len(up) == 1 else None
+
+
+def arms_out(models: _Models, img: np.ndarray, box) -> set[str] | None:
+    """옆으로(어깨 높이) 뻗은 팔들 {"L", "R"}. 자세를 못 읽으면 None."""
     import mediapipe as mp
 
     x, y, w, h = box[:4]
@@ -68,14 +75,12 @@ def arm_of(models: _Models, img: np.ndarray, box) -> str | None:
     torso = np.linalg.norm((p[11] + p[12]) / 2 - (p[23] + p[24]) / 2)
     if torso < 0.05:
         return None
-    up = []
+    up = set()
     for sh, wr, name in ((11, 15, "L"), (12, 16, "R")):
         dx, dy = (p[wr] - p[sh]) / torso
         if abs(dx) >= 0.35 and dy <= 0.3:     # 손목이 어깨에서 옆으로 멀고, 어깨 높이쯤(아래로 늘어뜨리지 않음)
-            up.append((abs(dx), name))
-    if len(up) != 1:                          # 두 팔 다 들거나(다른 신호) 안 들면 아님
-        return None
-    return up[0][1]
+            up.add(name)
+    return up
 
 
 def _frames(cap, t0: float, t1: float, step: float):
@@ -118,36 +123,58 @@ def locate(models: _Models, cap, serve_times: list[float]) -> tuple[float, float
     return best
 
 
-def signal_at(models: _Models, cap, t: float, pos: tuple[float, float]):
-    """서브 호루라기 t 무렵 주심이 든 팔("L"/"R")과 그때 주심 자리. 모르겠으면 (None, pos)."""
+def _ref_arm(models: _Models, img: np.ndarray, pos: tuple[float, float], fn=None):
+    """이 장면에서 주심(pos 가까운 사람)이 옆으로 뻗은 팔(fn, 기본 arm_of)과 그 사람 자리. 주심을 못 찾으면 (None, None)."""
     from .wide import _detect
 
+    H, W = img.shape[:2]
+    # 주심 둘레만 찾는다(빠르고, 작은 사람도 잘 잡힘)
+    rw, rh = int(W * 0.14), int(H * 0.28)
+    x0, y0 = int(np.clip(pos[0] * W - rw, 0, W)), int(np.clip(pos[1] * H - rh, 0, H))
+    region = img[y0:y0 + 2 * rh, x0:x0 + 2 * rw]
+    if region.size == 0:
+        return None, None
+    boxes = _detect(models.det, region, x0, y0)
+    if not boxes:
+        return None, None
+    c = np.array([[(b[0] + b[2] / 2) / W, (b[1] + b[3] / 2) / H] for b in boxes])
+    d = np.hypot(c[:, 0] - pos[0], (c[:, 1] - pos[1]) * 0.6)
+    k = int(np.argmin(d))
+    if d[k] > NEAR:
+        return None, None
+    return (fn or arm_of)(models, img, boxes[k]), (float(c[k, 0]), float(c[k, 1]))
+
+
+def _held(models: _Models, cap, t: float, pos: tuple[float, float], arm: str) -> bool:
+    """신호보다 한참 앞·뒤에도 같은 팔이 뻗어 있으면 신호가 아니다
+    (합의판정·항의 때 주심이 쪼그려 앉아 네트 기둥을 잡고 있거나 난간에 손을 올린 자세)."""
+    same = other = 0
+    for dt in HOLD_CHECK:
+        for _, img in _frames(cap, t + dt, t + dt, 1.0):
+            up, where = _ref_arm(models, img, pos, arms_out)
+            if up is None:
+                continue                      # 주심·자세를 못 찾은 장면은 빼고
+            same += arm in up
+            other += arm not in up
+    return same >= 2 and same > other
+
+
+def signal_at(models: _Models, cap, t: float, pos: tuple[float, float]):
+    """서브 호루라기 t 무렵 주심이 든 팔("L"/"R")과 그때 주심 자리. 모르겠으면 (None, pos)."""
     votes = {"L": 0, "R": 0}
     for _, img in _frames(cap, t + WINDOW[0], t + WINDOW[1], STEP):
-        H, W = img.shape[:2]
-        # 주심 둘레만 찾는다(빠르고, 작은 사람도 잘 잡힘)
-        rw, rh = int(W * 0.14), int(H * 0.28)
-        x0, y0 = int(np.clip(pos[0] * W - rw, 0, W)), int(np.clip(pos[1] * H - rh, 0, H))
-        region = img[y0:y0 + 2 * rh, x0:x0 + 2 * rw]
-        if region.size == 0:
-            continue
-        boxes = _detect(models.det, region, x0, y0)
-        if not boxes:
-            continue
-        c = np.array([[(b[0] + b[2] / 2) / W, (b[1] + b[3] / 2) / H] for b in boxes])
-        d = np.hypot(c[:, 0] - pos[0], (c[:, 1] - pos[1]) * 0.6)
-        k = int(np.argmin(d))
-        if d[k] > NEAR:
-            continue
-        arm = arm_of(models, img, boxes[k])
+        arm, where = _ref_arm(models, img, pos)
         if arm:
             votes[arm] += 1
             # 신호를 준 사람 자리로 조금씩 옮긴다(카메라가 조금 움직여도 따라감, 옆 사람에게 끌려가지 않게 신호 때만)
-            pos = (0.8 * pos[0] + 0.2 * float(c[k, 0]), 0.8 * pos[1] + 0.2 * float(c[k, 1]))
+            pos = (0.8 * pos[0] + 0.2 * where[0], 0.8 * pos[1] + 0.2 * where[1])
     a, b = sorted(votes.values(), reverse=True)
     if a < 3 or a < 2 * b:
         return None, pos
-    return max(votes, key=votes.get), pos
+    arm = max(votes, key=votes.get)
+    if _held(models, cap, t, pos, arm):
+        return None, pos
+    return arm, pos
 
 
 def arm_signals(video_path: str | Path, serve_times: list[float]) -> dict[float, str]:
