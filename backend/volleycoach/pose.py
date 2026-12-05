@@ -57,6 +57,7 @@ class PoseSequence:
     height: int
     offset: int = 0      # 원본 영상에서 이 구간이 시작하는 프레임
     note: str = ""       # 선수 선택 관련 설명
+    ball_contacts: tuple = ()   # 공 추적으로 찾은, 공이 손에 맞은 프레임들(이 구간 기준)
 
     def __len__(self) -> int:
         return len(self.points)
@@ -122,6 +123,13 @@ def read_frames(video_path: str | Path, max_side: int = 960, max_seconds: float 
     if not frames:
         raise ValueError("영상에서 프레임을 읽지 못했습니다. 다른 영상으로 시도해 주세요.")
     return frames, float(fps), truncated
+
+
+def snap_contact(seq: PoseSequence, guess: int, tol: float = 0.25, lo: int = 0, hi: int | None = None) -> int:
+    """자세로 추정한 타점(guess) 근처(tol초 안)에 공 추적으로 찾은 '공이 손에 맞은 순간'이 있으면 그 프레임으로 바꾼다."""
+    hi = len(seq) - 1 if hi is None else hi
+    near = [c for c in seq.ball_contacts if lo <= c <= hi and abs(c - guess) <= tol * seq.fps]
+    return int(min(near, key=lambda c: abs(c - guess))) if near else guess
 
 
 def native_step(video_path: str | Path) -> tuple[float, int] | None:
@@ -435,6 +443,13 @@ def _track_arrays(track: dict, start: int, end: int):
 
 def jump_score(pts: np.ndarray, fps: float) -> tuple[float, int]:
     """(점프 크기[몸통 길이 비율], 최고점 프레임). 걸어가는 움직임은 낮게 나오도록 지역 지면 기준 사용."""
+    robust = lift_series(pts, fps)
+    i = int(np.argmax(robust))
+    return float(robust[i]), i
+
+
+def lift_series(pts: np.ndarray, fps: float) -> np.ndarray:
+    """프레임별 발이 뜬 정도(몸통 길이 비율). 점프마다 봉우리가 생긴다."""
     from .geometry import local_lift, rolling_median
 
     ankle_y = np.maximum(pts[:, LM["l_ankle"], 1], pts[:, LM["r_ankle"], 1])
@@ -443,9 +458,7 @@ def jump_score(pts: np.ndarray, fps: float) -> tuple[float, int]:
     torso = rolling_median(np.linalg.norm(sh - hip, axis=1), int(fps * 0.5))
     lift = local_lift(ankle_y, int(0.6 * fps)) / np.maximum(torso, 1.0)
     # 1~2프레임짜리 튐 제거: 3프레임 최솟값
-    robust = np.array([lift[max(0, i - 1):i + 2].min() for i in range(len(lift))])
-    i = int(np.argmax(robust))
-    return float(robust[i]), i
+    return np.array([lift[max(0, i - 1):i + 2].min() for i in range(len(lift))])
 
 
 MAX_CANDIDATES = 6
@@ -496,6 +509,7 @@ def rank_candidates(detections, fps: float, width: int, height: int, touches: li
         players = [{"boxes": {f: _xywh(p) for f, (p, _) in c["track"].items()}} for c in cands]
         assign_touches(touches, players, fps)
         for c, p in zip(cands, players):
+            c["touches"] = sorted(p["touches"])
             if p["touches"]:
                 c["touch"] = min(p["touches"], key=lambda f: abs(f - c["peak"]))
     for c in cands:
@@ -690,24 +704,66 @@ def platform_frame(cand: dict) -> int:
     return cand["s0"] + int(np.argmax(score))
 
 
-def sequence_for(cand: dict, fps: float, width: int, height: int, prefix: str = "", skill: str = "spike") -> PoseSequence:
+# 기술별 분석 구간: 기준 순간(center) 몇 초 전 ~ 몇 초 후
+WINDOWS = {"serve": (2.2, 1.6), "toss": (1.6, 1.0), "receive": (1.6, 1.2), "spike": (1.5, 1.2), "block": (1.5, 1.2)}
+# 공을 친 순간(공 추적)이 자세로 찾은 기준 순간에서 이만큼(초) 안에 있으면 그 순간을 기준으로 삼는다
+TOUCH_TOL = {"serve": 1.0, "toss": 2.0, "receive": 2.0}
+
+
+def action_center(cand: dict, fps: float, skill: str) -> int:
+    """기술의 기준 순간(구간의 중심). 스파이크·블로킹: 점프 최고점, 서브·토스: 손이 가장 높이 올라간 순간,
+    리시브: 플랫폼 자세가 가장 뚜렷한 순간. 그 근처에 공이 손에 맞은 순간이 있으면 그걸 쓴다."""
+    if skill in ("serve", "toss"):
+        center = arm_action_frame(cand)
+    elif skill == "receive":
+        center = platform_frame(cand)
+    else:
+        return cand["peak"]
+    near = [t for t in cand.get("touches") or [] if cand["s0"] <= t <= cand["s1"]
+            and abs(t - center) <= TOUCH_TOL[skill] * fps]
+    return min(near, key=lambda t: abs(t - center)) if near else center
+
+
+def action_centers(cand: dict, fps: float, skill: str, limit: int = 3) -> list[int]:
+    """한 영상 안에서 같은 기술을 여러 번 했으면 각각의 기준 순간. 첫 번째가 가장 뚜렷한(기존과 같은) 동작.
+
+    스파이크·블로킹은 점프마다(가장 높은 점프의 절반 이상), 나머지는 공을 친 순간마다 하나씩.
+    서로 1.5초 이상 떨어진 것만 따로 센다."""
+    first = action_center(cand, fps, skill)
+    found = [first]
+    gap = int(1.5 * fps)
+    if skill in ("spike", "block"):
+        pts, _, _ = _track_arrays(cand["track"], cand["s0"], cand["s1"])
+        lift = lift_series(smooth(pts), fps)
+        top = float(lift.max()) if len(lift) else 0.0
+        order = np.argsort(-lift)
+        more = [cand["s0"] + int(i) for i in order if lift[i] >= max(0.15, 0.5 * top)]
+    else:
+        more = [t for t in cand.get("touches") or [] if cand["s0"] <= t <= cand["s1"]]
+    pre, post = WINDOWS.get(skill, WINDOWS["spike"])
+    for c in more:
+        if len(found) >= limit:
+            break
+        # 구간이 영상(선수 추적) 안에 대부분 들어와야 한다
+        if c - cand["s0"] < 0.6 * pre * fps or cand["s1"] - c < 0.6 * post * fps:
+            continue
+        if all(abs(c - f) >= gap for f in found):
+            found.append(c)
+    return found
+
+
+def sequence_for(cand: dict, fps: float, width: int, height: int, prefix: str = "", skill: str = "spike",
+                 center: int | None = None) -> PoseSequence:
     """후보 선수의 동작 구간만 잘라 자세 시퀀스로 만든다.
 
     스파이크: 점프 최고점 1.5초 전 ~ 1.2초 후. 서브: 손이 가장 높이 올라간 순간 2.2초 전 ~ 1.6초 후(토스~팔로스루).
+    center를 주면 그 프레임을 기준 순간으로 쓴다(한 영상의 여러 동작 분석).
     """
     t = cand["track"]
-    if skill == "serve":
-        center = arm_action_frame(cand)
-        start, end = max(cand["s0"], center - int(2.2 * fps)), min(cand["s1"], center + int(1.6 * fps))
-    elif skill == "toss":
-        center = arm_action_frame(cand)
-        start, end = max(cand["s0"], center - int(1.6 * fps)), min(cand["s1"], center + int(1.0 * fps))
-    elif skill == "receive":
-        center = platform_frame(cand)
-        start, end = max(cand["s0"], center - int(1.6 * fps)), min(cand["s1"], center + int(1.2 * fps))
-    else:
-        peak = cand["peak"]
-        start, end = max(cand["s0"], peak - int(1.5 * fps)), min(cand["s1"], peak + int(1.2 * fps))
+    if center is None:
+        center = action_center(cand, fps, skill)
+    pre, post = WINDOWS.get(skill, WINDOWS["spike"])
+    start, end = max(cand["s0"], center - int(pre * fps)), min(cand["s1"], center + int(post * fps))
     pts, vis, det = _track_arrays(t, start, end)
     note = f"{prefix} ({start / fps:.1f}~{end / fps:.1f}초 구간)." if prefix else ""
     if cand["jump"] < 0.15 and skill in ("spike", "block"):

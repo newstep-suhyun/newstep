@@ -47,7 +47,9 @@ def _hide_unseen_legs(analysis, seq):
 
 
 def analyze(seq, skill: str = DEFAULT):
-    return _hide_unseen_legs(SKILLS.get(skill, SKILLS[DEFAULT])["analyze"](seq), seq)
+    a = _hide_unseen_legs(SKILLS.get(skill, SKILLS[DEFAULT])["analyze"](seq), seq)
+    a.ball_contact = a.phases.contact is not None and a.phases.contact in seq.ball_contacts
+    return a
 
 
 VIEW_NOTE = ("옆이 아닌 방향(뒤·앞·대각선)에서 찍혀, 무릎·팔 각도는 화면 속 모습 대신 3D 자세 추정으로 계산했어요. "

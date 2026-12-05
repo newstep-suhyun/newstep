@@ -300,3 +300,13 @@ dialog#viewer .close { position: absolute; right: .5rem; top: .5rem; background:
 .metrics.cmp td, .metrics.cmp th { font-size: .88rem; }
 .summary h2 { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
 .btn.speak { padding: .35rem .7rem; font-size: .85rem; }
+
+.badge.ball { background: #fff4d6; color: #7a5600; margin-left: .3rem; }
+.scroll-x { overflow-x: auto; }
+.reps .metrics th .muted { font-weight: 400; }
+.reps .metrics { min-width: 100%; width: max-content; }
+.reps .metrics tbody th { min-width: 7.5em; max-width: 9em; white-space: normal; word-break: keep-all; }
+.reps .metrics td.val { padding-right: .7rem; }
+.reps .metrics.cmp th, .reps .metrics.cmp td { font-size: .8rem; padding: .45rem .25rem; }
+.reps .metrics tbody th { min-width: 6em; }
+.reps .metrics .dot { margin-right: .2rem; }

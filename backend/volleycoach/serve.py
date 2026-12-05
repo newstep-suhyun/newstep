@@ -9,7 +9,7 @@ from __future__ import annotations
 import numpy as np
 
 from .geometry import angle, angle_from_vertical_up, midpoint
-from .pose import LM, PoseSequence
+from .pose import LM, PoseSequence, snap_contact
 from .spike import Metric, Phases, SpikeAnalysis, _grade, _knee_angles, ankle_lift, body_scale, camera_view
 
 FLOAT_PHASES = [("toss", "토스"), ("contact", "타점"), ("follow", "팔로스루")]
@@ -61,6 +61,7 @@ def find_serve_phases(seq: PoseSequence) -> tuple[Phases, str, str, list[str]]:
     if takeoff is not None:
         # 점프 서브: 도약할 때 두 팔을 휘두르는 동작과 헷갈리지 않게, 공중에 떠 있는 동안에서 타점을 다시 찾는다
         side, ph.contact = find_contact(takeoff, (landing or n - 1) + 1)
+    ph.contact = snap_contact(seq, ph.contact, 0.25)
     p = side[0]
     wrist_y = seq.joint(f"{p}_wrist")[:, 1]
     kind = "jump" if takeoff is not None else "float"

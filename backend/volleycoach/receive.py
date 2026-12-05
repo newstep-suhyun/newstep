@@ -9,7 +9,7 @@ from __future__ import annotations
 import numpy as np
 
 from .geometry import angle, midpoint
-from .pose import LM, PoseSequence
+from .pose import LM, PoseSequence, snap_contact
 from .serve import serve_direction
 from .spike import Metric, Phases, SpikeAnalysis, _grade, _knee_angles, body_scale, camera_view
 
@@ -45,6 +45,7 @@ def find_receive_phases(seq: PoseSequence) -> tuple[Phases, list[str]]:
     e = min(n, low + int(0.4 * fps) + 1)
     k = low + int(np.argmax(up[low:e])) if e - low >= 2 else low
     ph.contact = k if up[k] > 0.08 and score[k] > 0 else low
+    ph.contact = snap_contact(seq, ph.contact, 0.35)
     if best <= 0:
         warnings.append("두 손을 모아 팔을 뻗은 리시브 자세를 찾지 못했습니다. 공을 받는 장면이 잘 보이게 찍어 주세요.")
 

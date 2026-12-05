@@ -9,7 +9,7 @@ from __future__ import annotations
 import numpy as np
 
 from .geometry import angle, midpoint
-from .pose import LM, PoseSequence
+from .pose import LM, PoseSequence, snap_contact
 from .serve import serve_direction
 from .spike import Metric, Phases, SpikeAnalysis, _grade, _knee_angles, body_scale, camera_view
 
@@ -38,6 +38,7 @@ def find_set_phases(seq: PoseSequence) -> tuple[Phases, list[str]]:
     # 받는 순간: 밀기 직전, 손이 머리 위에 있으면서 팔꿈치를 가장 많이 굽힌 순간
     cand = np.where(up[a:push + 1], elbows[a:push + 1], np.inf)
     ph.contact = a + int(np.argmin(cand)) if np.isfinite(cand).any() else push
+    ph.contact = snap_contact(seq, ph.contact, 0.3)
     # 팔 뻗기: 그 뒤 0.5초 안에서 팔꿈치가 가장 펴진 순간
     e = min(n, ph.contact + int(0.5 * fps) + 1)
     if e - ph.contact >= 2:

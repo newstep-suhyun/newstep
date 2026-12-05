@@ -11,7 +11,7 @@ from dataclasses import asdict, dataclass, field
 import numpy as np
 
 from .geometry import angle, angle_from_vertical_up, dist, local_lift, midpoint, rolling_median
-from .pose import PoseSequence
+from .pose import PoseSequence, snap_contact
 
 
 @dataclass
@@ -61,6 +61,7 @@ class SpikeAnalysis:
     phase_order: list[tuple[str, str]] = field(default_factory=lambda: list(SPIKE_PHASES))
     kind: str = ""                       # 세부 종류 (서브: float / jump)
     view3d: bool = False                 # 옆이 아닌 영상을 3D 자세로 보정해 분석했는지
+    ball_contact: bool = False           # 타점을 공 추적(공이 손에 맞은 순간)으로 확인했는지
 
     def to_dict(self, fps: float, offset: int = 0) -> dict:
         def t(i):
@@ -72,6 +73,7 @@ class SpikeAnalysis:
             "hitting_arm": self.hitting_arm,
             "view": self.view,
             "view3d": self.view3d,
+            "ball_contact": self.ball_contact,
             "phases": {k: {"frame": v, "time_sec": t(v)} for k, v in self.phases.to_dict().items()},
             "phase_order": [{"key": k, "label": label} for k, label in self.phase_order],
             "metrics": [m.to_dict() for m in self.metrics],
@@ -169,6 +171,7 @@ def find_phases(seq: PoseSequence) -> tuple[Phases, str, list[str]]:
     fastest = a0 + int(np.argmax(down[a0:a1 + 1]))
     a = max(a0, fastest - int(0.25 * fps))
     ph.contact = a + int(np.argmin(wrist_y[a:fastest + 1]))
+    ph.contact = snap_contact(seq, ph.contact, 0.25, max(0, a0 - int(0.1 * fps)), a1)
 
     if ph.takeoff is not None:
         knees = _knee_angles(seq)

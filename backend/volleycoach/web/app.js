@@ -1145,6 +1145,7 @@ function renderResult(id, data, stored = false, shared = null) {
       el("h2", {}, "코치 총평", speakButton(coach)),
       el("p", {}, coach.summary),
       el("div", { class: "meta" }, el("b", {}, report.skill_name || skillOf(report.skill).name), skillOf(report.skill).arms ? "" : ` · 때리는 팔: ${arm}`, contactT != null ? ` · ${(report.phase_order || []).find((p) => p.key === "contact")?.label || "타점"} ${contactT}초` : "",
+        report.ball_contact ? el("span", { class: "badge ball", title: "공이 손에 맞는 순간을 공 궤적으로 찾아 맞췄어요" }, "🏐 공 추적으로 확인") : "",
         report.clip_start ? ` · 원본 ${fmtTime(report.clip_start)}부터 (시각은 이 구간 기준)` : "",
         when ? ` · ${when}` : "", report.precise ? " · 🔍 고정밀" : "",
         stored ? el("span", { class: "saved" }, "✓ 이 기기에 저장됨") : null)),
@@ -1174,6 +1175,8 @@ function renderResult(id, data, stored = false, shared = null) {
         el("thead", {}, el("tr", {}, el("th", {}, "항목"), el("th", {}, "결과"), el("th", {}, "권장"))),
         el("tbody", {}, metricRows))),
 
+    repsCard(report),
+
     filmingCard(report),
 
     notes.length || (!report.filming && coach.filming_tips.length) ? el("section", { class: "card" },
@@ -1191,6 +1194,30 @@ function renderResult(id, data, stored = false, shared = null) {
       el("a", { class: "btn", href: "#/" }, shared ? "나도 영상 분석해 보기" : "새 영상 분석하기")),
   ].filter(Boolean));   // 빈 섹션(null)이 "null" 글자로 보이지 않게
   if (!shared) renderGrowth(id, data).catch(() => {});
+}
+
+// 한 영상에서 같은 기술을 여러 번 했을 때: 동작별 수치 비교
+function repsCard(report) {
+  const r = report.reps;
+  if (!r || !r.items || r.items.length < 2 || !r.metrics.length) return null;
+  const head = r.items.map((it) => el("th", { class: "small" }, `${it.index}번째`, it.primary ? " ★" : "",
+    el("div", { class: "muted" }, `${it.time_sec}초`)));
+  const cell = (m, v) => v ? el("td", { class: "val" }, el("span", { class: `dot ${v.status}`, title: STATUS_TEXT[v.status] }),
+    short({ ...m, value: v.value })) : el("td", { class: "val muted" }, "–");
+  const short = (m) => formatValue(m).replace("몸통 ", "");      // 좁은 화면에 표가 들어가게
+  const rows = r.metrics.map((m) => el("tr", {},
+    el("th", {}, m.name),
+    ...r.items.map((it) => cell(m, it.metrics[m.key])),
+    el("td", { class: "val" }, short({ ...m, value: m.avg }))));
+  const best = r.items.find((it) => it.index === r.best);
+  const worst = r.worst ? r.items.find((it) => it.index === r.worst) : null;
+  return el("section", { class: "card reps" },
+    el("h2", {}, `여러 번 한 동작 비교 (${r.count}번)`),
+    el("p", { class: "muted small" }, "이 영상에서 같은 동작을 여러 번 찾아 모두 쟀어요. ★ 표시가 위에서 자세히 본 동작이에요.",
+      worst ? ` 가장 좋았던 건 ${best.index}번째(${best.time_sec}초), 가장 아쉬웠던 건 ${worst.index}번째(${worst.time_sec}초)예요.` : ""),
+    el("div", { class: "scroll-x" }, el("table", { class: "metrics cmp" },
+      el("thead", {}, el("tr", {}, el("th", {}, "항목"), ...head, el("th", { class: "small" }, "평균"))),
+      el("tbody", {}, rows))));
 }
 
 // 이 영상이 분석하기 좋게 찍혔는지: 통과/고칠 점

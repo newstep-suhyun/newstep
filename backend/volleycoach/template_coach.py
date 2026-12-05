@@ -654,6 +654,32 @@ def _order(m: dict) -> tuple:
     return (m["confidence"] == "low", m["status"] != "improve", injury_first, m.get("priority", 5))
 
 
+def _reps_sentence(reps: dict | None) -> str:
+    """여러 번 한 동작: 가장 좋았던·아쉬웠던 동작과, 매번 가장 들쭉날쭉한 항목."""
+    if not reps or reps.get("count", 0) < 2:
+        return ""
+    times = {it["index"]: it["time_sec"] for it in reps.get("items", [])}
+    out = f"이 영상에서 같은 동작을 {reps['count']}번 찾아 비교했어요."
+    if reps.get("worst"):
+        out += (f" {times.get(reps['best'])}초 동작이 가장 좋았고 {times.get(reps['worst'])}초 동작이 가장 아쉬웠어요.")
+    spread = []
+    for m in reps.get("metrics", []):
+        rng = m["max"] - m["min"]
+        unit = m.get("unit", "")
+        big = (unit.startswith("°") and rng >= 20) or (unit[:1] in ("%", "c") and rng >= 10) \
+            or (unit.startswith("초") and rng >= 0.15)
+        if big:
+            spread.append((rng / max(abs(m["avg"]), 1e-6), m))
+    if spread:
+        m = max(spread, key=lambda x: x[0])[1]
+        u = {"°": "°", "%": "%", "c": "cm"}.get(m["unit"][:1], "초")
+        lo, hi = (f"{m['min']:.0f}", f"{m['max']:.0f}") if u != "초" else (f"{m['min']:.2f}", f"{m['max']:.2f}")
+        last = m["name"][-1]
+        topic = "은" if "가" <= last <= "힣" and (ord(last) - 0xAC00) % 28 else "는"
+        out += f" {m['name']}{topic} 매번 {lo}에서 {hi}{u}까지 달라져서, 같은 자세를 반복하는 연습이 필요해요."
+    return out
+
+
 def template_feedback(report: dict, max_improvements: int = 3) -> CoachFeedback:
     rng = random.Random(_seed(report))
     skill = report.get("skill_name") or "스파이크"
@@ -733,6 +759,7 @@ def template_feedback(report: dict, max_improvements: int = 3) -> CoachFeedback:
             "block": "지금 자세를 유지하면서 좌우로 이동한 뒤에도 같은 높이·같은 팔 모양으로 뛰는지 연습해 보세요.",
             "toss": "지금 자세를 유지하면서 앞·뒤·옆에서 오는 공도 같은 위치(이마 위)에서 받는지 연습해 보세요.",
         }.get(report.get("skill"), "지금 동작을 유지하면서 다양한 토스 높이와 위치에서 같은 자세가 나오는지 연습해 보세요.")
+    summary = (summary + " " + _reps_sentence(report.get("reps"))).strip()
     if report.get("view", "side") != "side" and "측면" not in summary:
         summary += " 이번 영상은 측면이 아닌 방향에서 찍혀 일부 판단은 참고용입니다."
 
