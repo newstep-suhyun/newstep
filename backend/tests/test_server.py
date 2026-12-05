@@ -153,7 +153,7 @@ def test_chunked_upload_limits(client):
 def test_access_code(tmp_path, monkeypatch):
     use_fakes(monkeypatch)
     c = TestClient(server.create_app(data_dir=tmp_path, access_code="spike2026"))
-    assert c.get("/api/session").json() == {"needs_code": True, "ok": False, "max_upload_mb": 200, "match_max_mb": 1500, "archive": False}
+    assert c.get("/api/session").json() == {"needs_code": True, "ok": False, "max_upload_mb": 200, "match_max_mb": 1500, "direct_max_mb": 0, "archive": False}
     assert c.post("/api/uploads", json={"filename": "a.mp4", "size": 4}).status_code == 401
     assert c.post("/api/analyze", files={"video": ("a.mp4", b"x", "video/mp4")}).status_code == 401
     assert c.post("/api/login", json={"code": "wrong"}).status_code == 401

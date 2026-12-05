@@ -152,3 +152,44 @@ def test_team_names_can_come_after_upload(tmp_path, monkeypatch):
     b = wait_done(c, up)
     assert b["match"]["settings"]["us"] == "새싹" and b["match"]["settings"]["them"] == "번개"
     assert b["match"]["settings"]["set_no"] == 2
+
+
+def test_direct_upload_to_storage(tmp_path, monkeypatch):
+    """큰 원본: 저장소로 바로 올리고, 서버는 줄여서 가져온 뒤 원본을 지운다."""
+    from volleycoach import gcs
+
+    store, deleted = {}, []
+    monkeypatch.setattr(server, "UPLOAD_BUCKET", "bkt")
+    monkeypatch.setattr(gcs, "start_upload", lambda b, n, size, origin: f"https://up/{n}?origin={origin}")
+    monkeypatch.setattr(gcs, "received", lambda s, size: 16)
+    monkeypatch.setattr(gcs, "object_size", lambda b, n: store.get(n))
+    monkeypatch.setattr(gcs, "delete", lambda b, n: deleted.append(n))
+    monkeypatch.setattr(gcs, "media", lambda b, n: (f"gs://{n}", "Authorization: x\r\n"))
+    shrunk = []
+    monkeypatch.setattr(server, "shrink_source", lambda src, out, h, p=None: (shrunk.append(src), out.write_bytes(b"v")))
+    monkeypatch.setattr(server, "analyze_match", fake_analyze_match)
+    monkeypatch.setattr(server, "match_rerender", fake_rerender)
+    c = TestClient(server.create_app(data_dir=tmp_path / "d"))
+    assert c.get("/api/session").json()["direct_max_mb"] > 0
+    size = 3 * 1024 ** 3                                      # 3GB: 서버로 올리는 한도(1500MB)보다 큼
+    r = c.post("/api/uploads", json={"filename": "set.MOV", "size": size, "kind": "match", "direct": True,
+                                     "match": {"us": "새싹"}}, headers={"Origin": "https://site"})
+    assert r.status_code == 200
+    up, sess = r.json()["upload_id"], r.json()["session"]
+    assert "origin=https://site" in sess
+    assert c.get(f"/api/uploads/{up}/received").json() == {"received": 16}
+    assert c.post(f"/api/uploads/{up}/complete", json={}).status_code == 400   # 아직 다 안 올라감
+    store[f"uploads/{up}.mov"] = size
+    assert c.post(f"/api/uploads/{up}/complete", json={"match": {"them": "번개"}}).status_code == 200
+    b = wait_done(c, up)
+    assert b["state"] == "done" and b["match"]["settings"]["them"] == "번개"
+    assert shrunk == [f"gs://uploads/{up}.mov"] and deleted == [f"uploads/{up}.mov"]
+    assert b["can_rerender"]
+
+
+def test_direct_upload_off_without_bucket(tmp_path, monkeypatch):
+    monkeypatch.setattr(server, "UPLOAD_BUCKET", "")
+    c = TestClient(server.create_app(data_dir=tmp_path))
+    assert c.get("/api/session").json()["direct_max_mb"] == 0
+    r = c.post("/api/uploads", json={"filename": "s.mp4", "size": 10, "kind": "match", "direct": True})
+    assert r.status_code == 400

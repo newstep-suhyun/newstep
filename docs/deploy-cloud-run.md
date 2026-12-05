@@ -90,6 +90,31 @@ gcloud run services update spike-coach --region asia-northeast3 --execution-envi
 - 보관된 결과는 콘솔 **Cloud Storage → 버킷**에서 볼 수 있고, 지우려면 거기서 폴더를 삭제합니다.
 - 한 번 설정하면 나중에 `gcloud run deploy`로 새 버전을 올려도 유지됩니다.
 
+### 큰 경기 영상 바로 올리기 켜기 (위 보관 버킷이 있어야 함, 선택)
+휴대폰에서 영상을 줄이지 못할 때(4K 원본, 영상 줄이기를 지원하지 않는 브라우저 등) 원본을 서버 대신
+**Cloud Storage로 바로** 올리고, 서버가 줄여서 분석합니다. 한도는 기본 20GB이고, 끊겨도 이어서 올라갑니다.
+원본은 서버가 줄인 직후 지우며, 혹시 남은 원본도 하루 뒤 자동으로 지워집니다. Cloud Shell에서 차례로:
+
+```bash
+PROJECT=$(gcloud config get-value project); BUCKET=$PROJECT-spike-results; SITE=https://newstep11.web.app
+```
+
+```bash
+printf '[{"origin":["%s"],"method":["PUT","OPTIONS"],"responseHeader":["Content-Type","Content-Range","Range"],"maxAgeSeconds":3600}]' "$SITE" > cors.json && gcloud storage buckets update gs://$BUCKET --cors-file=cors.json
+```
+
+```bash
+printf '{"rule":[{"action":{"type":"Delete"},"condition":{"age":1,"matchesPrefix":["uploads/"]}}]}' > life.json && gcloud storage buckets update gs://$BUCKET --lifecycle-file=life.json
+```
+
+```bash
+gcloud run services update spike-coach --region asia-northeast3 --memory 4Gi --update-env-vars VOLLEYCOACH_UPLOAD_BUCKET=$BUCKET
+```
+
+- `SITE`는 접속하는 사이트 주소로 바꿔 주세요(run.app 주소로도 쓰면 쉼표로 함께: `"https://a.web.app","https://b.run.app"` 형식은 cors.json을 직접 고치면 됩니다).
+- 메모리 4Gi: 큰 원본을 줄인 영상과 모음 영상을 서버 메모리에 잠시 두기 때문입니다.
+- 원본이 4K·60fps면 서버에서 줄이는 데 영상 길이의 절반~한 배 정도 걸립니다(25분 영상 → 15~25분).
+
 ## 5. 쉬운 주소 만들기 (Firebase Hosting, 무료)
 `https://spike-coach-66647738189.asia-northeast3.run.app` 대신 **`https://원하는이름.web.app`** 으로 접속하게 합니다.
 Firebase Hosting이 받은 요청을 그대로 Cloud Run 서버로 넘겨 줍니다. 기존 run.app 주소도 계속 됩니다.

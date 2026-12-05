@@ -330,6 +330,44 @@ def _has_audio(path: Path) -> bool:
         return False
 
 
+def _probe_duration(src: str, headers: str | None = None) -> float:
+    cmd = ["ffprobe", "-v", "error"] + (["-headers", headers] if headers else []) + [
+        "-show_entries", "format=duration", "-of", "csv=p=0", src]
+    try:
+        return float(subprocess.run(cmd, capture_output=True, text=True, timeout=120).stdout.strip() or 0)
+    except (ValueError, subprocess.SubprocessError, OSError):
+        return 0.0
+
+
+def shrink_source(src: str, out_path: str | Path, headers: str | None = None, on_progress=None) -> None:
+    """큰 원본(4K·60fps, 휴대폰에서 줄이지 못한 영상)을 1280px·최대 30fps로 줄인다.
+
+    src는 파일 경로나 주소(Cloud Storage), headers는 주소를 읽을 때 쓰는 인증 헤더."""
+    out_path = Path(out_path)
+    total = _probe_duration(src, headers)
+    net = (["-headers", headers, "-rw_timeout", "60000000", "-reconnect", "1", "-reconnect_streamed", "1",
+            "-reconnect_delay_max", "30"] if headers else [])
+    tmp = out_path.with_suffix(".part.mp4")
+    cmd = (["ffmpeg", "-y", "-v", "error", "-nostdin", "-progress", "pipe:1"] + net +
+           ["-i", src, "-map", "0:v:0", "-map", "0:a:0?",
+            "-vf", "scale=1280:1280:force_original_aspect_ratio=decrease:force_divisible_by=2", "-fpsmax", "30",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "25", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", "-f", "mp4", str(tmp)])
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    for line in proc.stdout:
+        if line.startswith("out_time_us=") and on_progress and total > 0:
+            try:
+                on_progress(min(int(line.split("=")[1]) / 1e6 / total, 1.0))
+            except ValueError:
+                pass
+    err = proc.stderr.read()
+    if proc.wait() != 0 or not tmp.exists() or tmp.stat().st_size < 1000:
+        log.error("ffmpeg shrink failed: %s", err[-2000:])
+        tmp.unlink(missing_ok=True)
+        raise ValueError("올린 영상을 읽지 못했습니다. mp4/mov 영상인지 확인해 주세요.")
+    tmp.replace(out_path)
+
+
 def render_highlight(video_path: str | Path, rallies: list[dict], scored: list[dict], names: dict,
                      out_path: str | Path, duration: float, set_no: int | None = None, on_progress=None) -> dict | None:
     """랠리만 이어 붙이고 점수판을 그린 모음 영상(mp4). ffmpeg가 없으면 None."""

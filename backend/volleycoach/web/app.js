@@ -1805,13 +1805,13 @@ async function putChunk(id, offset, blob) {
   }
 }
 
-async function startMatchUpload(file, settings, stream) {
+async function startMatchUpload(file, settings, stream, direct = false) {
   const { res, body } = await api("api/uploads", {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ filename: stream ? "set.mp4" : file.name || "set.mp4", size: stream ? 0 : file.size,
-      stream, kind: "match", match: settings }),
+      stream, direct, kind: "match", match: settings }),
   });
-  if (!res.ok) throw new Error(body.error || "업로드를 시작하지 못했어요.");
+  if (!res.ok) throw new Error(body.error || body.detail || "업로드를 시작하지 못했어요.");
   return body;
 }
 
@@ -1872,12 +1872,18 @@ async function matchSend(file, settings) {
   setProgress("영상 준비 중…", 0.01);
   keepAwake(true);
   try {
+    let why = "";
     try {
       if (await streamMatch(file, settings, live)) return;
+      why = window.VideoEncoder ? "이 영상 형식을 이 기기에서 줄일 수 없어요" : "이 브라우저는 영상 줄이기를 지원하지 않아요";
     } catch (e) {
       if (e instanceof NeedCode) throw e;
       console.warn("이 기기에서 줄여 올리기 실패 → 원본을 올림", e);
+      why = `이 기기에서 줄이다 멈췄어요(${String(e?.message || e).slice(0, 60)})`;
     }
+    live.id = null;
+    const direct = (session.direct_max_mb || 0) * 1024 * 1024;
+    if (direct && file.size <= direct) return await directMatch(file, live, why);
     if (file.size > limit) {
       live.el.remove();
       return showError(`이 기기에서 영상을 줄이지 못했고, 원본이 너무 커요(${Math.round(file.size / 1048576)}MB). ${session.match_max_mb || 1500}MB 이하로 올려 주세요. 컴퓨터의 크롬 브라우저에서 올리면 자동으로 줄여서 올라가요.`, "올리지 못했어요");
@@ -1900,6 +1906,46 @@ async function matchSend(file, settings) {
     }
   } finally {
     keepAwake(false);
+  }
+}
+
+// 원본을 Cloud Storage로 바로 올린다(용량 제한이 크고, 끊겨도 이어서). 줄이기는 서버가 한다
+async function directMatch(file, live, why) {
+  const MB = 1048576;
+  document.getElementById("progress-note").textContent =
+    `${why ? why + ". " : ""}원본(${file.size >= 1024 * MB ? `${(file.size / MB / 1024).toFixed(1)}GB` : `${Math.round(file.size / MB)}MB`})을 그대로 올리고 서버에서 줄여요. 시간이 걸리니 와이파이에서 올리는 걸 추천해요. 이 화면은 열어 두세요(화면 꺼짐은 자동으로 막아요).`;
+  try {
+    const up = await startMatchUpload(file, live.settings, false, true);
+    live.id = up.upload_id;
+    const chunk = up.chunk_size || 16 * MB;
+    let offset = 0, failures = 0;
+    const t0 = Date.now();
+    while (offset < file.size) {
+      const sec = (Date.now() - t0) / 1000, rate = offset / Math.max(sec, 1);
+      const left = rate > 0 && offset > 8 * MB ? ` · 남은 시간 약 ${Math.max(1, Math.round((file.size - offset) / rate / 60))}분` : "";
+      setProgress(`원본 올리는 중… ${Math.round((offset / file.size) * 100)}% (${Math.round(offset / MB)}/${Math.round(file.size / MB)}MB)${left}`,
+        0.01 + (offset / file.size) * 0.04);
+      const end = Math.min(file.size, offset + chunk);
+      let status = 0;
+      try {
+        const r = await fetch(up.session, { method: "PUT", headers: { "Content-Range": `bytes ${offset}-${end - 1}/${file.size}` },
+          body: file.slice(offset, end) });
+        status = r.status;
+      } catch {}
+      if (status === 308 || status === 200 || status === 201) { offset = end; failures = 0; continue; }
+      // 끊김: 다른 앱에 다녀오면 / 잠시 뒤, 저장소가 받은 위치부터 이어서
+      if (document.hidden) await untilVisible();
+      else if (++failures > 8) throw new Error("업로드가 계속 끊겨요. 인터넷 연결을 확인하고 다시 올려 주세요.");
+      else await new Promise((r) => setTimeout(r, Math.min(15000, 1500 * failures)));
+      const { res, body } = await api(`api/uploads/${up.upload_id}/received`);
+      if (res.ok) offset = body.received;
+      else if (res.status === 410 || res.status === 404) throw new Error(body.error || "업로드가 만료됐어요. 처음부터 다시 올려 주세요.");
+    }
+    await finishMatchUpload(up.upload_id, file.size, live.settings);
+  } catch (e) {
+    if (e instanceof NeedCode) throw e;
+    live.el.remove();
+    showError(e.message || "업로드하지 못했어요.", "올리지 못했어요");
   }
 }
 

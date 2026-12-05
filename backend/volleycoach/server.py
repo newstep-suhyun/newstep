@@ -17,6 +17,7 @@ import shutil
 import threading
 import time
 import traceback
+import urllib.parse
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -27,7 +28,8 @@ from fastapi.staticfiles import StaticFiles
 
 from .knowledge import REASONS, Knowledge, catalog
 from .pose import cut_clip
-from .match import analyze_match, rerender as match_rerender, score_rallies
+from . import gcs
+from .match import analyze_match, rerender as match_rerender, score_rallies, shrink_source
 from .report import analyze_player, find_players
 from .skills import DEFAULT as DEFAULT_SKILL, SKILLS
 
@@ -45,6 +47,10 @@ UPLOAD_TTL = 3600       # 끝내지 않은 업로드는 1시간 뒤 정리
 CHOOSE_TTL = 86400      # 선수를 고르지 않고 둔 작업은 하루 뒤 정리
 REANALYZE_TTL = 3600    # 분석이 끝난 원본 영상은 '고정밀로 다시 분석'용으로 1시간만 보관
 MATCH_MAX_MB = int(os.environ.get("VOLLEYCOACH_MATCH_MAX_MB", "1500"))   # 세트 영상(15~25분)
+# 큰 원본은 Cloud Storage로 바로 올린다(서버 메모리를 거치지 않음). 버킷 이름을 넣으면 켜진다.
+UPLOAD_BUCKET = os.environ.get("VOLLEYCOACH_UPLOAD_BUCKET", "").strip()
+DIRECT_MAX_MB = int(os.environ.get("VOLLEYCOACH_DIRECT_MAX_MB", "20000"))
+DIRECT_TTL = 6 * 3600          # 바로 올리기는 서버를 거치지 않아 중간 소식이 없다 → 넉넉히 기다린다
 MATCH_TTL = 6 * 3600    # 세트 영상 원본은 점수 고친 뒤 모음 영상을 다시 만들 수 있게 6시간 보관
 MATCH_KEEP_INPUTS = 2   # 서버 메모리(임시 폴더)를 아끼려고 세트 영상 원본은 최근 2개만 남긴다
 COOKIE = "__session"   # Firebase Hosting을 거칠 때 전달되는 유일한 쿠키 이름
@@ -171,15 +177,25 @@ class Jobs:
 
     def _run_match(self, job_id: str, video: Path):
         def step():
-            settings = (self.read(job_id) or {}).get("match") or {}
+            st0 = self.read(job_id) or {}
+            settings = st0.get("match") or {}
             self.write(job_id, state="running", stage="분석 시작", progress=0.01)
             out = self.dir(job_id) / "out"
             prog = self.progress(job_id)
-            res = analyze_match(video, out, settings, on_progress=lambda st, f: prog(st, 0.9 * f))
+            lo, span = 0.0, 1.0
+            if st0.get("gcs_name"):          # Cloud Storage에 올린 원본 → 분석·모음 영상용으로 줄여서 가져온다
+                try:
+                    prog("원본 영상 줄이는 중", 0.01)
+                    url, auth = gcs.media(UPLOAD_BUCKET, st0["gcs_name"])
+                    shrink_source(url, video, auth, lambda r: prog("원본 영상 줄이는 중", 0.01 + 0.34 * r))
+                finally:
+                    gcs.delete(UPLOAD_BUCKET, st0["gcs_name"])
+                lo, span = 0.35, 0.65
+            res = analyze_match(video, out, settings, on_progress=lambda st, f: prog(st, lo + span * 0.9 * f))
             # 분석하는 동안 바꾼 팀 이름·코트를 반영(영상을 먼저 올리고 나중에 적어도 된다)
             res["settings"] = {**res["settings"], **((self.read(job_id) or {}).get("match") or {})}
-            self.write(job_id, stage="랠리 모음 영상 만드는 중", progress=0.7)
-            res = match_rerender(video, out, res, lambda r: prog("랠리 모음 영상 만드는 중", 0.7 + 0.29 * r))
+            self.write(job_id, stage="랠리 모음 영상 만드는 중", progress=lo + span * 0.7)
+            res = match_rerender(video, out, res, lambda r: prog("랠리 모음 영상 만드는 중", lo + span * (0.7 + 0.29 * r)))
             self.save_match(job_id, res)
             self.write(job_id, state="done", stage="완료", progress=1.0, finished=time.time())
             self.trim_match_inputs(keep=job_id)
@@ -189,7 +205,9 @@ class Jobs:
     def save_match(self, job_id: str, res: dict):
         out = self.dir(job_id) / "out"
         out.mkdir(parents=True, exist_ok=True)
-        (out / "report.json").write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
+        tmp = out / "report.json.tmp"            # 결과를 보는 중에 반쯤 쓰인 파일을 읽지 않게
+        tmp.write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
+        tmp.replace(out / "report.json")
         (out / "coach.json").write_text(json.dumps({"kind": "match"}), encoding="utf-8")
         self.save_to_archive(job_id, out)
         if self.archive and (self.archive / job_id / "highlight.mp4").exists():
@@ -325,7 +343,11 @@ class Jobs:
         for d in jobs:
             st = self.read(d.name) or {}
             age = time.time() - st.get("updated", 0)
-            if (st.get("state") == "uploading" and age > UPLOAD_TTL) or (st.get("state") == "choose" and age > CHOOSE_TTL):
+            if st.get("state") == "uploading" and st.get("gcs_name"):
+                if time.time() - st.get("created", 0) > DIRECT_TTL:
+                    gcs.delete(UPLOAD_BUCKET, st["gcs_name"])
+                    shutil.rmtree(d, ignore_errors=True)
+            elif (st.get("state") == "uploading" and age > UPLOAD_TTL) or (st.get("state") == "choose" and age > CHOOSE_TTL):
                 shutil.rmtree(d, ignore_errors=True)
             elif st.get("state") in ("done", "error") and age > (MATCH_TTL if st.get("kind") == "match" else REANALYZE_TTL):
                 for f in d.glob("input.*"):
@@ -439,6 +461,7 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
     @app.get("/api/session")
     def session(request: Request):
         return {"needs_code": gate.enabled, "ok": gate.allowed(request), "max_upload_mb": MAX_UPLOAD_MB, "match_max_mb": MATCH_MAX_MB,
+                "direct_max_mb": DIRECT_MAX_MB if UPLOAD_BUCKET else 0,
                 "archive": bool(jobs.archive)}
 
     @app.post("/api/login")
@@ -469,9 +492,12 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
     def upload_start(request: Request, filename: str = Body(...), size: int = Body(...),
                      skill: str = Body(DEFAULT_SKILL), start_sec: float = Body(0.0),
                      source_start: float = Body(0.0), number: str = Body(""), past: list = Body([]),
-                     kind: str = Body("player"), match: dict = Body({}), stream: bool = Body(False)):
+                     kind: str = Body("player"), match: dict = Body({}), stream: bool = Body(False),
+                     direct: bool = Body(False)):
         gate.check(request)
         check_skill(skill)
+        if kind == "match" and direct:
+            return start_direct_upload(request, filename, size, match)
         if kind == "match":
             return start_match_upload(filename, size, match, stream)
         if not (0 <= start_sec <= 6 * 3600 and 0 <= source_start <= 6 * 3600):
@@ -510,6 +536,52 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
                 raise HTTPException(400, "세트 번호는 1~5입니다.")
             out["set_no"] = v or None
         return out
+
+    def site_origin(request: Request) -> str | None:
+        """브라우저가 저장소로 올릴 수 있게 세션에 적는 사이트 주소(Origin, 없으면 Referer에서)."""
+        o = request.headers.get("origin")
+        if not o and request.headers.get("referer"):
+            u = urllib.parse.urlsplit(request.headers["referer"])
+            o = f"{u.scheme}://{u.netloc}" if u.scheme and u.netloc else None
+        return o
+
+    def start_direct_upload(request: Request, filename: str, size: int, match: dict):
+        """큰 원본: 브라우저가 Cloud Storage로 바로 올리도록 이어 올리기 세션을 열어 준다."""
+        if not UPLOAD_BUCKET:
+            raise HTTPException(400, "큰 영상 바로 올리기가 설정되지 않았습니다.")
+        ext = check_ext(filename)
+        if size <= 0:
+            raise HTTPException(400, "빈 파일입니다.")
+        if size > DIRECT_MAX_MB * 1024 * 1024:
+            raise HTTPException(413, f"영상이 너무 큽니다. {DIRECT_MAX_MB // 1000}GB 이하로 올려 주세요.")
+        settings = {"us": "우리팀", "them": "상대팀", "our_side": "near", "set_no": None} | clean_match_settings(match)
+        job_id = uuid.uuid4().hex
+        name = f"uploads/{job_id}{ext}"
+        try:
+            session = gcs.start_upload(UPLOAD_BUCKET, name, size, site_origin(request))
+        except gcs.GcsError as e:
+            traceback.print_exc()
+            raise HTTPException(502, "저장소에 올릴 준비를 하지 못했습니다. 잠시 후 다시 시도해 주세요.") from e
+        jobs.dir(job_id).mkdir(parents=True)
+        jobs.write(job_id, state="uploading", size=size, ext=".mp4", kind="match", match=settings,
+                   gcs_name=name, gcs_session=session, created=time.time())
+        return {"upload_id": job_id, "session": session, "chunk_size": 16 * 1024 * 1024}
+
+    @app.get("/api/uploads/{job_id}/received")
+    def upload_received(request: Request, job_id: str):
+        """바로 올리기가 끊겼을 때 저장소가 어디까지 받았는지(이어서 올릴 위치)."""
+        gate.check(request)
+        check_id(job_id)
+        st = jobs.read(job_id)
+        if not st or st.get("state") != "uploading" or not st.get("gcs_session"):
+            raise HTTPException(404, "업로드를 찾을 수 없습니다. 처음부터 다시 올려 주세요.")
+        try:
+            n = gcs.received(st["gcs_session"], st["size"])
+        except gcs.GcsError as e:
+            raise HTTPException(502, "저장소에 연결하지 못했습니다.") from e
+        if n < 0:
+            raise HTTPException(410, "업로드가 만료됐어요. 처음부터 다시 올려 주세요.")
+        return {"received": n}
 
     def start_match_upload(filename: str, size: int, match: dict, stream: bool):
         ext = check_ext(filename)
@@ -557,6 +629,17 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
         check_id(job_id)
         st = jobs.read(job_id)
         part = jobs.dir(job_id) / "upload.part"
+        if st and st.get("state") == "uploading" and st.get("gcs_name"):      # 저장소로 바로 올린 경우
+            try:
+                got = gcs.object_size(UPLOAD_BUCKET, st["gcs_name"])
+            except gcs.GcsError as e:
+                raise HTTPException(502, "저장소에 연결하지 못했습니다.") from e
+            if got != st["size"]:
+                raise HTTPException(400, "영상이 끝까지 올라가지 않았습니다. 다시 올려 주세요.")
+            if match:
+                jobs.write(job_id, match={**(st.get("match") or {}), **clean_match_settings(match)})
+            jobs.submit_match(job_id, jobs.dir(job_id) / "input.mp4")
+            return {"job_id": job_id}
         if not st or st.get("state") != "uploading" or not part.exists():
             raise HTTPException(404, "업로드를 찾을 수 없습니다. 처음부터 다시 올려 주세요.")
         expect = size if st.get("stream") else st["size"]
