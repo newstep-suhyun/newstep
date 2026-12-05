@@ -24,6 +24,7 @@ NEAR = 0.07                  # 같은 자리로 보는 거리(화면 너비 비�
 STEP = 0.1                   # 신호를 볼 때 프레임 간격(초)
 WINDOW = (-0.2, 1.2)         # 서브 호루라기 기준으로 신호를 볼 구간(초)
 HOLD_CHECK = (-3.5, -2.5, 2.5, 3.5)    # 이때도 같은 팔이 뻗어 있으면 신호가 아니라 계속 그런 자세
+NO_GAME_MAX_GAP = 240.0      # 랠리 사이를 이만큼까지만 본다(작전 타임 등 긴 쉼)
 MIN_AGREE = 0.7              # 공 궤적 서브 쪽과 이만큼 맞아야 주심 신호를 믿는다
 MIN_PAIRS = 4
 
@@ -55,8 +56,8 @@ def arm_of(models: _Models, img: np.ndarray, box) -> str | None:
     return next(iter(up)) if up and len(up) == 1 else None
 
 
-def arms_out(models: _Models, img: np.ndarray, box) -> set[str] | None:
-    """옆으로(어깨 높이) 뻗은 팔들 {"L", "R"}. 자세를 못 읽으면 None."""
+def _landmarks(models: _Models, img: np.ndarray, box):
+    """사람 상자의 자세 점들(크롭 안 비율 좌표)과 몸통 길이. 못 읽으면 None."""
     import mediapipe as mp
 
     x, y, w, h = box[:4]
@@ -75,12 +76,41 @@ def arms_out(models: _Models, img: np.ndarray, box) -> set[str] | None:
     torso = np.linalg.norm((p[11] + p[12]) / 2 - (p[23] + p[24]) / 2)
     if torso < 0.05:
         return None
+    return p, torso
+
+
+def arms_out(models: _Models, img: np.ndarray, box) -> set[str] | None:
+    """옆으로(어깨 높이) 뻗은 팔들 {"L", "R"}. 자세를 못 읽으면 None."""
+    lm = _landmarks(models, img, box)
+    if lm is None:
+        return None
+    p, torso = lm
     up = set()
     for sh, wr, name in ((11, 15, "L"), (12, 16, "R")):
         dx, dy = (p[wr] - p[sh]) / torso
         if abs(dx) >= 0.35 and dy <= 0.3:     # 손목이 어깨에서 옆으로 멀고, 어깨 높이쯤(아래로 늘어뜨리지 않음)
             up.add(name)
     return up
+
+
+def no_game_pose(models: _Models, img: np.ndarray, box) -> bool | None:
+    """노게임(재경기) 신호 자세인가: 선 채로 두 팔을 어깨 높이로 앞(또는 옆)으로 쭉 내밀고(두 엄지),
+    손이 얼굴에서 떨어져 있다. 호루라기를 두 손으로 입에 가져가는 동작, 쪼그려 앉아 기둥을 잡은 자세,
+    두 팔뚝을 세우는 아웃 신호는 아니다. 자세를 못 읽으면 None."""
+    lm = _landmarks(models, img, box)
+    if lm is None:
+        return None
+    p, torso = lm
+    hip, knee = (p[23] + p[24]) / 2, (p[25] + p[26]) / 2
+    if (knee[1] - hip[1]) / torso < 0.45:             # 쪼그려 앉음
+        return False
+    for sh, wr in ((11, 15), (12, 16)):
+        d = (p[wr] - p[sh]) / torso
+        if np.hypot(*d) < 0.55 or not -0.4 <= d[1] <= 0.25:
+            return False
+        if np.linalg.norm(p[wr] - p[0]) / torso < 0.45:   # 손이 얼굴 가까이(호루라기 물기)
+            return False
+    return True
 
 
 def _frames(cap, t0: float, t1: float, step: float):
@@ -177,24 +207,44 @@ def signal_at(models: _Models, cap, t: float, pos: tuple[float, float]):
     return arm, pos
 
 
-def arm_signals(video_path: str | Path, serve_times: list[float]) -> dict[float, str]:
-    """{서브 호루라기 시각: "L"|"R"} — 주심을 못 찾으면 빈 dict."""
+def no_game_in(models: _Models, cap, t0: float, t1: float, pos: tuple[float, float]) -> float | None:
+    """t0~t1 동안 주심이 노게임 신호를 한 시각(0.3초 넘게 이어질 때만). 없으면 None."""
+    t1 = min(t1, t0 + NO_GAME_MAX_GAP)
+    cands = [t for t, img in _frames(cap, t0, t1, 0.4) if _ref_arm(models, img, pos, no_game_pose)[0]]
+    for t in cands:                                   # 후보 둘레를 촘촘히 다시 본다
+        hits = sum(1 for _, img in _frames(cap, t - 0.4, t + 0.4, 0.1)
+                   if _ref_arm(models, img, pos, no_game_pose)[0])
+        if hits >= 3:
+            return round(t, 2)
+    return None
+
+
+def arm_signals(video_path: str | Path, serve_times: list[float], gaps: list[tuple[float, float]] | None = None):
+    """({서브 호루라기 시각: "L"|"R"}, {gaps 번호: 노게임 신호 시각}). 주심을 못 찾으면 ({}, {}).
+
+    gaps: 랠리가 끝난 뒤 ~ 다음 서브 전 구간들. 노게임 신호는 주장들을 불러 설명하기 전이나 뒤에 나와서
+    구간 전체를 본다."""
     if len(serve_times) < 3:
-        return {}
+        return {}, {}
     cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
-        return {}
+        return {}, {}
     models = _Models()
     try:
         pos = locate(models, cap, serve_times)
         if pos is None:
-            return {}
+            return {}, {}
         out = {}
         for t in serve_times:
             arm, pos = signal_at(models, cap, t, pos)
             if arm:
                 out[t] = arm
-        return out
+        replays = {}
+        for k, (a, b) in enumerate(gaps or []):
+            t = no_game_in(models, cap, a, b, pos)
+            if t is not None:
+                replays[k] = t
+        return out, replays
     finally:
         models.close()
         cap.release()
@@ -230,10 +280,29 @@ def apply_signals(rallies: list[dict], whistles: list[dict], signals: dict[float
     return {"signals": len(pairs), "changed": changed, "left": left}
 
 
+def mark_no_games(rallies: list[dict], replays: dict[int, float]) -> list[int]:
+    """노게임 신호처럼 보이는 자세가 나온 구간 바로 앞 랠리에 no_game(그 시각)을 붙인다. 붙인 랠리 id들.
+
+    주심이 던져 주는 공을 두 손으로 받을 때도 거의 같은 자세라서, 점수는 바꾸지 않고 '확인 필요'로만 알린다."""
+    out = []
+    for k, t in replays.items():
+        if 0 <= k < len(rallies):
+            rallies[k]["no_game"] = t
+            out.append(rallies[k]["id"])
+    return out
+
+
 def check_serves(video_path: str | Path, rallies: list[dict], whistles: list[dict]) -> dict | None:
     try:
         serves = sorted(w["t"] for w in whistles if w["kind"] == "serve")
-        return apply_signals(rallies, whistles, arm_signals(video_path, serves))
+        gaps = [(r["end"] + 0.5, (rallies[k + 1]["serve"]["t0"] if k + 1 < len(rallies) else r["end"] + 60) - 0.5)
+                for k, r in enumerate(rallies)]
+        signals, replays = arm_signals(video_path, serves, gaps)
+        info = apply_signals(rallies, whistles, signals)
+        no_games = mark_no_games(rallies, replays)
+        if no_games:
+            info = {**(info or {}), "no_games": no_games}
+        return info
     except Exception:                                 # 신호 확인이 실패해도 경기 분석은 계속
         log.exception("referee signal check failed")
         return None

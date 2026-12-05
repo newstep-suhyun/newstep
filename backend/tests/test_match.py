@@ -321,3 +321,11 @@ def test_rallies_without_serve_whistle_left_out():
     assert [x["start"] for x in r] == [10, 23, 41, 52] and r[3]["heard"] == {"serve": False, "end": True}
     assert match.mark_quiet(r, w) == {"3": "skip"} and r[3]["quiet"] and "quiet" not in r[0]
     assert match.mark_quiet(r, w[:2]) == {}          # 호루라기를 충분히 못 들었으면 안 뺀다
+
+
+def test_no_game_marks_rally_before_signal():
+    from volleycoach import referee
+
+    rallies = _ref_rallies(["near", "far", "far"])
+    assert referee.mark_no_games(rallies, {1: 31.5, 7: 99.0}) == [1]
+    assert rallies[1]["no_game"] == 31.5 and "no_game" not in rallies[0]

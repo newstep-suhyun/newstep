@@ -536,6 +536,7 @@ def analyze_match(video_path: str | Path, out_dir: str | Path, settings: dict, o
         "rallies": [{k: r[k] for k in ("id", "start", "end", "serve_side", "sure", "flights", "heard")} |
                     {"serve_x": r["serve"]["x0"], "serve_y": r["serve"]["y0"]} | ({"ref": r["ref"]} if "ref" in r else {})
                     | ({"quiet": True} if r.get("quiet") else {})
+                    | ({"no_game": r["no_game"]} if r.get("no_game") is not None else {})
                     for r in rallies],
         "overrides": quiet,
         "target": TARGET,
