@@ -8,7 +8,7 @@ from pathlib import Path
 
 from .annotate import save_candidate_images, save_keyframes, save_motion_video, save_scene_images
 from .pose import _center_scale, arm_action_frame, detect_people, platform_frame, ensure_model, rank_candidates, read_frames, sequence_for, track_from_point
-from .skills import DEFAULT, analyze, skill_name
+from .skills import DEFAULT, analyze, analyze_any_view, skill_name
 
 
 def build_report(analysis, seq, images: dict[str, str]) -> dict:
@@ -119,7 +119,8 @@ def _candidate_sequence(saved: dict, choice: int, chosen_by_user: bool, skill: s
 def _finish_report(seq, frames, truncated: bool, out_dir: Path, progress, precise: bool = False,
                    skill: str = DEFAULT) -> dict:
     progress("동작 분석 중", 0.95)
-    analysis = analyze(seq, skill)
+    analysis = analyze_any_view(seq, skill, frames, precise,
+                                lambda r: progress("3D 자세 계산 중", 0.95 + 0.01 * r))
     name = skill_name(analysis.skill)
     if truncated:
         analysis.warnings.insert(0, f"영상이 길어 앞 15초만 분석했습니다. {name} 한 번이 담긴 짧은 영상을 올려 주세요.")

@@ -266,3 +266,4 @@ dialog#viewer .close { position: absolute; right: .5rem; top: .5rem; background:
 .rec-btn:disabled { opacity: .4; cursor: default; }
 @keyframes pulse { 50% { transform: scale(.9); } }
 .cam-timer[hidden], .cam-rotate[hidden] { display: none; }
+.badge.b3d { background: #e0ecff; color: #1d4ed8; }

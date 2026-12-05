@@ -48,3 +48,35 @@ def _hide_unseen_legs(analysis, seq):
 
 def analyze(seq, skill: str = DEFAULT):
     return _hide_unseen_legs(SKILLS.get(skill, SKILLS[DEFAULT])["analyze"](seq), seq)
+
+
+VIEW_NOTE = ("옆이 아닌 방향(뒤·앞·대각선)에서 찍혀, 무릎·팔 각도는 화면 속 모습 대신 3D 자세 추정으로 계산했어요. "
+             "'3D 추정' 항목은 옆에서 찍었을 때보다 ±10~15° 정도 오차가 있을 수 있어요.")
+
+
+def analyze_any_view(seq, skill: str = DEFAULT, frames=None, precise: bool = False, on_progress=None):
+    """옆이 아닌 방향에서 찍었으면 3D 자세로 만든 가상 측면 영상으로 다시 분석한다(실패하면 원래 결과)."""
+    first = analyze(seq, skill)
+    if first.view == "side" or frames is None:
+        return first
+    try:
+        from .view3d import virtual_side, world_landmarks
+
+        vseq = virtual_side(seq, world_landmarks(frames, seq, precise, on_progress))
+    except Exception:              # 3D 추정이 실패해도 원래 결과는 보여 준다
+        import traceback
+        traceback.print_exc()
+        return first
+    if vseq is None:
+        return first
+    second = analyze(vseq, skill)
+    low_before = {m.key for m in first.metrics if m.confidence == "low"}
+    for m in second.metrics:
+        if m.key in low_before and m.status != "unknown":
+            m.confidence = "3d"
+    second.view = first.view
+    second.view3d = True
+    view_words = ("측면이 아닌", "옆이 아닌", "옆에서 찍")
+    second.warnings = [w for w in first.warnings if not any(v in w for v in view_words)] + \
+        [w for w in second.warnings if w not in first.warnings] + [VIEW_NOTE]
+    return second

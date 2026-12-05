@@ -60,6 +60,7 @@ class SpikeAnalysis:
     skill: str = "spike"
     phase_order: list[tuple[str, str]] = field(default_factory=lambda: list(SPIKE_PHASES))
     kind: str = ""                       # 세부 종류 (서브: float / jump)
+    view3d: bool = False                 # 옆이 아닌 영상을 3D 자세로 보정해 분석했는지
 
     def to_dict(self, fps: float, offset: int = 0) -> dict:
         def t(i):
@@ -70,6 +71,7 @@ class SpikeAnalysis:
             "kind": self.kind,
             "hitting_arm": self.hitting_arm,
             "view": self.view,
+            "view3d": self.view3d,
             "phases": {k: {"frame": v, "time_sec": t(v)} for k, v in self.phases.to_dict().items()},
             "phase_order": [{"key": k, "label": label} for k, label in self.phase_order],
             "metrics": [m.to_dict() for m in self.metrics],

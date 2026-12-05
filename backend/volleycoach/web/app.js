@@ -820,6 +820,7 @@ function renderMotion(report, coach, src, serverSrc) {
       c.items.length ? el("ul", {}, c.items.map((mt) => el("li", {},
         el("span", { class: `dot ${mt.status}` }), el("b", {}, mt.name), ` ${formatValue(mt)} · ${STATUS_TEXT[mt.status]}`,
         mt.confidence === "low" ? el("span", { class: "badge" }, "참고용") : null,
+        mt.confidence === "3d" ? el("span", { class: "badge b3d" }, "3D 추정") : null,
         el("div", { class: "muted small" }, mt.feedback),
         fixBy[mt.key] ? el("div", { class: "cap-fix" }, "💡 ", fixBy[mt.key]) : null)))
         : el("p", { class: "muted small" }, "이 장면에서 잰 항목은 없어요. 자세를 눈으로 확인해 보세요."));
@@ -966,6 +967,7 @@ function renderFix(id, imp, i, skill, readOnly = false) {
     el("div", { class: "fix-head" },
       el("span", { class: "num" }, i + 1),
       el("h3", {}, imp.title, imp.confidence === "low" ? el("span", { class: "badge" }, "참고용") : null,
+        imp.confidence === "3d" ? el("span", { class: "badge b3d" }, "3D 추정") : null,
         imp.covers?.length > 1 ? el("span", { class: "badge root" }, "원인 진단") : null)),
     el("p", {}, el("span", { class: "label" }, "지금 보이는 모습"), imp.problem),
     imp.cause ? el("p", { class: "cause" }, el("span", { class: "label" }, "🔎 원인으로 보이는 것"), imp.cause) : null,
@@ -1006,7 +1008,8 @@ function renderResult(id, data, stored = false, shared = null) {
   const metricRows = report.metrics.map((m) =>
     el("tr", {},
       el("th", {}, el("span", { class: `dot ${m.status}`, title: STATUS_TEXT[m.status] }), m.name,
-        m.confidence === "low" ? el("span", { class: "badge" }, "참고용") : null),
+        m.confidence === "low" ? el("span", { class: "badge" }, "참고용") : null,
+        m.confidence === "3d" ? el("span", { class: "badge b3d", title: "옆이 아닌 방향의 영상이라 3D 자세 추정으로 계산 (±10~15°)" }, "3D 추정") : null),
       el("td", { class: "val" }, m.status === "unknown" || m.value === null ? "–" : formatValue(m)),
       el("td", { class: "muted small" }, m.reference)));
 
