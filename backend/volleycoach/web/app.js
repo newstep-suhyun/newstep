@@ -291,10 +291,10 @@ async function upload(file) {
   }
   const dur = await videoDuration(file);
   if (dur && dur > CLIP_SEC + 1) return showTrim(file, dur);       // 긴 영상: 분석할 구간부터 고른다
-  if (file.size > limit * 1024 * 1024) {
+  if (file.size > limit * 1024 * 1024 && !(window.VideoDecoder && window.VideoEncoder)) {
     err.textContent = `영상이 너무 커요. ${limit}MB 이하로 올리거나, 보고 싶은 장면만 잘라서 올려 주세요.`; err.hidden = false; return;
   }
-  return send(file, 0);
+  return send(file, 0);             // 큰 영상은 send가 먼저 이 기기에서 줄여 본다
 }
 
 // ---------- 앱에서 바로 찍기: 촬영 가이드 + 셀프 타이머 ----------
@@ -479,7 +479,13 @@ function showTrim(file, dur) {
       el("button", { class: "btn", type: "button", onclick: async (e) => {
         e.currentTarget.disabled = true; video.pause();
         if (!big) return send(file, start);
-        try { send(await cutInBrowser(file, start, len), 0, start); }
+        try {
+          const small = await shrinkInBrowser(file, start, len).catch(() => null);   // 빠른 방법 먼저
+          if (small) { small.prepared = true; return send(small, 0, start); }
+          const cut = await cutInBrowser(file, start, len);
+          cut.prepared = true;
+          send(cut, 0, start);
+        }
         catch (x) {
           const m = document.getElementById("trim-error");
           if (m) { m.textContent = x.message || "구간을 자르지 못했어요."; m.hidden = false; e.target.disabled = false; }
@@ -544,7 +550,58 @@ async function pastSummary(skill) {
   return out;
 }
 
+// ---------- 올리기 전에 이 기기에서 영상 줄이기 ----------
+// 고른 구간만 잘라내고(프레임 정확, fps 그대로), 1080p보다 크면 1080p로 줄인다. 4K 60fps 15초(약 100MB)가
+// 10~20MB로 줄어 업로드가 빨라지고 서버도 덜 기다린다. 기기가 지원하지 않거나 실패하면 원본을 그대로 올린다.
+const SHRINK_SIDE = 1920;
+const SHRINK_MB = 40;          // 이보다 작고 자를 필요도 줄일 필요도 없으면 그대로 올린다
+let mediabunny = null;
+async function shrinkInBrowser(file, start, len) {
+  if (!window.VideoDecoder || !window.VideoEncoder) return null;
+  mediabunny ||= await import("./vendor/mediabunny.min.mjs");
+  const mb = mediabunny;
+  const input = new mb.Input({ source: new mb.BlobSource(file), formats: mb.ALL_FORMATS });
+  try {
+    const track = await input.getPrimaryVideoTrack();
+    if (!track) return null;
+    const dur = await input.computeDuration();
+    const w = track.displayWidth, h = track.displayHeight;
+    const end = Math.min(dur, start + len);
+    const resize = Math.max(w, h) > SHRINK_SIDE;
+    const trim = start > 0.05 || dur > end + 0.5;
+    const heavy = file.size > SHRINK_MB * 1024 * 1024;
+    if (!resize && !trim && !heavy) return null;
+    const scale = resize ? SHRINK_SIDE / Math.max(w, h) : 1;
+    const even = (v) => Math.max(2, Math.round(v / 2) * 2);
+    // 자르기만 하면 다시 압축하지 않고 그대로 복사(빠르고 화질 그대로). 줄이거나 너무 크면 다시 압축
+    const video = resize || heavy ? { width: even(w * scale), codec: "avc", bitrate: mb.QUALITY_HIGH, forceTranscode: true } : {};
+    const output = new mb.Output({ format: new mb.Mp4OutputFormat({ fastStart: "in-memory" }), target: new mb.BufferTarget() });
+    const conv = await mb.Conversion.init({ input, output, video, audio: { discard: true }, trim: { start, end }, showWarnings: false });
+    if (!conv.isValid || conv.discardedTracks.some((d) => d.track.type === "video")) return null;
+    app.replaceChildren(fromTemplate("tpl-progress"));
+    const note = document.getElementById("progress-note");
+    note.hidden = false;
+    note.textContent = resize ? `영상을 ${even(w * scale)}×${even(h * scale)}로 줄여서 올려요. 업로드가 훨씬 빨라져요.` : "고른 구간만 잘라서 올려요.";
+    conv.onProgress = (p) => setProgress(`이 기기에서 영상 준비 중… ${Math.round(p * 100)}%`, 0.005 + 0.01 * p);
+    await conv.execute();
+    const buf = output.target.buffer;
+    if (!buf || buf.byteLength < 1000) return null;
+    const out = new File([buf], "clip.mp4", { type: "video/mp4" });
+    return out.size < file.size ? out : null;
+  } finally {
+    input.dispose?.();
+  }
+}
+
 async function send(file, start, sourceStart = 0) {
+  if (!file.prepared) {
+    const small = await shrinkInBrowser(file, start, CLIP_SEC).catch((e) => { console.warn("shrink failed", e); return null; });
+    if (small) {
+      small.prepared = true;
+      return send(small, 0, start || sourceStart);
+    }
+    file.prepared = true;
+  }
   const limit = session.max_upload_mb || 200;
   if (file.size > limit * 1024 * 1024) return showError(`영상이 너무 커요. ${limit}MB 이하로 올려 주세요.`);
   app.replaceChildren(fromTemplate("tpl-progress"));
