@@ -121,6 +121,7 @@ class Jobs:
                 for f in [*self.dir(job_id).glob("input.*"), self.dir(job_id) / "clip.mp4"]:
                     f.unlink(missing_ok=True)
                 (self.dir(job_id) / "out" / "detections.pkl").unlink(missing_ok=True)
+                (self.dir(job_id) / "out" / "cache.pkl").unlink(missing_ok=True)
 
     def _run(self, job_id: str, video: Path):
         st0 = self.read(job_id) or {}
@@ -232,6 +233,7 @@ class Jobs:
                 for f in d.glob("input.*"):
                     f.unlink(missing_ok=True)
                 (d / "out" / "detections.pkl").unlink(missing_ok=True)
+                (d / "out" / "cache.pkl").unlink(missing_ok=True)
 
 
 def make_coach(report: dict, out_dir: Path, mode: str, past: list | None = None) -> dict:

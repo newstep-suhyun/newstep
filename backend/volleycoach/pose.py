@@ -124,6 +124,39 @@ def read_frames(video_path: str | Path, max_side: int = 960, max_seconds: float 
     return frames, float(fps), truncated
 
 
+def native_step(video_path: str | Path) -> tuple[float, int] | None:
+    """(원본 fps, read_frames가 솎는 간격). fps 정보가 없는 영상(webm 등)은 None."""
+    if Path(video_path).suffix.lower() == ".webm":
+        return None
+    cap = cv2.VideoCapture(str(video_path))
+    src_fps = cap.get(cv2.CAP_PROP_FPS) or 0.0
+    cap.release()
+    if not (5 <= src_fps <= 240):
+        return None
+    return float(src_fps), max(1, round(src_fps / TARGET_FPS))
+
+
+def read_window(video_path: str | Path, first: int, last: int, max_side: int = 960) -> list[np.ndarray]:
+    """원본 프레임 번호 first~last(포함)를 솎지 않고 읽는다. 동작 구간만 원본 fps(60fps 등)로 분석할 때 쓴다.
+
+    탐색(seek)은 코덱에 따라 어긋날 수 있어 앞부분은 디코딩만 하고(grab) 넘긴다."""
+    cap = cv2.VideoCapture(str(video_path))
+    out = []
+    i = 0
+    while i <= last:
+        if i < first:
+            if not cap.grab():
+                break
+        else:
+            ok, frame = cap.read()
+            if not ok:
+                break
+            out.append(_fit(frame, max_side))
+        i += 1
+    cap.release()
+    return out
+
+
 def _fit(frame: np.ndarray, max_side: int) -> np.ndarray:
     h, w = frame.shape[:2]
     scale = max_side / max(h, w)

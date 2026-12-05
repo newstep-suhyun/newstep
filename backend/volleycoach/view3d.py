@@ -25,7 +25,7 @@ def world_landmarks(frames: list[np.ndarray], seq: PoseSequence, precise: bool =
     from mediapipe.tasks.python import BaseOptions, vision
 
     n = len(seq)
-    h, w = frames[0].shape[:2]
+    h, w = frames[seq.offset].shape[:2]      # 앞부분이 비어 있는(None) 프레임 목록도 받는다
     out = np.full((n, 33, 3), np.nan)
     opts = vision.PoseLandmarkerOptions(
         base_options=BaseOptions(model_asset_path=str(ensure_model(variant="heavy" if precise else "full"))),

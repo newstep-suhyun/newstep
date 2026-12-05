@@ -57,7 +57,7 @@ VIEW_NOTE = ("옆이 아닌 방향(뒤·앞·대각선)에서 찍혀, 무릎·�
 def analyze_any_view(seq, skill: str = DEFAULT, frames=None, precise: bool = False, on_progress=None, world=None):
     """옆이 아닌 방향에서 찍었으면 3D 자세로 만든 가상 측면 영상으로 다시 분석한다(실패하면 원래 결과).
 
-    world: 이미 구한 3D 좌표(풀샷 추적 등). 없으면 선수 주변을 잘라 새로 구한다.
+    world: 이미 구한 3D 좌표(풀샷 추적 등) 또는 그것을 돌려주는 함수. 없으면 선수 주변을 잘라 새로 구한다.
     """
     first = analyze(seq, skill)
     if first.view == "side" or (frames is None and world is None):
@@ -67,6 +67,8 @@ def analyze_any_view(seq, skill: str = DEFAULT, frames=None, precise: bool = Fal
 
         if world is None:
             world = world_landmarks(frames, seq, precise, on_progress)
+        elif callable(world):      # 저장해 둔 결과가 있으면 그걸 쓰고, 없을 때만 계산하는 함수
+            world = world()
         vseq = virtual_side(seq, world)
     except Exception:              # 3D 추정이 실패해도 원래 결과는 보여 준다
         import traceback

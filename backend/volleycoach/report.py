@@ -9,7 +9,9 @@ import numpy as np
 from pathlib import Path
 
 from .annotate import save_candidate_images, save_keyframes, save_motion_video, save_scene_images
-from .pose import _center_scale, arm_action_frame, detect_people, platform_frame, ensure_model, rank_candidates, read_frames, sequence_for, track_from_point
+from .pose import (LM, detect_people, ensure_model, native_step, rank_candidates, read_frames, read_window,
+                   sequence_for, track_from_point)
+from .view3d import world_landmarks
 from .skills import DEFAULT, analyze, analyze_any_view, skill_name
 
 
@@ -121,33 +123,127 @@ def analyze_player(video_path: str | Path, out_dir: str | Path, choice: int = 0,
     with (out_dir / "detections.pkl").open("rb") as f:      # 이 서버가 1단계에서 직접 저장한 파일
         saved = pickle.load(f)
     fps, (w, h) = saved["fps"], saved["size"]
+    cache = _Cache(out_dir)
     if saved.get("wide") is not None:          # 풀샷: 축소 프레임 없이 고해상도 구간만 읽는다(메모리 절약)
-        return _wide_player(video_path, out_dir, saved, choice, point, skill, progress)
-    frames, _, _ = read_frames(video_path)
-    if precise and point is None:
-        # 후보 선수: 점프 최고점 근처에서 그 선수 위치를 시작점으로 삼아 고정밀로 다시 따라간다
-        cand = rank_candidates(saved["detections"], fps, w, h, saved.get("touches"), saved.get("numbers"),
-                            saved.get("target"))[choice]
-        key = {"serve": arm_action_frame, "toss": arm_action_frame, "receive": platform_frame}.get(skill, lambda c: c["peak"])(cand)
-        f = min(cand["track"], key=lambda k: abs(k - key))
-        cx, cy = _center_scale(cand["track"][f][0])[0]
-        point = (f, cx / w, cy / h)
+        return _wide_player(video_path, out_dir, saved, choice, point, skill, progress, cache)
+    lo: list = []                               # 30fps 프레임(필요할 때만 읽는다)
+
+    def lo_frames():
+        if not lo:
+            lo.extend(read_frames(video_path)[0])
+        return lo
+
     if point is not None:
-        stage = "고정밀로 선수 인식 중" if precise else "선택한 선수 따라가는 중"
-        progress(stage, 0.86)
-        f, x, y = point
-        model = ensure_model(variant="heavy") if precise else None
-        cand = track_from_point(frames, fps, int(f), (x * w, y * h), model_path=model,
-                                on_progress=lambda r: progress(stage, 0.86 + 0.08 * r),
-                                detections=saved["detections"])
-        seq = sequence_for(cand, fps, w, h, "고정밀 모드로 선택한 선수를 분석했습니다" if precise
-                           else "직접 지정한 선수를 분석했습니다", skill=skill)
+        who = ("pt", int(point[0]), round(float(point[1]), 4), round(float(point[2]), 4))
+        prefix = "고정밀 모드로 선택한 선수를 분석했습니다" if precise else "직접 지정한 선수를 분석했습니다"
+
+        def track():
+            stage = "선택한 선수 따라가는 중"
+            progress(stage, 0.86)
+            f, x, y = point
+            return track_from_point(lo_frames(), fps, int(f), (x * w, y * h),
+                                    on_progress=lambda r: progress(stage, 0.86 + 0.04 * r),
+                                    detections=saved["detections"])
+        cand = cache.get(("track30",) + who, track)
     else:
-        seq = _candidate_sequence(saved, choice, chosen_by_user, skill)
-    return _finish_report(seq, frames, saved["truncated"], out_dir, progress, precise, skill)
+        who = ("c", choice)
+        cand, prefix = _candidate(saved, choice, chosen_by_user)
+        if precise:
+            prefix = "고정밀 모드로 선택한 선수를 분석했습니다"
+    seq = sequence_for(cand, fps, w, h, prefix, skill)
+    frames = None
+    ns = native_step(video_path)
+    step = ns[1] if ns and abs(ns[0] / ns[1] - fps) < 0.5 else 1
+    if precise or step > 1:
+        # 동작 구간(2~4초)만 원본 fps(60fps 영상이면 60fps)로, 고정밀이면 무거운 모델로 다시 따라간다
+        lo.clear()                              # 메모리 절약: 30fps 프레임은 더 안 쓴다
+        refined = _refine(video_path, cache, who, seq, fps, step, w, h, precise, skill, prefix, progress)
+        if refined is not None:
+            seq, frames = refined
+    if frames is None:
+        frames = lo_frames()
+    wkey = ("world", who, precise, round(seq.fps, 3), seq.offset, len(seq))
+    world = lambda: cache.get(wkey, lambda: world_landmarks(frames, seq, precise,  # noqa: E731
+                                                            lambda r: progress("3D 자세 계산 중", 0.95 + 0.01 * r)))
+    return _finish_report(seq, frames, saved["truncated"], out_dir, progress, precise, skill, world=world)
 
 
-def _wide_player(video_path, out_dir: Path, saved: dict, choice: int, point, skill: str, progress) -> dict:
+class _Cache:
+    """오래 걸리는 계산 결과(선수 따라가기·3D 자세)를 결과 폴더에 저장해 두고, 다시 분석하거나 기술만 바꿀 때 재사용한다."""
+
+    def __init__(self, out_dir: Path):
+        self.path = out_dir / "cache.pkl"
+        try:
+            with self.path.open("rb") as f:     # 이 서버가 직접 저장한 파일
+                self.data = pickle.load(f)
+        except Exception:
+            self.data = {}
+
+    def get(self, key, make):
+        if key not in self.data:
+            self.put(key, make())
+        return self.data[key]
+
+    def put(self, key, value):
+        self.data[key] = value
+        try:
+            with self.path.open("wb") as f:
+                pickle.dump(self.data, f)
+        except Exception:
+            pass
+
+
+def _refine(video_path, cache: _Cache, who, seq30, fps: float, step: int, w: int, h: int, precise: bool,
+            skill: str, prefix: str, progress):
+    """30fps로 찾은 동작 구간을 원본 fps·(고정밀이면) 무거운 모델로 다시 인식. (새 시퀀스, 프레임 목록) 또는 None.
+
+    프레임 목록은 앞부분이 None으로 채워져 있어, 번호가 원본 영상의 프레임 번호와 같다."""
+    fps_n = fps * step
+    pad = int(0.5 * fps)
+    a = max(0, seq30.offset - pad) * step
+    b = (seq30.offset + len(seq30) - 1 + pad) * step + step - 1
+    key = ("refine", who, precise)
+    cand = next((c for a0, b0, c in cache.data.get(key, []) if a0 <= a and b <= b0), None)
+    win = None
+    if cand is None:
+        det = np.flatnonzero(seq30.detected)
+        if not len(det):
+            return None
+        stage = "고정밀로 동작 구간 인식 중" if precise else f"동작 구간을 원본 {fps_n:.0f}fps로 인식 중"
+        progress(stage, 0.9)
+        win = read_window(video_path, a, b)
+        i = int(det[np.argmin(np.abs(det - len(seq30) // 2))])
+        start = (seq30.offset + i) * step - a
+        if not 0 <= start < len(win):
+            return None
+        core = [LM["l_shoulder"], LM["r_shoulder"], LM["l_hip"], LM["r_hip"]]
+        xy = tuple(seq30.points[i][core].mean(0))
+        try:
+            c = track_from_point(win, fps_n, start, xy,
+                                 model_path=ensure_model(variant="heavy") if precise else None,
+                                 on_progress=lambda r: progress(stage, 0.9 + 0.05 * r))
+        except ValueError:
+            return None
+        cand = dict(track={k + a: v for k, v in c["track"].items()}, s0=c["s0"] + a, s1=c["s1"] + a,
+                    peak=c["peak"] + a, jump=c["jump"])
+        cache.put(key, cache.data.get(key, []) + [(a, b, cand)])
+    note = prefix
+    if step > 1:
+        note = f"{prefix} — 원본 {fps_n:.0f}fps" if prefix else f"원본 {fps_n:.0f}fps로 분석했습니다"
+    seq = sequence_for(cand, fps_n, w, h, note, skill)
+    # 원래(30fps)보다 놓친 장면이 많거나 구간이 짧아졌으면 원래 결과를 쓴다
+    if (seq.detected.mean() < seq30.detected.mean() - 0.1
+            or len(seq) / fps_n < 0.8 * len(seq30) / fps):
+        return None
+    if win is None or seq.offset < a or seq.offset + len(seq) - 1 > b:
+        a = seq.offset
+        win = read_window(video_path, a, seq.offset + len(seq) - 1)
+    if len(win) < seq.offset + len(seq) - a:
+        return None
+    return seq, [None] * a + win
+
+
+def _wide_player(video_path, out_dir: Path, saved: dict, choice: int, point, skill: str, progress, cache=None) -> dict:
     """풀샷 영상: 고른 후보(또는 누른 위치)의 선수를 고해상도로 따라가 분석한다(항상 고정밀 모델)."""
     from .wide import HiFrames, track_wide, world_for
 
@@ -162,8 +258,10 @@ def _wide_player(video_path, out_dir: Path, saved: dict, choice: int, point, ski
     f, x, y = point
     span = int(3.2 * fps)                      # 따라가는 범위(앞뒤 3초)만 고해상도로 들고 있는다
     hi = HiFrames(video_path, (h, w), keep=lambda i: abs(i - int(f)) <= span)
-    cand = track_wide(hi, fps, int(f), (x * w, y * h), precise=True,
-                      on_progress=lambda r: progress(stage, 0.86 + 0.08 * r))
+    who = ("wide", int(f), round(float(x), 4), round(float(y), 4))
+    make = lambda: track_wide(hi, fps, int(f), (x * w, y * h), precise=True,  # noqa: E731
+                              on_progress=lambda r: progress(stage, 0.86 + 0.08 * r))
+    cand = cache.get(who, make) if cache is not None else make()
     seq = sequence_for(cand, fps, w, h, "풀샷 영상에서 고른 선수를 확대해 분석했습니다", skill=skill)
     return _finish_report(seq, None, saved["truncated"], out_dir, progress, True, skill,
                           world=world_for(cand, seq), hi=hi)
@@ -183,7 +281,7 @@ def _hi_clip(hi, seq):
     return clip, replace(seq, points=P - (x0, y0), width=x1 - x0, height=y1 - y0)
 
 
-def _candidate_sequence(saved: dict, choice: int, chosen_by_user: bool, skill: str = DEFAULT):
+def _candidate(saved: dict, choice: int, chosen_by_user: bool):
     fps, (w, h) = saved["fps"], saved["size"]
     cands = rank_candidates(saved["detections"], fps, w, h, saved.get("touches"), saved.get("numbers"),
                             saved.get("target"))
@@ -195,7 +293,7 @@ def _candidate_sequence(saved: dict, choice: int, chosen_by_user: bool, skill: s
         prefix = f"{len(cands)}명 중 동작이 가장 뚜렷한 선수를 자동으로 골라 분석했습니다"
     else:
         prefix = ""
-    return sequence_for(cands[choice], fps, w, h, prefix, skill)
+    return cands[choice], prefix
 
 
 def _finish_report(seq, frames, truncated: bool, out_dir: Path, progress, precise: bool = False,
