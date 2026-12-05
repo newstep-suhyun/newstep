@@ -24,6 +24,7 @@ NEAR = 0.07                  # 같은 자리로 보는 거리(화면 너비 비�
 STEP = 0.1                   # 신호를 볼 때 프레임 간격(초)
 WINDOW = (-0.2, 1.2)         # 서브 호루라기 기준으로 신호를 볼 구간(초)
 HOLD_CHECK = (-3.5, -2.5, 2.5, 3.5)    # 이때도 같은 팔이 뻗어 있으면 신호가 아니라 계속 그런 자세
+NO_GAME_HOLD = 6             # 노게임 자세가 0.1초 간격으로 이만큼 이어져야(0.6초) 신호
 NO_GAME_MAX_GAP = 240.0      # 랠리 사이를 이만큼까지만 본다(작전 타임 등 긴 쉼)
 MIN_AGREE = 0.7              # 공 궤적 서브 쪽과 이만큼 맞아야 주심 신호를 믿는다
 MIN_PAIRS = 4
@@ -208,13 +209,18 @@ def signal_at(models: _Models, cap, t: float, pos: tuple[float, float]):
 
 
 def no_game_in(models: _Models, cap, t0: float, t1: float, pos: tuple[float, float]) -> float | None:
-    """t0~t1 동안 주심이 노게임 신호를 한 시각(0.3초 넘게 이어질 때만). 없으면 None."""
+    """t0~t1 동안 주심이 노게임 신호를 한 시각. 없으면 None.
+
+    노게임 신호는 두 팔을 내민 채 잠깐 멈춘다(약 0.8초). 심판들을 부르는 손짓이나 던져 준 공을 받는 동작은
+    같은 자세가 0.2~0.3초뿐이라, 0.6초 넘게 이어질 때만 신호로 본다."""
     t1 = min(t1, t0 + NO_GAME_MAX_GAP)
     cands = [t for t, img in _frames(cap, t0, t1, 0.4) if _ref_arm(models, img, pos, no_game_pose)[0]]
     for t in cands:                                   # 후보 둘레를 촘촘히 다시 본다
-        hits = sum(1 for _, img in _frames(cap, t - 0.4, t + 0.4, 0.1)
-                   if _ref_arm(models, img, pos, no_game_pose)[0])
-        if hits >= 3:
+        run = best = 0
+        for _, img in _frames(cap, t - 0.8, t + 0.8, 0.1):
+            run = run + 1 if _ref_arm(models, img, pos, no_game_pose)[0] else 0
+            best = max(best, run)
+        if best >= NO_GAME_HOLD:
             return round(t, 2)
     return None
 
