@@ -724,7 +724,7 @@ function renderChoose(id, candidates, scenes, failed, skill, guess, wide = false
         el("button", { class: `cand ${c.recommended ? "rec" : ""}`, type: "button", onclick: (e) => pick(c.n, e.currentTarget) },
           el("img", { src: img(c.image), alt: `${c.n}번 선수` }),
           el("span", { class: "cand-label" }, `${c.n}번`, c.recommended ? el("span", { class: "badge rec" }, "추천") : null),
-          el("span", { class: "muted small" }, `${Number(c.time_sec).toFixed(1)}초에 점프`)))),
+          el("span", { class: "muted small" }, `${Number(c.time_sec).toFixed(1)}초에 ${c.touch ? "🏐 공 터치" : "점프"}`)))),
       err,
       toggle),
     manualCard,
@@ -733,7 +733,8 @@ function renderChoose(id, candidates, scenes, failed, skill, guess, wide = false
 
 // 직접 지정: 장면을 넘기며 선수가 잘 보이는 장면에서 선수 몸을 누른다
 function renderManualPick(id, scenes) {
-  let k = Math.floor(scenes.length / 2), mark = null;
+  const firstTouch = scenes.findIndex((s) => s.touch);
+  let k = firstTouch >= 0 ? firstTouch : Math.floor(scenes.length / 2), mark = null;
   const picture = el("img", { alt: "장면", draggable: "false" });
   const dot = el("span", { class: "tap-dot", hidden: true });
   const time = el("span", { class: "scene-time" });
@@ -741,7 +742,7 @@ function renderManualPick(id, scenes) {
   const err = el("p", { class: "error", hidden: true });
   const show = () => {
     picture.src = `api/jobs/${id}/images/${scenes[k].image}`;
-    time.textContent = `${k + 1} / ${scenes.length} 장면 · ${scenes[k].time_sec}초`;
+    time.textContent = `${k + 1} / ${scenes.length} 장면 · ${scenes[k].time_sec}초${scenes[k].touch ? " · 🏐 공 맞은 순간(빨간 원)" : ""}`;
     mark = null; dot.hidden = true; go.disabled = true;
   };
   const stage = el("div", { class: "tap-stage", onclick: (e) => {
@@ -765,6 +766,7 @@ function renderManualPick(id, scenes) {
   return el("div", { class: "manual" },
     el("h3", {}, "직접 지정하기"),
     el("p", { class: "muted small" }, "① ◀ ▶ 로 장면을 넘겨 선수가 잘 보이는 장면을 고르고 ② 그 선수의 몸을 눌러 주세요."),
+    firstTouch >= 0 ? el("p", { class: "muted small" }, "🏐 공을 따라가 공이 맞은 순간을 찾았어요. 빨간 원(공) 바로 옆에서 공을 친 선수를 누르면 돼요.") : null,
     stage,
     el("div", { class: "scene-nav" },
       el("button", { class: "btn ghost", type: "button", onclick: () => step(-1), "aria-label": "이전 장면" }, "◀"),

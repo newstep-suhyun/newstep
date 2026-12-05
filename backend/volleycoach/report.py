@@ -52,8 +52,15 @@ def find_players(video_path: str | Path, out_dir: str | Path, on_progress=None) 
     detections = detect_people(frames, fps, on_progress=lambda f: progress("자세 인식 중", 0.05 + 0.75 * f))
     progress("선수 찾는 중", 0.82)
     h, w = frames[0].shape[:2]
+    touches = []
     try:
         cands = rank_candidates(detections, fps, w, h)
+        progress("공 따라가는 중", 0.82)
+        from .ball import find_touches
+
+        touches = find_touches(frames, fps, float(np.median([c["size"] for c in cands])))
+        if touches:
+            cands = rank_candidates(detections, fps, w, h, touches)
     except ValueError:            # 자동으로 못 찾아도 사용자가 직접 지정할 수 있게 계속 진행
         cands = []
     from .wide import is_wide
@@ -64,21 +71,22 @@ def find_players(video_path: str | Path, out_dir: str | Path, on_progress=None) 
         from .wide import save_wide_candidates, wide_candidates
 
         progress("풀샷 영상: 고해상도로 선수 찾는 중", 0.83)
-        wcands, hi = wide_candidates(video_path, frames, fps, on_progress=lambda r: progress(
+        wcands, hi, touches = wide_candidates(video_path, frames, fps, on_progress=lambda r: progress(
             "풀샷 영상: 고해상도로 선수 찾는 중", 0.83 + 0.1 * r))
         wide = [{"frame": c["frame"], "x": (c["box"][0] + c["box"][2] / 2) / w,
                  "y": (c["box"][1] + c["box"][3] / 2) / h} for c in wcands]
         info = save_wide_candidates(frames, hi, wcands, fps, out_dir)
         del hi
     with (out_dir / "detections.pkl").open("wb") as f:
-        pickle.dump({"detections": detections, "fps": fps, "truncated": truncated, "size": (w, h), "wide": wide}, f)
+        pickle.dump({"detections": detections, "fps": fps, "truncated": truncated, "size": (w, h), "wide": wide,
+                     "touches": touches}, f)
     if wide is not None:
-        return {"candidates": info, "scenes": save_scene_images(frames, fps, out_dir), "guess": None, "wide": True}
+        return {"candidates": info, "scenes": save_scene_images(frames, fps, out_dir, touches=touches), "guess": None, "wide": True}
     from .skill_guess import guess_skill
 
     guess = guess_skill(cands[0], fps) if cands else None    # 고른 기술과 달라 보이면 안내용
     return {"candidates": save_candidate_images(frames, cands, fps, out_dir),
-            "scenes": save_scene_images(frames, fps, out_dir), "guess": guess}
+            "scenes": save_scene_images(frames, fps, out_dir, touches=touches), "guess": guess}
 
 
 def analyze_player(video_path: str | Path, out_dir: str | Path, choice: int = 0, chosen_by_user: bool = False,
@@ -102,7 +110,7 @@ def analyze_player(video_path: str | Path, out_dir: str | Path, choice: int = 0,
     frames, _, _ = read_frames(video_path)
     if precise and point is None:
         # 후보 선수: 점프 최고점 근처에서 그 선수 위치를 시작점으로 삼아 고정밀로 다시 따라간다
-        cand = rank_candidates(saved["detections"], fps, w, h)[choice]
+        cand = rank_candidates(saved["detections"], fps, w, h, saved.get("touches"))[choice]
         key = {"serve": arm_action_frame, "toss": arm_action_frame, "receive": platform_frame}.get(skill, lambda c: c["peak"])(cand)
         f = min(cand["track"], key=lambda k: abs(k - key))
         cx, cy = _center_scale(cand["track"][f][0])[0]
@@ -160,7 +168,7 @@ def _hi_clip(hi, seq):
 
 def _candidate_sequence(saved: dict, choice: int, chosen_by_user: bool, skill: str = DEFAULT):
     fps, (w, h) = saved["fps"], saved["size"]
-    cands = rank_candidates(saved["detections"], fps, w, h)
+    cands = rank_candidates(saved["detections"], fps, w, h, saved.get("touches"))
     if not 0 <= choice < len(cands):
         raise ValueError("선택한 선수를 찾을 수 없습니다. 다시 올려 주세요.")
     if chosen_by_user:

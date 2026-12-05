@@ -170,8 +170,10 @@ def save_candidate_images(frames: list[np.ndarray], cands: list[dict], fps: floa
         scale = 280 / max(crop.shape[0], 1)
         crop = cv2.resize(crop, (max(1, int(crop.shape[1] * scale)), 280), interpolation=cv2.INTER_AREA)
         cv2.imwrite(str(out_dir / f"cand_{n}.jpg"), crop, [cv2.IMWRITE_JPEG_QUALITY, 85])
-        info.append({"n": n, "image": f"cand_{n}.jpg", "time_sec": round(c["peak"] / fps, 2),
-                     "recommended": n == 1, "jump": round(float(c["jump"]), 2)})
+        touched = c.get("touch") is not None
+        info.append({"n": n, "image": f"cand_{n}.jpg",
+                     "time_sec": round((c["peak"] if not touched or c["jump"] > 0.15 else c["touch"]) / fps, 2),
+                     "recommended": n == 1, "jump": round(float(c["jump"]), 2), "touch": touched})
 
     # 후보가 가장 많이 함께 보이는 프레임에 번호 상자를 그린다
     best = max(range(len(frames)), key=lambda i: (sum(i in c["track"] for c in cands), -abs(i - cands[0]["peak"])))
@@ -189,16 +191,27 @@ def save_candidate_images(frames: list[np.ndarray], cands: list[dict], fps: floa
     return info
 
 
-def save_scene_images(frames: list[np.ndarray], fps: float, out_dir: Path, count: int = 10) -> list[dict]:
-    """'직접 지정하기'용 장면 사진(scene_1.jpg …): 영상 전체에서 고르게 count장."""
-    idx = sorted(set(np.linspace(0, len(frames) - 1, min(count, len(frames))).astype(int).tolist()))
+def save_scene_images(frames: list[np.ndarray], fps: float, out_dir: Path, count: int = 10,
+                      touches: list[dict] | None = None) -> list[dict]:
+    """'직접 지정하기'용 장면 사진(scene_1.jpg …). 공을 친 순간(touches)이 있으면 그 장면을 먼저(공에 빨간 원),
+    나머지는 영상 전체에서 고르게 count장."""
     h, w = frames[0].shape[:2]
     scale = min(1.0, 720 / max(h, w))
+    picks = [(t["frame"], t) for t in sorted(touches or [], key=lambda t: t["frame"])[:8]]
+    even = np.linspace(0, len(frames) - 1, min(count, len(frames))).astype(int).tolist()
+    picks += [(i, None) for i in even if all(abs(i - f) > 0.3 * fps for f, _ in picks)]
+    picks.sort(key=lambda p: p[0])
     scenes = []
-    for n, i in enumerate(idx, 1):
-        img = cv2.resize(frames[i], (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA) if scale < 1 else frames[i]
+    for n, (i, t) in enumerate(picks, 1):
+        img = frames[i].copy() if t else frames[i]
+        if t:
+            r = max(10, int(0.012 * max(h, w)))
+            cv2.circle(img, (int(t["x"]), int(t["y"])), r, (0, 0, 0), 4)
+            cv2.circle(img, (int(t["x"]), int(t["y"])), r, (40, 40, 255), 2)
+        if scale < 1:
+            img = cv2.resize(img, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
         cv2.imwrite(str(out_dir / f"scene_{n}.jpg"), img, [cv2.IMWRITE_JPEG_QUALITY, 78])
-        scenes.append({"image": f"scene_{n}.jpg", "frame": int(i), "time_sec": round(i / fps, 1)})
+        scenes.append({"image": f"scene_{n}.jpg", "frame": int(i), "time_sec": round(i / fps, 1), "touch": t is not None})
     return scenes
 
 

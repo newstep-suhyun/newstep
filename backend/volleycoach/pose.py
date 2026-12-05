@@ -418,10 +418,11 @@ def jump_score(pts: np.ndarray, fps: float) -> tuple[float, int]:
 MAX_CANDIDATES = 6
 
 
-def rank_candidates(detections, fps: float, width: int, height: int) -> list[dict]:
+def rank_candidates(detections, fps: float, width: int, height: int, touches: list[dict] | None = None) -> list[dict]:
     """화면 속 선수 후보를 '스파이커일 가능성' 순으로 정렬.
 
     점프 높이 + 팔을 머리 위로 올린 정도 + 사람 크기(가까움) + 화면 중앙 + 등장 시간을 함께 본다.
+    touches(공을 친 순간들, ball.find_touches)가 있으면 공을 친 선수를 앞으로 올린다(c["touch"] = 프레임).
     """
     n = len(detections)
     tracks = [t for t in track_people(detections, fps=fps) if len(t) >= max(8, int(0.4 * fps))]
@@ -447,12 +448,25 @@ def rank_candidates(detections, fps: float, width: int, height: int) -> list[dic
     cands = [c for c in cands if c["size"] >= 0.3 * max_size]       # 멀리 있는 관중·선수 제외
     full_body = [c for c in cands if c["feet"] >= 0.3]                # 화면에 잘려 발이 안 보이는 사람 제외
     cands = full_body or cands
+    if touches:
+        from .ball import assign_touches
+
+        players = [{"boxes": {f: _xywh(p) for f, (p, _) in c["track"].items()}} for c in cands]
+        assign_touches(touches, players, fps)
+        for c, p in zip(cands, players):
+            if p["touches"]:
+                c["touch"] = min(p["touches"], key=lambda f: abs(f - c["peak"]))
     for c in cands:
         central = 1 - min(abs(c["cx"] - width / 2) / (width / 2), 1.0)
         c["rank"] = (min(c["jump"], 1.5) + 0.4 * c["arm"] + 0.4 * c["size"] / max_size
-                     + 0.2 * central + 0.3 * c["frames"] / n)
+                     + 0.2 * central + 0.3 * c["frames"] / n + (0.5 if c.get("touch") is not None else 0))
     cands.sort(key=lambda c: -c["rank"])
     return cands[:MAX_CANDIDATES]
+
+
+def _xywh(pts: np.ndarray) -> list[float]:
+    lo, hi = pts.min(0), pts.max(0)
+    return [float(lo[0]), float(lo[1]), float(hi[0] - lo[0]), float(hi[1] - lo[1])]
 
 
 def torso_hist(frame: np.ndarray, pts: np.ndarray):

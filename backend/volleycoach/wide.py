@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import logging
 import urllib.request
 from pathlib import Path
 
@@ -17,6 +18,8 @@ import cv2
 import numpy as np
 
 from .pose import DEFAULT_MODEL_DIR, LM, ensure_model, jump_score, read_frames, smooth, _track_arrays
+
+log = logging.getLogger(__name__)
 
 DETECTOR_URL = ("https://storage.googleapis.com/mediapipe-models/object_detector/"
                 "efficientdet_lite0/float32/latest/efficientdet_lite0.tflite")
@@ -141,7 +144,7 @@ def _link(scans: dict[int, list], gap: int) -> list[dict[int, list]]:
 
 
 def wide_candidates(video_path, lo_frames, fps: float, on_progress=None, limit: int = 6):
-    """풀샷 영상에서 선수 후보. [{"frame", "box"(축소 좌표 x,y,w,h), "jump", "time_sec"}] (추천 순)."""
+    """풀샷 영상에서 선수 후보. ([{"frame", "box"(축소 좌표 x,y,w,h), "jump", "touch"}] (추천 순), HiFrames, 공 터치들)."""
     from .geometry import local_lift
 
     hi = HiFrames(video_path, lo_frames[0].shape)
@@ -155,7 +158,7 @@ def wide_candidates(video_path, lo_frames, fps: float, on_progress=None, limit: 
             on_progress((k + 1) / len(idx))
     tracks = [t for t in _link(scans, gap=3 * every) if len(t) >= max(3, int(0.6 * SCAN_FPS))]
     if not tracks:
-        return [], hi
+        return [], hi, []
     out = []
     lo_h = lo_frames[0].shape[0]
     for t in tracks:
@@ -169,8 +172,30 @@ def wide_candidates(video_path, lo_frames, fps: float, on_progress=None, limit: 
                     "span": len(fr) / SCAN_FPS, "track": {f: [float(v) for v in t[f][:4]] for f in fr}})
     big = max(c["size"] for c in out)
     out = [c for c in out if c["size"] >= 0.35 * big and c["size"] > 0.03 * lo_h]   # 멀리 있는 관중 등 제외
-    out.sort(key=lambda c: -(min(c["jump"], 1.0) * 2 + 0.3 * c["size"] / big + 0.1 * min(c["span"], 5)))
-    return out[:limit], hi
+    touches = _mark_touches(out, lo_frames, fps)
+    out.sort(key=lambda c: -(min(c["jump"], 1.0) * 2 + 0.3 * c["size"] / big + 0.1 * min(c["span"], 5)
+                             + (0.6 if c.get("touch") is not None else 0)))
+    return out[:limit], hi, touches
+
+
+def _mark_touches(cands: list[dict], lo_frames, fps: float) -> list[dict]:
+    """공을 따라가 공을 친 순간을 찾고, 그때 공에 손이 닿는 선수 후보에 표시한다(c["touch"] = 프레임)."""
+    from .ball import assign_touches, find_touches
+
+    if not cands:
+        return []
+    touches = find_touches(lo_frames, fps, float(np.median([c["size"] for c in cands])))
+    players = [{"boxes": c["track"]} for c in cands]
+    assign_touches(touches, players, fps)
+    for c, p in zip(cands, players):
+        if not p["touches"]:
+            continue
+        t = min(p["touches"], key=lambda f: abs(f - c["frame"]))     # 점프에 가장 가까운 터치
+        c["touch"] = t
+        if not (c["jump"] > 0.12 and abs(c["frame"] - t) < 0.6 * fps):
+            g = min(c["track"], key=lambda f: abs(f - t))            # 점프와 상관없는 터치(리시브·토스)는 그 순간으로
+            c["frame"], c["box"] = g, list(c["track"][g])
+    return touches
 
 
 def save_wide_candidates(lo_frames, hi: HiFrames, cands: list[dict], fps: float, out_dir: Path) -> list[dict]:
@@ -187,8 +212,10 @@ def save_wide_candidates(lo_frames, hi: HiFrames, cands: list[dict], fps: float,
         crop = cv2.resize(crop, (max(1, int(crop.shape[1] * s)), 280),
                           interpolation=cv2.INTER_CUBIC if s > 1 else cv2.INTER_AREA)
         cv2.imwrite(str(out_dir / f"cand_{n}.jpg"), crop, [cv2.IMWRITE_JPEG_QUALITY, 85])
+        touched = c.get("touch") is not None
         info.append({"n": n, "image": f"cand_{n}.jpg", "time_sec": round(c["frame"] / fps, 2),
-                     "recommended": n == 1 and c["jump"] > 0.12, "jump": round(c["jump"], 2)})
+                     "recommended": n == 1 and (c["jump"] > 0.12 or touched), "jump": round(c["jump"], 2),
+                     "touch": touched})
     if cands:
         f = cands[0]["frame"]
         img = lo_frames[f].copy()
