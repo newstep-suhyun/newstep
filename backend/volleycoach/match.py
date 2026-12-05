@@ -500,8 +500,22 @@ def analyze_match(video_path: str | Path, out_dir: str | Path, settings: dict, o
     if not rallies:
         raise ValueError("랠리를 찾지 못했습니다. 코트 전체가 보이게 고정해서 찍은 영상인지 확인해 주세요.")
     serve_sides(rallies)
-    progress("랠리 장면 저장 중", 0.73)
+    referee = None
+    if whistles:
+        progress("주심 팔 신호로 서브 팀 확인 중", 0.72)
+        from .referee import check_serves
+
+        referee = check_serves(video_path, rallies, whistles)
+    progress("랠리 장면 저장 중", 0.76)
     save_thumbs(video_path, rallies, out_dir)
+    # 우리 주심 호루라기를 믿을 만큼 들었는데, 서브 호루라기도 끝 호루라기도 없는 공 비행 = 랠리 사이 공 주고받기일 때가 많다.
+    # 지우지는 않고 '랠리 아님'으로 두어서, 진짜 랠리면 사용자가 되살릴 수 있게 한다.
+    quiet = {}
+    if sum(1 for w in whistles if w["kind"] == "serve") >= 3:
+        for r in rallies:
+            if not r["heard"]["serve"] and not r["heard"]["end"]:
+                r["quiet"] = True
+                quiet[str(r["id"])] = "skip"
     result = {
         "kind": "match",
         "settings": {"us": settings.get("us") or "우리팀", "them": settings.get("them") or "상대팀",
@@ -509,9 +523,12 @@ def analyze_match(video_path: str | Path, out_dir: str | Path, settings: dict, o
         "duration": scan["duration"],
         "size": scan["size"],
         "whistles": whistles,
+        "referee": referee,
         "rallies": [{k: r[k] for k in ("id", "start", "end", "serve_side", "sure", "flights", "heard")} |
-                    {"serve_x": r["serve"]["x0"], "serve_y": r["serve"]["y0"]} for r in rallies],
-        "overrides": {},
+                    {"serve_x": r["serve"]["x0"], "serve_y": r["serve"]["y0"]} | ({"ref": r["ref"]} if "ref" in r else {})
+                    | ({"quiet": True} if r.get("quiet") else {})
+                    for r in rallies],
+        "overrides": quiet,
         "target": TARGET,
         # 공 비행 전체(시작, 끝, x, y, 크기): 붙은 랠리를 나눌 때 뒤 랠리의 서브를 다시 찾는 데 쓴다
         "flights_all": [[round(f["t0"], 2), round(f["t1"], 2), round(f["x0"], 4), round(f["y0"], 4),

@@ -1,0 +1,212 @@
+"""주심 팔 신호로 서브 팀 다시 확인하기.
+
+주심은 서브 허락 호루라기를 불면서 서브할 팀 쪽으로 한 팔을 어깨 높이로 뻗는다.
+네트 기둥 옆 심판대에 선 주심은 코트를 보고 서 있어서, 한쪽 팀은 늘 왼팔, 다른 팀은 늘 오른팔로 가리킨다.
+
+1) 서브 호루라기 직후 장면들에서 '팔을 옆으로 뻗은 사람'이 늘 같은 자리에 있으면 그 사람이 주심
+2) 서브 호루라기마다 주심의 어느 팔이 올라갔는지(왼팔/오른팔)
+3) 왼팔·오른팔이 앞쪽/뒤쪽 중 어디인지는 공 궤적으로 본 서브 쪽과 많이 맞는 쪽으로 정한다
+4) 그래서 공 궤적과 주심 신호가 다르면 주심 신호를 따르고 '확인 필요'로 표시한다
+"""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+log = logging.getLogger(__name__)
+
+LOCATE_WHISTLES = 8          # 주심 자리를 찾을 때 볼 서브 호루라기 수
+NEAR = 0.07                  # 같은 자리로 보는 거리(화면 너비 비율)
+STEP = 0.1                   # 신호를 볼 때 프레임 간격(초)
+WINDOW = (-0.2, 1.2)         # 서브 호루라기 기준으로 신호를 볼 구간(초)
+MIN_AGREE = 0.7              # 공 궤적 서브 쪽과 이만큼 맞아야 주심 신호를 믿는다
+MIN_PAIRS = 4
+
+
+class _Models:
+    def __init__(self):
+        import mediapipe as mp  # noqa: F401
+        from mediapipe.tasks.python import BaseOptions, vision
+
+        from .pose import ensure_model
+        from .wide import _detector
+
+        self.det = _detector(0.3)
+        self.pose = vision.PoseLandmarker.create_from_options(vision.PoseLandmarkerOptions(
+            base_options=BaseOptions(model_asset_path=str(ensure_model(variant="heavy"))),
+            running_mode=vision.RunningMode.IMAGE))
+
+    def close(self):
+        for m in (self.det, self.pose):
+            try:
+                m.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+
+def arm_of(models: _Models, img: np.ndarray, box) -> str | None:
+    """사람 상자 안에서 옆으로(어깨 높이) 뻗은 팔: "L"(본인 왼팔) | "R" | None."""
+    import mediapipe as mp
+
+    x, y, w, h = box[:4]
+    s = max(w, h) * 1.5
+    cx, cy = x + w / 2, y + h / 2
+    x0, y0 = int(max(0, cx - s / 2)), int(max(0, cy - s / 2))
+    crop = img[y0:y0 + int(s), x0:x0 + int(s)]
+    if crop.size == 0 or min(crop.shape[:2]) < 24:
+        return None
+    crop = cv2.resize(crop, (256, 256))
+    r = models.pose.detect(mp.Image(image_format=mp.ImageFormat.SRGB,
+                                    data=np.ascontiguousarray(cv2.cvtColor(crop, cv2.COLOR_BGR2RGB))))
+    if not r.pose_landmarks:
+        return None
+    p = np.array([[q.x, q.y] for q in r.pose_landmarks[0]])
+    torso = np.linalg.norm((p[11] + p[12]) / 2 - (p[23] + p[24]) / 2)
+    if torso < 0.05:
+        return None
+    up = []
+    for sh, wr, name in ((11, 15, "L"), (12, 16, "R")):
+        dx, dy = (p[wr] - p[sh]) / torso
+        if abs(dx) >= 0.35 and dy <= 0.3:     # 손목이 어깨에서 옆으로 멀고, 어깨 높이쯤(아래로 늘어뜨리지 않음)
+            up.append((abs(dx), name))
+    if len(up) != 1:                          # 두 팔 다 들거나(다른 신호) 안 들면 아님
+        return None
+    return up[0][1]
+
+
+def _frames(cap, t0: float, t1: float, step: float):
+    """t0~t1 사이를 step 간격으로 (시각, 이미지)."""
+    cap.set(cv2.CAP_PROP_POS_MSEC, max(0.0, t0) * 1000)
+    want = max(0.0, t0)
+    while want <= t1:
+        ok, img = cap.read()
+        if not ok:
+            return
+        now = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000
+        if now + 1e-3 >= want:
+            yield now, img
+            want += step
+
+
+def locate(models: _Models, cap, serve_times: list[float]) -> tuple[float, float] | None:
+    """서브 호루라기 직후 팔을 옆으로 뻗은 사람이 자꾸 나오는 자리(화면 비율 x, y)."""
+    from .wide import find_boxes
+
+    hits = []                                         # (호루라기 번호, x, y)
+    for k, t in enumerate(serve_times[:LOCATE_WHISTLES]):
+        for _, img in _frames(cap, t + 0.3, t + 0.7, 0.2):
+            H, W = img.shape[:2]
+            for b in find_boxes(models.det, img):
+                if b[3] < H * 0.04:
+                    continue
+                if arm_of(models, img, b):
+                    hits.append((k, (b[0] + b[2] / 2) / W, (b[1] + b[3] / 2) / H))
+    best, best_n = None, 0
+    for _, x, y in hits:
+        near = [(k, hx, hy) for k, hx, hy in hits if np.hypot(hx - x, (hy - y) * 0.6) <= NEAR]
+        n = len({k for k, _, _ in near})
+        if n > best_n:
+            best_n, best = n, (float(np.median([h[1] for h in near])), float(np.median([h[2] for h in near])))
+    seen = min(len(serve_times), LOCATE_WHISTLES)
+    if best is None or best_n < max(3, seen // 2):
+        return None
+    log.info("referee at %.2f,%.2f (%d/%d whistles)", best[0], best[1], best_n, seen)
+    return best
+
+
+def signal_at(models: _Models, cap, t: float, pos: tuple[float, float]):
+    """서브 호루라기 t 무렵 주심이 든 팔("L"/"R")과 그때 주심 자리. 모르겠으면 (None, pos)."""
+    from .wide import _detect
+
+    votes = {"L": 0, "R": 0}
+    for _, img in _frames(cap, t + WINDOW[0], t + WINDOW[1], STEP):
+        H, W = img.shape[:2]
+        # 주심 둘레만 찾는다(빠르고, 작은 사람도 잘 잡힘)
+        rw, rh = int(W * 0.14), int(H * 0.28)
+        x0, y0 = int(np.clip(pos[0] * W - rw, 0, W)), int(np.clip(pos[1] * H - rh, 0, H))
+        region = img[y0:y0 + 2 * rh, x0:x0 + 2 * rw]
+        if region.size == 0:
+            continue
+        boxes = _detect(models.det, region, x0, y0)
+        if not boxes:
+            continue
+        c = np.array([[(b[0] + b[2] / 2) / W, (b[1] + b[3] / 2) / H] for b in boxes])
+        d = np.hypot(c[:, 0] - pos[0], (c[:, 1] - pos[1]) * 0.6)
+        k = int(np.argmin(d))
+        if d[k] > NEAR:
+            continue
+        arm = arm_of(models, img, boxes[k])
+        if arm:
+            votes[arm] += 1
+            # 신호를 준 사람 자리로 조금씩 옮긴다(카메라가 조금 움직여도 따라감, 옆 사람에게 끌려가지 않게 신호 때만)
+            pos = (0.8 * pos[0] + 0.2 * float(c[k, 0]), 0.8 * pos[1] + 0.2 * float(c[k, 1]))
+    a, b = sorted(votes.values(), reverse=True)
+    if a < 3 or a < 2 * b:
+        return None, pos
+    return max(votes, key=votes.get), pos
+
+
+def arm_signals(video_path: str | Path, serve_times: list[float]) -> dict[float, str]:
+    """{서브 호루라기 시각: "L"|"R"} — 주심을 못 찾으면 빈 dict."""
+    if len(serve_times) < 3:
+        return {}
+    cap = cv2.VideoCapture(str(video_path))
+    if not cap.isOpened():
+        return {}
+    models = _Models()
+    try:
+        pos = locate(models, cap, serve_times)
+        if pos is None:
+            return {}
+        out = {}
+        for t in serve_times:
+            arm, pos = signal_at(models, cap, t, pos)
+            if arm:
+                out[t] = arm
+        return out
+    finally:
+        models.close()
+        cap.release()
+
+
+def apply_signals(rallies: list[dict], whistles: list[dict], signals: dict[float, str]) -> dict | None:
+    """주심 신호로 랠리의 서브 쪽을 다시 확인한다. 각 랠리에 ref={"side", "agree"}를 붙이고,
+    다르면 serve_side를 주심 쪽으로 바꾼다. 신호를 믿을 수 없으면 아무것도 안 바꾸고 None."""
+    serves = sorted(w["t"] for w in whistles if w["kind"] == "serve")
+    pairs = []                                        # (랠리, 팔)
+    for r in rallies:
+        t0 = r["serve"]["t0"] if "serve" in r else r["start"]
+        before = [w for w in serves if 0 <= t0 - w <= 10]
+        if before and before[-1] in signals:
+            pairs.append((r, signals[before[-1]]))
+    if len(pairs) < MIN_PAIRS:
+        return None
+    same = sum(1 for r, a in pairs if (a == "L") == (r["serve_side"] == "near"))
+    left = "near" if same * 2 >= len(pairs) else "far"
+    agree = max(same, len(pairs) - same) / len(pairs)
+    if agree < MIN_AGREE:
+        log.info("referee signals disagree too much (%.0f%%), ignored", agree * 100)
+        return None
+    other = "far" if left == "near" else "near"
+    changed = 0
+    for r, a in pairs:
+        side = left if a == "L" else other
+        r["ref"] = {"side": side, "agree": r["serve_side"] == side}
+        if r["serve_side"] != side:
+            r["serve_side"] = side
+            changed += 1
+        r["sure"] = True
+    return {"signals": len(pairs), "changed": changed, "left": left}
+
+
+def check_serves(video_path: str | Path, rallies: list[dict], whistles: list[dict]) -> dict | None:
+    try:
+        serves = sorted(w["t"] for w in whistles if w["kind"] == "serve")
+        return apply_signals(rallies, whistles, arm_signals(video_path, serves))
+    except Exception:                                 # 신호 확인이 실패해도 경기 분석은 계속
+        log.exception("referee signal check failed")
+        return None

@@ -279,3 +279,34 @@ def test_whistles_split_and_trim_rallies():
     r = match.find_rallies(flights, whistles=w)
     assert [(x["start"], x["end"]) for x in r] == [(10, 16), (23, 27)]
     assert r[0]["heard"] == {"serve": True, "end": True} and r[1]["serve"]["y0"] == 0.8
+
+
+def _ref_rallies(sides):
+    return [{"id": k, "start": 10 + 20 * k, "end": 18 + 20 * k, "serve": {"t0": 10.0 + 20 * k}, "serve_side": s,
+             "sure": False} for k, s in enumerate(sides)]
+
+
+def test_referee_signals_fix_serve_side():
+    from volleycoach import referee
+
+    rallies = _ref_rallies(["near", "far", "far", "far", "near", "far"])
+    whistles = [{"t": 7.0 + 20 * k, "kind": "serve"} for k in range(6)] + [{"t": 17.0, "kind": "end"}]
+    # 주심: 왼팔 = 앞쪽(near). 랠리 2는 공 궤적이 틀렸다(far라고 봄) → 주심 신호대로 near
+    sig = {7.0: "L", 27.0: "R", 47.0: "L", 67.0: "R", 87.0: "L"}       # 랠리 5는 신호를 못 읽음
+    info = referee.apply_signals(rallies, whistles, sig)
+    assert info == {"signals": 5, "changed": 1, "left": "near"}
+    assert [r["serve_side"] for r in rallies] == ["near", "far", "near", "far", "near", "far"]
+    assert rallies[2]["ref"] == {"side": "near", "agree": False} and rallies[1]["ref"]["agree"]
+    assert "ref" not in rallies[5] and rallies[5]["sure"] is False
+
+
+def test_referee_signals_ignored_when_unreliable():
+    from volleycoach import referee
+
+    rallies = _ref_rallies(["near", "far", "near", "far", "near", "far"])
+    whistles = [{"t": 7.0 + 20 * k, "kind": "serve"} for k in range(6)]
+    sig = {7.0: "L", 27.0: "L", 47.0: "R", 67.0: "R", 87.0: "L", 107.0: "R"}   # 공 궤적과 반반 → 엉뚱한 사람을 본 것
+    assert referee.apply_signals(rallies, whistles, sig) is None
+    assert all("ref" not in r for r in rallies) and rallies[2]["serve_side"] == "near"
+    assert referee.apply_signals(rallies, whistles, {7.0: "L", 27.0: "R"}) is None   # 너무 적음
+    assert referee.check_serves("/nonexistent.mp4", rallies, whistles) is None
