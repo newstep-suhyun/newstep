@@ -420,7 +420,9 @@ def world_for(cand: dict, seq) -> np.ndarray | None:
     if not world:
         return None
     out = np.full((len(seq), 33, 3), np.nan)
+    det = getattr(seq, "detected", None)
     for i in range(len(seq)):
-        if seq.offset + i in world:
+        # 2D 자세가 튀어서 뺀 프레임은 3D도 그 프레임 것이 엉망이라 쓰지 않는다(빈칸은 나중에 메워짐)
+        if seq.offset + i in world and (det is None or det[i]):
             out[i] = world[seq.offset + i]
     return out

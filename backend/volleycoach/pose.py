@@ -438,7 +438,33 @@ def _track_arrays(track: dict, start: int, end: int):
     for f, (p, v) in track.items():
         if start <= f <= end:
             pts[f - start], vis[f - start], det[f - start] = p, v, True
+    det = _drop_glitches(pts, det)
     return _interpolate_missing(pts, det), vis, det
+
+
+def _drop_glitches(pts: np.ndarray, det: np.ndarray, win: int = 7) -> np.ndarray:
+    """자세 인식이 몇 프레임 튄 것은 못 찾은 프레임으로 돌린다.
+    - 몸통 길이가 앞뒤보다 갑자기 훨씬 짧거나 긺
+    - 두 발목이 엉덩이 높이 가까이나 그 위에 있음(몸을 접어 뛰어도 발목은 엉덩이보다 한참 아래)
+
+    이런 프레임 하나가 발목을 위로 튀게 만들어, 착지 뒤 걸어가는 장면을 '가장 높이 뜬 순간'으로 잡곤 했다.
+    빈 프레임은 앞뒤로 메워진다."""
+    sh = (pts[:, LM["l_shoulder"]] + pts[:, LM["r_shoulder"]]) / 2
+    hip = (pts[:, LM["l_hip"]] + pts[:, LM["r_hip"]]) / 2
+    torso = np.linalg.norm(sh - hip, axis=1)
+    idx = np.flatnonzero(det)
+    out = det.copy()
+    for k, i in enumerate(idx):
+        near = idx[max(0, k - win):k + win + 1]
+        near = near[near != i]
+        if len(near) < 4:
+            continue
+        ref = float(np.median(torso[near]))
+        if ref > 0 and not 0.65 <= torso[i] / ref <= 1.5:
+            out[i] = False
+        elif ref > 0 and max(pts[i, LM["l_ankle"], 1], pts[i, LM["r_ankle"], 1]) - hip[i, 1] < 0.4 * ref:
+            out[i] = False
+    return out
 
 
 def jump_score(pts: np.ndarray, fps: float) -> tuple[float, int]:
