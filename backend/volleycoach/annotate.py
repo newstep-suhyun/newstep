@@ -173,7 +173,8 @@ def save_candidate_images(frames: list[np.ndarray], cands: list[dict], fps: floa
         touched = c.get("touch") is not None
         info.append({"n": n, "image": f"cand_{n}.jpg",
                      "time_sec": round((c["peak"] if not touched or c["jump"] > 0.15 else c["touch"]) / fps, 2),
-                     "recommended": n == 1, "jump": round(float(c["jump"]), 2), "touch": touched})
+                     "recommended": n == 1, "jump": round(float(c["jump"]), 2), "touch": touched,
+                     "number": c.get("number")})
 
     # 후보가 가장 많이 함께 보이는 프레임에 번호 상자를 그린다
     best = max(range(len(frames)), key=lambda i: (sum(i in c["track"] for c in cands), -abs(i - cands[0]["peak"])))

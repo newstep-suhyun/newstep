@@ -143,7 +143,7 @@ def _link(scans: dict[int, list], gap: int) -> list[dict[int, list]]:
     return tracks
 
 
-def wide_candidates(video_path, lo_frames, fps: float, on_progress=None, limit: int = 6):
+def wide_candidates(video_path, lo_frames, fps: float, on_progress=None, limit: int = 6, target: str | None = None):
     """풀샷 영상에서 선수 후보. ([{"frame", "box"(축소 좌표 x,y,w,h), "jump", "touch"}] (추천 순), HiFrames, 공 터치들)."""
     from .geometry import local_lift
 
@@ -173,8 +173,13 @@ def wide_candidates(video_path, lo_frames, fps: float, on_progress=None, limit: 
     big = max(c["size"] for c in out)
     out = [c for c in out if c["size"] >= 0.35 * big and c["size"] > 0.03 * lo_h]   # 멀리 있는 관중 등 제외
     touches = _mark_touches(out, lo_frames, fps)
+    from .jersey import track_number
+
+    for c in out:                           # 등번호는 고해상도 프레임에서 읽는다
+        c["number"] = track_number(hi.get, {f: [v * hi.scale for v in b[:4]] for f, b in c["track"].items()})
     out.sort(key=lambda c: -(min(c["jump"], 1.0) * 2 + 0.3 * c["size"] / big + 0.1 * min(c["span"], 5)
-                             + (0.6 if c.get("touch") is not None else 0)))
+                             + (0.6 if c.get("touch") is not None else 0)
+                             + (5 if target and c.get("number") == target else 0)))
     return out[:limit], hi, touches
 
 
@@ -214,8 +219,8 @@ def save_wide_candidates(lo_frames, hi: HiFrames, cands: list[dict], fps: float,
         cv2.imwrite(str(out_dir / f"cand_{n}.jpg"), crop, [cv2.IMWRITE_JPEG_QUALITY, 85])
         touched = c.get("touch") is not None
         info.append({"n": n, "image": f"cand_{n}.jpg", "time_sec": round(c["frame"] / fps, 2),
-                     "recommended": n == 1 and (c["jump"] > 0.12 or touched), "jump": round(c["jump"], 2),
-                     "touch": touched})
+                     "recommended": n == 1 and (c["jump"] > 0.12 or touched or c.get("number") is not None),
+                     "jump": round(c["jump"], 2), "touch": touched, "number": c.get("number")})
     if cands:
         f = cands[0]["frame"]
         img = lo_frames[f].copy()

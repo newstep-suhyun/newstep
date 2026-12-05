@@ -9,10 +9,13 @@ RUN apt-get update \
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
+# 등번호 읽기(글자 인식). opencv-python(GUI판)을 끌어오지 않게 의존성은 따로 설치
+RUN pip install --no-cache-dir onnxruntime pyclipper shapely six PyYAML Pillow \
+ && pip install --no-cache-dir --no-deps rapidocr-onnxruntime==1.2.3
 
 COPY volleycoach ./volleycoach
 # 자세 인식 모델을 이미지에 미리 넣어 첫 실행을 빠르게
-RUN python -c "from volleycoach.pose import ensure_model; from volleycoach.wide import ensure_detector; ensure_model(); ensure_model(variant='heavy'); ensure_detector()"
+RUN python -c "from volleycoach.pose import ensure_model; from volleycoach.wide import ensure_detector; ensure_model(); ensure_model(variant='heavy'); ensure_detector(); from volleycoach.jersey import _recognizer; assert _recognizer()"
 
 ENV PYTHONUNBUFFERED=1 \
     VOLLEYCOACH_DATA_DIR=/tmp/volleycoach \

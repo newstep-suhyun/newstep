@@ -123,7 +123,8 @@ class Jobs:
                 (self.dir(job_id) / "out" / "detections.pkl").unlink(missing_ok=True)
 
     def _run(self, job_id: str, video: Path):
-        start = float((self.read(job_id) or {}).get("start_sec") or 0)
+        st0 = self.read(job_id) or {}
+        start = float(st0.get("start_sec") or 0)
 
         def step():
             self.write(job_id, state="running", stage="분석 시작", progress=0.01)
@@ -133,7 +134,8 @@ class Jobs:
                 tmp = cut_clip(video, self.dir(job_id) / "clip.mp4", start)
                 video.unlink(missing_ok=True)
                 src = tmp.replace(self.dir(job_id) / "input.mp4")
-            found = find_players(src, self.dir(job_id) / "out", on_progress=self.progress(job_id))
+            found = find_players(src, self.dir(job_id) / "out", on_progress=self.progress(job_id),
+                                 target=st0.get("target"))
             # 후보가 한 명이어도 엉뚱한 사람일 수 있으니 항상 확인받는다(추천 선수는 미리 표시)
             self.write(job_id, state="choose", stage="선수 선택", progress=0.85, **found)
             return True
@@ -345,11 +347,14 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
     @app.post("/api/uploads")
     def upload_start(request: Request, filename: str = Body(...), size: int = Body(...),
                      skill: str = Body(DEFAULT_SKILL), start_sec: float = Body(0.0),
-                     source_start: float = Body(0.0)):
+                     source_start: float = Body(0.0), number: str = Body("")):
         gate.check(request)
         check_skill(skill)
         if not (0 <= start_sec <= 6 * 3600 and 0 <= source_start <= 6 * 3600):
             raise HTTPException(400, "구간 시작 시각이 올바르지 않습니다.")
+        number = (number or "").strip()
+        if not re.fullmatch(r"[0-9]{0,2}", number):
+            raise HTTPException(400, "등번호는 숫자 1~2자리로 적어 주세요.")
         ext = check_ext(filename)
         if size <= 0:
             raise HTTPException(400, "빈 파일입니다.")
@@ -359,7 +364,8 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
         jobs.dir(job_id).mkdir(parents=True)
         (jobs.dir(job_id) / "upload.part").touch()
         jobs.write(job_id, state="uploading", size=size, ext=ext, skill=skill, created=time.time(),
-                   start_sec=round(start_sec, 2), clip_start=round(start_sec or source_start, 2))
+                   start_sec=round(start_sec, 2), clip_start=round(start_sec or source_start, 2),
+                   target=(number.lstrip("0") or "0") if number else None)
         return {"upload_id": job_id, "chunk_size": 4 * 1024 * 1024}   # Firebase Hosting 경유 시 요청당 60초 제한 → 작은 조각
 
     @app.put("/api/uploads/{job_id}")
@@ -443,6 +449,7 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
             body["scenes"] = st.get("scenes") or []
             body["guess"] = st.get("guess")
             body["wide"] = bool(st.get("wide"))
+            body["target"] = st.get("target")
         if st["state"] == "done":
             out = jobs.result_dir(job_id)
             body["report"] = json.loads((out / "report.json").read_text("utf-8"))

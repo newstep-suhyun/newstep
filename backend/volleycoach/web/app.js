@@ -72,6 +72,8 @@ const SKILL_KEY = "spikecoach.skill";
 const PLAYER_KEY = "spikecoach.player";
 const COACH_KEY = "spikecoach.coachcode";
 const currentPlayer = () => (localStorage.getItem(PLAYER_KEY) || "").trim();
+const JERSEY_KEY = "spikecoach.jersey";
+const currentJersey = () => (localStorage.getItem(JERSEY_KEY) || "").replace(/[^0-9]/g, "").slice(0, 2);
 const skillOf = (k) => SKILLS[k] || SKILLS.spike;
 const SPIKE_ORDER = [{ key: "load", label: "도약 준비" }, { key: "takeoff", label: "도약" }, { key: "contact", label: "타점" }, { key: "landing", label: "착지" }];
 // 결과의 동작 단계 [키, "1. 이름"] (예전 결과에는 phase_order가 없어 스파이크 순서를 쓴다)
@@ -235,6 +237,12 @@ function showHome() {
   const player = document.getElementById("player");
   player.value = currentPlayer();
   player.addEventListener("input", () => localStorage.setItem(PLAYER_KEY, player.value.trim()));
+  const jersey = document.getElementById("jersey");
+  jersey.value = currentJersey();
+  jersey.addEventListener("input", () => {
+    jersey.value = jersey.value.replace(/[^0-9]/g, "").slice(0, 2);
+    localStorage.setItem(JERSEY_KEY, jersey.value);
+  });
   const input = document.getElementById("file");
   const zone = document.getElementById("dropzone");
   input.addEventListener("change", () => input.files[0] && upload(input.files[0]));
@@ -527,7 +535,7 @@ async function send(file, start, sourceStart = 0) {
     // 큰 영상도 올라가도록 4MB씩 나눠 보내고, 끊기면 받은 곳부터 이어서 보낸다
     let { res, body } = await api("api/uploads", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ filename: file.name || "video.mp4", size: file.size, skill: currentSkill(), start_sec: start, source_start: sourceStart }),
+      body: JSON.stringify({ filename: file.name || "video.mp4", size: file.size, skill: currentSkill(), start_sec: start, source_start: sourceStart, number: currentJersey() }),
     });
     if (!res.ok) return showError(body.error || "업로드를 시작하지 못했어요.");
     const id = body.upload_id, chunk = body.chunk_size;
@@ -607,7 +615,7 @@ async function showJob(id) {
     return;
   }
   if (body.state === "error") return showError(body.error);
-  if (body.state === "choose") return renderChoose(id, body.candidates || [], body.scenes || [], body.error, body.skill, body.guess, body.wide);
+  if (body.state === "choose") return renderChoose(id, body.candidates || [], body.scenes || [], body.error, body.skill, body.guess, body.wide, body.target);
   const waiting = body.state === "queued" && body.queue_position > 0 ? ` (앞에 ${body.queue_position}개 대기)` : "";
   setProgress(`${body.stage || "분석 중"}…${waiting}`, 0.05 + (body.progress || 0) * 0.95);
   pollTimer = setTimeout(() => showJob(id).catch(handleError), 1000);
@@ -666,7 +674,7 @@ async function sendChoice(id, payload) {
   pollTimer = setTimeout(() => showJob(id).catch(handleError), 800);
 }
 
-function renderChoose(id, candidates, scenes, failed, skill, guess, wide = false) {
+function renderChoose(id, candidates, scenes, failed, skill, guess, wide = false, target = null) {
   if (renderChoose.lastId !== id) chosenSkill = null;     // 다른 영상이면 새로 시작
   renderChoose.lastId = id;
   const sk = skillOf(chosenSkill || skill);
@@ -693,12 +701,17 @@ function renderChoose(id, candidates, scenes, failed, skill, guess, wide = false
   const manual = scenes.length ? renderManualPick(id, scenes) : null;
   const wideNote = wide ? el("p", { class: "wide-note" }, "🏟 ", el("b", {}, "풀샷 영상"),
     "이라 선수가 작게 찍혀, 고해상도로 확대해서 선수를 찾았어요. 고른 선수는 자동으로 고정밀 분석해요(1~2분).") : null;
+  const found = target ? candidates.find((c) => c.number === target) : null;
+  const numberNote = !target ? null : found
+    ? el("p", { class: "wide-note" }, "🔢 등번호 ", el("b", {}, `${target}번`), `을 읽어 후보 ${found.n}(으)로 찾았어요. 맞는지 사진으로 확인해 주세요.`)
+    : el("p", { class: "wide-note" }, "🔢 등번호 ", el("b", {}, `${target}번`),
+      "을 찾지 못했어요. 등이 보이는 장면이 짧거나 번호가 작게 찍히면 못 읽을 수 있어요. 아래에서 직접 골라 주세요.");
   const preciseBox = wide ? null : el("label", { class: "precise" },
     el("input", { type: "checkbox", id: "precise" }),
     el("span", {}, el("b", {}, "🔍 고정밀 모드"), " — 선수가 작거나 팔이 잘 안 잡히는 영상에 써 보세요. 더 정확하지만 시간이 1.5~2배 걸려요."));
   if (!candidates.length) {
     return app.replaceChildren(el("section", { class: "card choose" },
-      el("h2", {}, "선수를 직접 지정해 주세요"), bar, failNote, wideNote,
+      el("h2", {}, "선수를 직접 지정해 주세요"), bar, failNote, wideNote, numberNote,
       el("p", { class: "muted small" }, "자동으로 선수를 찾지 못했어요. 장면을 넘겨 선수가 잘 보이는 장면에서 선수 몸을 눌러 주세요."),
       preciseBox, manual));
   }
@@ -713,6 +726,7 @@ function renderChoose(id, candidates, scenes, failed, skill, guess, wide = false
       bar,
       failNote,
       wideNote,
+      numberNote,
       candidates.length === 1
         ? el("p", { class: "muted small" }, "맞으면 선수 사진을 누르세요. 다른 선수라면 아래 ", el("b", {}, "직접 지정하기"), "를 눌러 주세요.")
         : el("p", { class: "muted small" }, `영상에서 ${candidates.length}명을 찾았어요. `, el("b", { id: "choose-what" }, sk.name), "를 한 선수를 누르세요. ",
@@ -723,7 +737,8 @@ function renderChoose(id, candidates, scenes, failed, skill, guess, wide = false
       el("div", { class: "cands" }, candidates.map((c) =>
         el("button", { class: `cand ${c.recommended ? "rec" : ""}`, type: "button", onclick: (e) => pick(c.n, e.currentTarget) },
           el("img", { src: img(c.image), alt: `${c.n}번 선수` }),
-          el("span", { class: "cand-label" }, `${c.n}번`, c.recommended ? el("span", { class: "badge rec" }, "추천") : null),
+          el("span", { class: "cand-label" }, `후보 ${c.n}`, c.recommended ? el("span", { class: "badge rec" }, "추천") : null,
+            c.number ? el("span", { class: "badge jersey" }, `등번호 ${c.number}`) : null),
           el("span", { class: "muted small" }, `${Number(c.time_sec).toFixed(1)}초에 ${c.touch ? "🏐 공 터치" : "점프"}`)))),
       err,
       toggle),

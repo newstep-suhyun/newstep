@@ -15,7 +15,7 @@ from volleycoach.spike import analyze_spike
 from .synthetic import make_spike
 
 
-def fake_find(video, out, on_progress=None):
+def fake_find(video, out, on_progress=None, target=None):
     out.mkdir(parents=True, exist_ok=True)
     data = video.read_bytes()
     if b"broken" in data:
@@ -456,3 +456,21 @@ def test_cut_clip_and_time_based_reading(tmp_path):
         w.release()
         frames, fps, _ = read_frames(wb)
         assert abs(fps - 30) < 1 and 55 <= len(frames) <= 61
+
+
+def test_upload_jersey_number_passed_to_finder(client, monkeypatch):
+    """찾을 등번호: 숫자 1~2자리만 받고, 선수 찾기에 넘긴다(앞의 0은 뗀다)."""
+    seen = []
+
+    def find(video, out, on_progress=None, target=None):
+        seen.append(target)
+        return fake_find(video, out, on_progress)
+
+    monkeypatch.setattr(server, "find_players", find)
+    assert client.post("/api/uploads", json={"filename": "m.mp4", "size": 4, "number": "1a"}).status_code == 400
+    assert client.post("/api/uploads", json={"filename": "m.mp4", "size": 4, "number": "123"}).status_code == 400
+    uid = client.post("/api/uploads", json={"filename": "m.mp4", "size": 4, "number": "07"}).json()["upload_id"]
+    client.put(f"/api/uploads/{uid}?offset=0", content=b"data")
+    job = client.post(f"/api/uploads/{uid}/complete").json()["job_id"]
+    wait(client, job)
+    assert seen == ["7"]
