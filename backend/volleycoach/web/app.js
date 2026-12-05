@@ -2242,7 +2242,7 @@ function renderMatch(id, body) {
               r.heard?.serve || r.heard?.end ? " · 🔊" : "", r.ref?.agree ? " · 🧑‍⚖️" : ""),
               r.ref && !r.ref.agree && !ov ? el("span", { class: "flag" }, "주심 신호로 서브 쪽 고침 · 확인 필요")
                 : r.sure === false && !ov ? el("span", { class: "flag" }, "확인 필요") : null),
-            skip && r.quiet ? el("div", { class: "muted small" }, "호루라기가 안 들려 랠리 아님으로 뺐어요. 진짜 랠리면 '랠리 아님'을 한 번 더 눌러 주세요.") : null,
+            skip && r.quiet ? el("div", { class: "muted small" }, "서브 호루라기가 안 들려 랠리 아님으로 뺐어요(공 주고받기·심판 합의 중일 때가 많아요). 진짜 랠리면 '랠리 아님'을 한 번 더 눌러 주세요.") : null,
             skip ? null : el("div", { class: "muted small" },
               `서브 ${s?.server === "us" ? n.us : n.them}`, s?.winner ? ` → ${s.after[0]}:${s.after[1]}` : " → 득점 팀 모름",
               s?.fixed ? " (고침)" : ""),

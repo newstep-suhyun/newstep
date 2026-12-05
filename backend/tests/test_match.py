@@ -310,3 +310,14 @@ def test_referee_signals_ignored_when_unreliable():
     assert all("ref" not in r for r in rallies) and rallies[2]["serve_side"] == "near"
     assert referee.apply_signals(rallies, whistles, {7.0: "L", 27.0: "R"}) is None   # 너무 적음
     assert referee.check_serves("/nonexistent.mp4", rallies, whistles) is None
+
+
+def test_rallies_without_serve_whistle_left_out():
+    w = [{"t": 8.5, "kind": "serve"}, {"t": 16.4, "kind": "end"}, {"t": 22.0, "kind": "serve"},
+         {"t": 40.0, "kind": "serve"}, {"t": 58.6, "kind": "end"}]
+    flights = [fl(10, 11), fl(12, 14), fl(15, 16), fl(23, 24), fl(25, 27), fl(41, 42), fl(43, 45),
+               fl(52, 53), fl(54, 55), fl(56, 58)]       # 52~58: 심판 합의 동안 공 주고받기, 끝에 짧은 호루라기
+    r = match.find_rallies(flights, whistles=w)
+    assert [x["start"] for x in r] == [10, 23, 41, 52] and r[3]["heard"] == {"serve": False, "end": True}
+    assert match.mark_quiet(r, w) == {"3": "skip"} and r[3]["quiet"] and "quiet" not in r[0]
+    assert match.mark_quiet(r, w[:2]) == {}          # 호루라기를 충분히 못 들었으면 안 뺀다

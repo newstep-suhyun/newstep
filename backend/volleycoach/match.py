@@ -481,6 +481,22 @@ def render_highlight(video_path: str | Path, rallies: list[dict], scored: list[d
 
 # ---------------------------------------------------------------- 전체
 
+def mark_quiet(rallies: list[dict], whistles: list[dict]) -> dict:
+    """서브 호루라기 없이 시작한 랠리를 '랠리 아님'으로 둔다(우리 주심 호루라기를 믿을 만큼 들었을 때만).
+
+    랠리는 늘 주심의 서브 허락 호루라기로 시작한다. 그것 없이 공이 오가는 건 랠리 사이 공 주고받기,
+    또는 심판 합의판정 동안(심판들이 주심에게 모였다 돌아가고, 신호는 호루라기 없이 하거나 짧게 분다)이다.
+    지우지는 않아서, 진짜 랠리면 사용자가 '랠리 아님'을 한 번 더 눌러 되살릴 수 있다."""
+    if sum(1 for w in whistles if w["kind"] == "serve") < 3:
+        return {}
+    out = {}
+    for r in rallies:
+        if not r["heard"]["serve"]:
+            r["quiet"] = True
+            out[str(r["id"])] = "skip"
+    return out
+
+
 def analyze_match(video_path: str | Path, out_dir: str | Path, settings: dict, on_progress=None) -> dict:
     """세트 영상 분석 전체. settings: us·them(팀 이름), our_side(near/far), set_no."""
     out_dir = Path(out_dir)
@@ -508,14 +524,7 @@ def analyze_match(video_path: str | Path, out_dir: str | Path, settings: dict, o
         referee = check_serves(video_path, rallies, whistles)
     progress("랠리 장면 저장 중", 0.76)
     save_thumbs(video_path, rallies, out_dir)
-    # 우리 주심 호루라기를 믿을 만큼 들었는데, 서브 호루라기도 끝 호루라기도 없는 공 비행 = 랠리 사이 공 주고받기일 때가 많다.
-    # 지우지는 않고 '랠리 아님'으로 두어서, 진짜 랠리면 사용자가 되살릴 수 있게 한다.
-    quiet = {}
-    if sum(1 for w in whistles if w["kind"] == "serve") >= 3:
-        for r in rallies:
-            if not r["heard"]["serve"] and not r["heard"]["end"]:
-                r["quiet"] = True
-                quiet[str(r["id"])] = "skip"
+    quiet = mark_quiet(rallies, whistles)
     result = {
         "kind": "match",
         "settings": {"us": settings.get("us") or "우리팀", "them": settings.get("them") or "상대팀",
