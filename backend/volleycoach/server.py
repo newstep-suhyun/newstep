@@ -176,6 +176,8 @@ class Jobs:
             out = self.dir(job_id) / "out"
             prog = self.progress(job_id)
             res = analyze_match(video, out, settings, on_progress=lambda st, f: prog(st, 0.9 * f))
+            # 분석하는 동안 바꾼 팀 이름·코트를 반영(영상을 먼저 올리고 나중에 적어도 된다)
+            res["settings"] = {**res["settings"], **((self.read(job_id) or {}).get("match") or {})}
             self.write(job_id, stage="랠리 모음 영상 만드는 중", progress=0.7)
             res = match_rerender(video, out, res, lambda r: prog("랠리 모음 영상 만드는 중", 0.7 + 0.29 * r))
             self.save_match(job_id, res)
@@ -203,6 +205,11 @@ class Jobs:
     def update_match(self, job_id: str, settings: dict, overrides: dict) -> dict:
         """팀 이름·우리 코트·점수 수정을 저장하고, 원본이 남아 있으면 모음 영상을 다시 만든다."""
         st = self.read(job_id) or {}
+        if st.get("kind") == "match" and st.get("state") in ("uploading", "queued", "running") \
+                and self.load_match(job_id) is None:
+            # 올리는 중·첫 분석 중: 설정만 바꿔 두면 모음 영상을 만들 때 쓴다
+            self.write(job_id, match={**(st.get("match") or {}), **settings})
+            return {"rerender": False, "pending": True}
         if st.get("state") not in ("done", None):
             raise HTTPException(409, "아직 분석 중이에요. 끝난 뒤에 고쳐 주세요.")
         res = self.load_match(job_id)
@@ -544,7 +551,8 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
         return {"received": current + len(data)}
 
     @app.post("/api/uploads/{job_id}/complete")
-    def upload_complete(request: Request, job_id: str, size: int | None = Body(None, embed=True)):
+    def upload_complete(request: Request, job_id: str, size: int | None = Body(None, embed=True),
+                        match: dict | None = Body(None, embed=True)):
         gate.check(request)
         check_id(job_id)
         st = jobs.read(job_id)
@@ -556,6 +564,8 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
             raise HTTPException(400, "영상이 끝까지 올라가지 않았습니다. 다시 올려 주세요.")
         video = part.rename(jobs.dir(job_id) / f"input{st['ext']}")
         if st.get("kind") == "match":
+            if match:                    # 올리는 동안 적은 팀 이름·코트
+                jobs.write(job_id, match={**(st.get("match") or {}), **clean_match_settings(match)})
             jobs.submit_match(job_id, video)
             return {"job_id": job_id}
         jobs.submit(job_id, video, st.get("skill") or DEFAULT_SKILL)
@@ -600,6 +610,8 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
             body["kind"] = "match"
             if st["state"] == "queued":
                 body["queue_position"] = jobs.queue_position(job_id)
+            if res is None:
+                body["settings"] = st.get("match") or {}
             if res is not None:
                 body["match"] = res
                 body["can_rerender"] = next(jobs.dir(job_id).glob("input.*"), None) is not None

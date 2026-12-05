@@ -679,6 +679,9 @@ async function showJob(id) {
   if (body.kind === "match") {
     if (body.state === "done" && body.match) return renderMatch(id, body);
     if (body.state === "error") return showError(body.error);
+    if (body.settings && !document.getElementById("m-live") && ["uploading", "queued", "running"].includes(body.state)) {
+      app.append(matchLiveCard({ us: "우리팀", them: "상대팀", our_side: "near", set_no: null, ...body.settings }, id).el);
+    }
     const note = document.getElementById("progress-note");
     if (note) note.textContent = "한 세트 영상은 분석에 5~10분 걸려요. 이 화면을 닫아도 '경기 분석' 탭의 '최근 경기 분석'에서 다시 볼 수 있어요.";
     const waitingM = body.state === "queued" && body.queue_position > 0 ? ` (앞에 ${body.queue_position}개 대기)` : "";
@@ -1756,7 +1759,7 @@ function showMatchHome() {
   sideBox.replaceChildren(...[["near", "카메라 가까운 쪽"], ["far", "카메라 먼 쪽 (네트 너머)"]].map(([s, label]) =>
     el("button", { class: "chip", type: "button", "data-s": s, onclick: () => { t.our_side = s; save(); paintSide(); } }, label)));
   paintSide();
-  document.getElementById("m-hint").textContent = `한 세트 통째로 (15~25분) · ${session.match_max_mb || 1500}MB 이하`;
+  document.getElementById("m-hint").textContent = `한 세트 통째로 (15~25분) · 팀 이름은 올린 뒤에 적어도 돼요`;
 
   const err = document.getElementById("m-error");
   const go = (file) => {
@@ -1796,7 +1799,8 @@ async function putChunk(id, offset, blob) {
     }
     if (res.ok) return body.received;
     if (res.status === 409 && typeof body.received === "number") return body.received;
-    if (res.status === 0 && ++failures < 6) { await new Promise((r) => setTimeout(r, 1500 * failures)); continue; }
+    if (res.status === 0 && document.hidden) { await untilVisible(); continue; }      // 다른 앱에 갔다 오면 이어서
+    if (res.status === 0 && ++failures < 8) { await new Promise((r) => setTimeout(r, Math.min(15000, 1500 * failures))); continue; }
     throw new Error(body.error || "업로드가 끊겼어요. 인터넷 연결을 확인하고 다시 올려 주세요.");
   }
 }
@@ -1812,15 +1816,16 @@ async function startMatchUpload(file, settings, stream) {
 }
 
 async function finishMatchUpload(id, size, settings) {
+  clearTimeout(liveTimer);
   const { res, body } = await api(`api/uploads/${id}/complete`, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ size }) });
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ size, match: settings }) });
   if (!res.ok) throw new Error(body.error || "업로드를 마치지 못했어요.");
   rememberMatch(body.job_id, { us: settings.us, them: settings.them, set_no: settings.set_no });
   location.hash = `#/job/${body.job_id}`;
 }
 
 // 이 기기에서 1280px·30fps로 줄이면서 만들어지는 대로 바로 올린다(25분 영상도 메모리를 거의 안 씀)
-async function streamMatch(file, settings) {
+async function streamMatch(file, settings, live) {
   if (!window.VideoDecoder || !window.VideoEncoder || !window.WritableStream) return false;
   mediabunny ||= await import("./vendor/mediabunny.min.mjs");
   const mb = mediabunny;
@@ -1834,6 +1839,7 @@ async function streamMatch(file, settings) {
     let fps = null;
     try { fps = (await track.computePacketStats(90)).averagePacketRate; } catch {}
     const up = await startMatchUpload(file, settings, true);
+    live.id = up.upload_id;
     let sent = 0, frac = 0;
     const target = new mb.StreamTarget(new WritableStream({
       async write(chunk) {
@@ -1847,13 +1853,12 @@ async function streamMatch(file, settings) {
       ...(fps && fps > 31 ? { frameRate: 30 } : {}) };
     const conv = await mb.Conversion.init({ input, output, video, audio: { codec: "aac", bitrate: 96000 }, showWarnings: false });
     if (!conv.isValid || conv.discardedTracks.some((d) => d.track.type === "video")) return false;
-    app.replaceChildren(fromTemplate("tpl-progress"));
     document.getElementById("progress-note").textContent =
-      `영상을 ${even(w * scale)}×${even(h * scale)}로 줄이면서 바로 올려요. 다 올라갈 때까지 화면을 켜 두세요. 그다음 분석은 5~10분 걸리고, 화면을 닫아도 돼요.`;
+      `영상을 ${even(w * scale)}×${even(h * scale)}로 줄이면서 바로 올려요. 이 화면이 열려 있는 동안 화면이 꺼지지 않게 해 둘게요. 다 올라가면 분석(5~10분)은 서버가 하니 화면을 닫아도 돼요.`;
     conv.onProgress = (p) => { frac = p; setProgress(`영상 줄이며 올리는 중… ${Math.round(p * 100)}% (${Math.round(sent / 1048576)}MB)`, 0.01 + 0.04 * p); };
     await conv.execute();
     if (sent < 1000) throw new Error("빈 영상");
-    await finishMatchUpload(up.upload_id, sent, settings);
+    await finishMatchUpload(up.upload_id, sent, live.settings);
     return true;
   } finally {
     input.dispose?.();
@@ -1862,32 +1867,95 @@ async function streamMatch(file, settings) {
 
 async function matchSend(file, settings) {
   const limit = (session.match_max_mb || 1500) * 1024 * 1024;
-  app.replaceChildren(fromTemplate("tpl-progress"));
+  const live = matchLiveCard(settings, null);
+  app.replaceChildren(fromTemplate("tpl-progress"), live.el);
   setProgress("영상 준비 중…", 0.01);
+  keepAwake(true);
   try {
-    if (await streamMatch(file, settings)) return;
-  } catch (e) {
-    if (e instanceof NeedCode) throw e;
-    console.warn("이 기기에서 줄여 올리기 실패 → 원본을 올림", e);
-  }
-  if (file.size > limit) {
-    return showError(`이 기기에서 영상을 줄이지 못했고, 원본이 너무 커요(${Math.round(file.size / 1048576)}MB). ${session.match_max_mb || 1500}MB 이하로 올려 주세요. 컴퓨터의 크롬 브라우저에서 올리면 자동으로 줄여서 올라가요.`, "올리지 못했어요");
-  }
-  app.replaceChildren(fromTemplate("tpl-progress"));
-  document.getElementById("progress-note").textContent = "원본 영상을 그대로 올려요. 크기가 커서 시간이 걸릴 수 있어요. 다 올라갈 때까지 화면을 켜 두세요.";
-  try {
-    const up = await startMatchUpload(file, settings, false);
-    const chunk = up.chunk_size || 4 * 1024 * 1024;
-    let offset = 0;
-    while (offset < file.size) {
-      setProgress(`업로드 중… ${Math.round((offset / file.size) * 100)}%`, 0.01 + (offset / file.size) * 0.04);
-      offset = await putChunk(up.upload_id, offset, file.slice(offset, offset + chunk));
+    try {
+      if (await streamMatch(file, settings, live)) return;
+    } catch (e) {
+      if (e instanceof NeedCode) throw e;
+      console.warn("이 기기에서 줄여 올리기 실패 → 원본을 올림", e);
     }
-    await finishMatchUpload(up.upload_id, file.size, settings);
-  } catch (e) {
-    if (e instanceof NeedCode) throw e;
-    showError(e.message || "업로드하지 못했어요.", "올리지 못했어요");
+    if (file.size > limit) {
+      live.el.remove();
+      return showError(`이 기기에서 영상을 줄이지 못했고, 원본이 너무 커요(${Math.round(file.size / 1048576)}MB). ${session.match_max_mb || 1500}MB 이하로 올려 주세요. 컴퓨터의 크롬 브라우저에서 올리면 자동으로 줄여서 올라가요.`, "올리지 못했어요");
+    }
+    document.getElementById("progress-note").textContent = "원본 영상을 그대로 올려요. 크기가 커서 시간이 걸릴 수 있어요. 이 화면이 열려 있는 동안 화면이 꺼지지 않게 해 둘게요.";
+    try {
+      const up = await startMatchUpload(file, settings, false);
+      live.id = up.upload_id;
+      const chunk = up.chunk_size || 4 * 1024 * 1024;
+      let offset = 0;
+      while (offset < file.size) {
+        setProgress(`업로드 중… ${Math.round((offset / file.size) * 100)}%`, 0.01 + (offset / file.size) * 0.04);
+        offset = await putChunk(up.upload_id, offset, file.slice(offset, offset + chunk));
+      }
+      await finishMatchUpload(up.upload_id, file.size, live.settings);
+    } catch (e) {
+      if (e instanceof NeedCode) throw e;
+      live.el.remove();
+      showError(e.message || "업로드하지 못했어요.", "올리지 못했어요");
+    }
+  } finally {
+    keepAwake(false);
   }
+}
+
+// ---------- 올리는 동안: 화면 꺼짐 막기 · 나갔다 오면 이어서 ----------
+let wakeLock = null, wantAwake = false;
+async function keepAwake(on) {
+  wantAwake = on;
+  try {
+    if (on && !wakeLock && navigator.wakeLock && !document.hidden) {
+      wakeLock = await navigator.wakeLock.request("screen");
+      wakeLock.addEventListener("release", () => { wakeLock = null; });
+    } else if (!on && wakeLock) { await wakeLock.release(); wakeLock = null; }
+  } catch {}
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden && wantAwake) keepAwake(true); });
+window.addEventListener("beforeunload", (e) => { if (wantAwake) { e.preventDefault(); e.returnValue = ""; } });
+const untilVisible = () => new Promise((r) => {
+  if (!document.hidden) return r();
+  const f = () => { if (!document.hidden) { document.removeEventListener("visibilitychange", f); setTimeout(r, 800); } };
+  document.addEventListener("visibilitychange", f);
+});
+
+// 올리는 중·분석 중에도 팀 이름·코트를 적고 고칠 수 있는 카드(바꾸면 서버에 바로 저장)
+let liveTimer = null;
+function matchLiveCard(settings, id) {
+  const live = { settings, id };
+  const push = () => {
+    const t = matchTeams();
+    localStorage.setItem(MATCH_TEAMS_KEY, JSON.stringify({ ...t, us: settings.us === "우리팀" ? "" : settings.us,
+      them: settings.them === "상대팀" ? "" : settings.them, our_side: settings.our_side }));
+    if (live.id) rememberMatch(live.id, { us: settings.us, them: settings.them, set_no: settings.set_no });
+    clearTimeout(liveTimer);
+    if (!live.id) return;
+    liveTimer = setTimeout(() => api(`api/jobs/${live.id}/match`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ settings }) }).catch(() => {}), 700);
+  };
+  const name = (k, label, ph) => el("label", { class: "field" }, label,
+    el("input", { type: "text", maxlength: 20, placeholder: ph, value: settings[k] === (k === "us" ? "우리팀" : "상대팀") ? "" : settings[k] || "",
+      oninput: (e) => { settings[k] = e.target.value.trim() || (k === "us" ? "우리팀" : "상대팀"); push(); } }));
+  const chips = (key, opts) => {
+    const box = el("div", { class: "chips" });
+    const paint = () => box.querySelectorAll(".chip").forEach((b) => b.classList.toggle("on", String(settings[key]) === b.dataset.v));
+    box.append(...opts.map(([v, label]) => el("button", { class: "chip", type: "button", "data-v": String(v),
+      onclick: () => { settings[key] = key === "set_no" && settings.set_no === v ? null : v; paint(); push(); } }, label)));
+    paint();
+    return box;
+  };
+  live.el = el("section", { class: "card", id: "m-live" },
+    el("h2", {}, "팀 정보"),
+    el("p", { class: "muted small" }, "지금 적어도 되고, 결과가 나온 뒤에 고쳐도 돼요. 분석이 끝나기 전에 적으면 모음 영상 점수판에 바로 들어가요."),
+    el("div", { class: "team-row" }, name("us", "우리 팀", "예: 새싹"), el("span", { class: "vs" }, "vs"), name("them", "상대 팀", "예: 번개")),
+    el("p", { class: "pick-title" }, "몇 세트인가요?"),
+    chips("set_no", [[1, "1세트"], [2, "2세트"], [3, "3세트"]]),
+    el("p", { class: "pick-title" }, "영상에서 우리 팀 코트"),
+    chips("our_side", [["near", "카메라 가까운 쪽"], ["far", "카메라 먼 쪽"]]));
+  return live;
 }
 
 // ---------- 경기 분석 결과 ----------

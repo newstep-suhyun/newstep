@@ -135,3 +135,20 @@ def test_match_settings_validated(tmp_path):
     assert r.status_code == 400
     r = c.post("/api/uploads", json={"filename": "s.mp4", "size": 10 ** 12, "kind": "match"})
     assert r.status_code == 413
+
+
+def test_team_names_can_come_after_upload(tmp_path, monkeypatch):
+    monkeypatch.setattr(server, "analyze_match", fake_analyze_match)
+    monkeypatch.setattr(server, "match_rerender", fake_rerender)
+    c = TestClient(server.create_app(data_dir=tmp_path / "d"))
+    up = c.post("/api/uploads", json={"filename": "s.mp4", "size": 0, "stream": True, "kind": "match",
+                                      "match": {"our_side": "near"}}).json()["upload_id"]
+    c.put(f"/api/uploads/{up}?offset=0", content=b"x" * 100)
+    # 올리는 중에 이름 적기
+    r = c.post(f"/api/jobs/{up}/match", json={"settings": {"us": "새싹"}})
+    assert r.status_code == 200 and r.json()["pending"]
+    # 완료할 때 함께 보낸 값
+    assert c.post(f"/api/uploads/{up}/complete", json={"size": 100, "match": {"them": "번개", "set_no": 2}}).status_code == 200
+    b = wait_done(c, up)
+    assert b["match"]["settings"]["us"] == "새싹" and b["match"]["settings"]["them"] == "번개"
+    assert b["match"]["settings"]["set_no"] == 2
