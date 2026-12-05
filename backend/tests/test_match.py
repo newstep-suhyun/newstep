@@ -247,3 +247,35 @@ def test_split_and_merge_endpoint(tmp_path, monkeypatch):
     b = wait_done(c, up)["match"]
     assert [x["id"] for x in b["rallies"]] == [0, 1, 2] and b["rallies"][1]["end"] == 15
     assert c.post(f"/api/jobs/{up}/rallies", json={"op": "merge", "rally": 0}).status_code == 400
+
+
+def test_whistles_found_and_classified():
+    import numpy as np
+    from volleycoach import audio
+
+    sr = audio.SR
+    rng = np.random.default_rng(0)
+    x = rng.normal(0, 0.01, sr * 60).astype(np.float32)
+
+    def tone(t, dur, f, amp=0.3):
+        n = np.arange(int(dur * sr))
+        x[int(t * sr):int(t * sr) + len(n)] += amp * np.sin(2 * np.pi * f * n / sr)
+    for t in (5, 20, 35, 50):
+        tone(t, 1.0, 3900)            # 서브 호루라기(길게)
+    tone(14, 0.3, 3920)               # 랠리 끝(짧게)
+    tone(28, 0.3, 2600)               # 다른 음(옆 코트) → 버림
+    tone(42, 0.3, 3900, amp=0.002)    # 아주 작은 소리(먼 코트) → 버림
+    w = audio.find_whistles(x)
+    assert [(round(e["t"]), e["kind"]) for e in w] == [(5, "serve"), (14, "end"), (20, "serve"), (35, "serve"), (50, "serve")]
+    assert audio.find_whistles(rng.normal(0, 0.01, sr * 30).astype(np.float32)) == []
+
+
+def test_whistles_split_and_trim_rallies():
+    flights = [fl(10, 11), fl(12, 14), fl(15, 16),        # 랠리 1 … 16초에 끝
+               fl(17.5, 18.5), fl(20, 21),                 # 공 줍기·던져 주기(간격이 짧아 같은 랠리로 붙음)
+               fl(23, 24, 0.8), fl(25, 27)]                # 랠리 2 (서브 호루라기 22초 뒤)
+    assert len(match.find_rallies(flights)) == 1
+    w = [{"t": 8.5, "kind": "serve"}, {"t": 16.4, "kind": "end"}, {"t": 22.0, "kind": "serve"}]
+    r = match.find_rallies(flights, whistles=w)
+    assert [(x["start"], x["end"]) for x in r] == [(10, 16), (23, 27)]
+    assert r[0]["heard"] == {"serve": True, "end": True} and r[1]["serve"]["y0"] == 0.8

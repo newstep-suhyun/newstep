@@ -2219,6 +2219,7 @@ function renderMatch(id, body) {
     cur.byId = byId; cur.names = n;
     let k = 0;
     listCard.replaceChildren(el("h2", {}, `🏐 랠리 ${rallies.length}개`),
+      m.whistles?.length ? el("p", { class: "muted small" }, `🔊 주심 호루라기 ${m.whistles.length}번을 듣고 랠리 시작·끝을 맞췄어요.`) : null,
       el("p", { class: "muted small" }, "사진을 누르면 그 랠리 영상이 나와요(빨간 동그라미가 서브 공). 득점 팀이 틀렸으면 버튼을 눌러 고치고, 랠리가 아니면 '랠리 아님'을 눌러 주세요."),
       el("ol", { class: "rallies" }, ...rallies.map((r) => {
         const s = byId[r.id];
@@ -2235,7 +2236,8 @@ function renderMatch(id, body) {
               onerror: (e) => { e.target.style.visibility = "hidden"; } }),
             clipOf(r.id) ? el("span", { class: "play-badge" }, "▶") : null),
           el("div", { class: "rally-body" },
-            el("div", {}, el("b", {}, tag), el("span", { class: "muted small" }, ` ${fmtClock(r.start)} · ${Math.round(r.end - r.start)}초`),
+            el("div", {}, el("b", {}, tag), el("span", { class: "muted small" }, ` ${fmtClock(r.start)} · ${Math.round(r.end - r.start)}초`,
+              r.heard?.serve || r.heard?.end ? " · 🔊" : ""),
               r.sure === false && !ov ? el("span", { class: "flag" }, "확인 필요") : null),
             skip ? null : el("div", { class: "muted small" },
               `서브 ${s?.server === "us" ? n.us : n.them}`, s?.winner ? ` → ${s.after[0]}:${s.after[1]}` : " → 득점 팀 모름",

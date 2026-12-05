@@ -127,27 +127,45 @@ def scan_flights(video_path: str | Path, on_progress=None) -> dict:
 
 # ---------------------------------------------------------------- 2) 랠리 나누기
 
-def find_rallies(flights: list[dict], gap: float = RALLY_GAP) -> list[dict]:
-    """공 비행이 이어지는 동안을 랠리로 묶는다. 각 랠리: id, start, end, serve(첫 비행)."""
+def find_rallies(flights: list[dict], gap: float = RALLY_GAP, whistles: list[dict] | None = None) -> list[dict]:
+    """공 비행이 이어지는 동안을 랠리로 묶는다. 각 랠리: id, start, end, serve(첫 비행).
+
+    whistles(우리 주심 호루라기)가 있으면:
+    - 서브 호루라기를 사이에 두고는 같은 랠리로 묶지 않는다(붙은 랠리 나누기). 서브는 그 호루라기 뒤 첫 비행.
+    - 랠리 안에서 울린 랠리 끝 호루라기 뒤의 비행(공 줍기·던져 주기)은 랠리에서 뺀다.
+    """
+    serves = sorted(w["t"] for w in whistles or [] if w["kind"] == "serve")
+    ends = sorted(w["t"] for w in whistles or [] if w["kind"] == "end")
     groups: list[list[dict]] = []
     for f in flights:
-        if groups and f["t0"] - max(g["t1"] for g in groups[-1]) <= gap:
+        cut = bool(groups) and any(groups[-1][-1]["t0"] < w <= f["t0"] for w in serves)
+        if groups and not cut and f["t0"] - max(g["t1"] for g in groups[-1]) <= gap:
             groups[-1].append(f)
         else:
             groups.append([f])
     rallies = []
     for g in groups:
+        heard = {"serve": any(0 <= g[0]["t0"] - w <= 10 for w in serves), "end": False}
+        stop = next((e for e in ends if g[0]["t0"] + 1.5 < e <= max(f["t1"] for f in g) + 1.0), None)
+        if stop is not None:                   # 랠리 끝 호루라기 뒤는 공 줍기
+            g = [f for f in g if f["t0"] <= stop + 0.2] or g
+            heard["end"] = True
         start, end = g[0]["t0"], max(f["t1"] for f in g)
+        if stop is not None:
+            end = min(end, stop + 0.3)
         seen = sum(f["t1"] - f["t0"] for f in g)
         if seen < 0.6 and len(g) < 2:          # 잠깐 스친 공(공 줍기·잡음)
             continue
+        if serves and not heard["serve"] and any(0 < w - end <= 6 for w in serves) and end - start < 3.0:
+            continue                           # 서브 호루라기 직전의 짧은 비행: 서버에게 공 던져 주기
         rallies.append({"start": round(start, 2), "end": round(end, 2), "serve": g[0], "flights": len(g),
-                        "seen": round(seen, 2)})
+                        "seen": round(seen, 2), "heard": heard})
     # 서브 직전에 서버에게 공을 던져 주는 것: 짧고, 곧바로 다음 랠리가 시작된다
     keep = []
     for k, r in enumerate(rallies):
         nxt = rallies[k + 1] if k + 1 < len(rallies) else None
-        if nxt and r["end"] - r["start"] < 2.0 and r["flights"] <= 2 and nxt["start"] - r["end"] < 8.0:
+        if nxt and r["end"] - r["start"] < 2.0 and r["flights"] <= 2 and nxt["start"] - r["end"] < 8.0 \
+                and not r["heard"]["serve"]:
             continue
         keep.append(r)
     for k, r in enumerate(keep):
@@ -473,8 +491,12 @@ def analyze_match(video_path: str | Path, out_dir: str | Path, settings: dict, o
             on_progress(stage, frac)
 
     progress("공 따라가며 랠리 찾는 중", 0.02)
-    scan = scan_flights(video_path, lambda r: progress("공 따라가며 랠리 찾는 중", 0.02 + 0.7 * r))
-    rallies = find_rallies(scan["flights"])
+    scan = scan_flights(video_path, lambda r: progress("공 따라가며 랠리 찾는 중", 0.02 + 0.68 * r))
+    progress("주심 호루라기 찾는 중", 0.7)
+    from .audio import whistles_in
+
+    whistles = whistles_in(video_path)
+    rallies = find_rallies(scan["flights"], whistles=whistles)
     if not rallies:
         raise ValueError("랠리를 찾지 못했습니다. 코트 전체가 보이게 고정해서 찍은 영상인지 확인해 주세요.")
     serve_sides(rallies)
@@ -486,7 +508,8 @@ def analyze_match(video_path: str | Path, out_dir: str | Path, settings: dict, o
                      "our_side": settings.get("our_side") or "near", "set_no": settings.get("set_no")},
         "duration": scan["duration"],
         "size": scan["size"],
-        "rallies": [{k: r[k] for k in ("id", "start", "end", "serve_side", "sure", "flights")} |
+        "whistles": whistles,
+        "rallies": [{k: r[k] for k in ("id", "start", "end", "serve_side", "sure", "flights", "heard")} |
                     {"serve_x": r["serve"]["x0"], "serve_y": r["serve"]["y0"]} for r in rallies],
         "overrides": {},
         "target": TARGET,
