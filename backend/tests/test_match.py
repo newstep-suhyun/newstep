@@ -193,3 +193,23 @@ def test_direct_upload_off_without_bucket(tmp_path, monkeypatch):
     assert c.get("/api/session").json()["direct_max_mb"] == 0
     r = c.post("/api/uploads", json={"filename": "s.mp4", "size": 10, "kind": "match", "direct": True})
     assert r.status_code == 400
+
+
+def test_big_server_upload_is_shrunk_first(tmp_path, monkeypatch):
+    monkeypatch.setattr(server, "SHRINK_OVER_MB", 0)
+    calls = []
+
+    def fake_shrink(src, out, h, p=None):
+        calls.append(src)
+        out.write_bytes(b"small")
+    monkeypatch.setattr(server, "shrink_source", fake_shrink)
+    monkeypatch.setattr(server, "analyze_match", fake_analyze_match)
+    monkeypatch.setattr(server, "match_rerender", fake_rerender)
+    c = TestClient(server.create_app(data_dir=tmp_path / "d"))
+    up = c.post("/api/uploads", json={"filename": "s.mov", "size": 100, "kind": "match"}).json()["upload_id"]
+    c.put(f"/api/uploads/{up}?offset=0", content=b"x" * 100)
+    assert c.post(f"/api/uploads/{up}/complete", json={}).status_code == 200
+    assert wait_done(c, up)["state"] == "done"
+    d = tmp_path / "d" / "jobs" / up
+    assert calls and calls[0].endswith("input.mov")
+    assert [f.name for f in d.glob("input.*")] == ["input.mp4"]

@@ -90,6 +90,14 @@ gcloud run services update spike-coach --region asia-northeast3 --execution-envi
 - 보관된 결과는 콘솔 **Cloud Storage → 버킷**에서 볼 수 있고, 지우려면 거기서 폴더를 삭제합니다.
 - 한 번 설정하면 나중에 `gcloud run deploy`로 새 버전을 올려도 유지됩니다.
 
+### 경기 영상 한도만 간단히 늘리기 (3GB 이하, 선택)
+서버 메모리를 늘리고 한도를 올리는 한 줄 방법입니다. 700MB보다 큰 원본은 서버가 먼저 1280px로 줄여서 분석합니다.
+3GB가 넘는 영상이나 더 안정적인 방법은 아래 '바로 올리기'를 쓰세요.
+
+```bash
+gcloud run services update spike-coach --region asia-northeast3 --memory 4Gi --update-env-vars VOLLEYCOACH_MATCH_MAX_MB=2500
+```
+
 ### 큰 경기 영상 바로 올리기 켜기 (위 보관 버킷이 있어야 함, 선택)
 휴대폰에서 영상을 줄이지 못할 때(4K 원본, 영상 줄이기를 지원하지 않는 브라우저 등) 원본을 서버 대신
 **Cloud Storage로 바로** 올리고, 서버가 줄여서 분석합니다. 한도는 기본 20GB이고, 끊겨도 이어서 올라갑니다.

@@ -52,6 +52,7 @@ UPLOAD_BUCKET = os.environ.get("VOLLEYCOACH_UPLOAD_BUCKET", "").strip()
 DIRECT_MAX_MB = int(os.environ.get("VOLLEYCOACH_DIRECT_MAX_MB", "20000"))
 DIRECT_TTL = 6 * 3600          # 바로 올리기는 서버를 거치지 않아 중간 소식이 없다 → 넉넉히 기다린다
 MATCH_TTL = 6 * 3600    # 세트 영상 원본은 점수 고친 뒤 모음 영상을 다시 만들 수 있게 6시간 보관
+SHRINK_OVER_MB = int(os.environ.get("VOLLEYCOACH_SHRINK_OVER_MB", "700"))   # 이보다 큰 원본은 서버에서 먼저 줄인다
 MATCH_KEEP_INPUTS = 2   # 서버 메모리(임시 폴더)를 아끼려고 세트 영상 원본은 최근 2개만 남긴다
 COOKIE = "__session"   # Firebase Hosting을 거칠 때 전달되는 유일한 쿠키 이름
 RESULT_FILES = ("coach.json", "report.json")   # report.json을 마지막에 복사: 있으면 보관 완료
@@ -177,6 +178,7 @@ class Jobs:
 
     def _run_match(self, job_id: str, video: Path):
         def step():
+            nonlocal video
             st0 = self.read(job_id) or {}
             settings = st0.get("match") or {}
             self.write(job_id, state="running", stage="분석 시작", progress=0.01)
@@ -191,6 +193,15 @@ class Jobs:
                 finally:
                     gcs.delete(UPLOAD_BUCKET, st0["gcs_name"])
                 lo, span = 0.35, 0.65
+            elif video.stat().st_size > SHRINK_OVER_MB * 1024 * 1024:
+                # 서버로 올라온 큰 원본: 메모리를 차지하니 먼저 줄이고 원본은 지운다(분석·다시 만들기는 줄인 영상으로)
+                self.trim_match_inputs(keep=job_id)
+                prog("원본 영상 줄이는 중", 0.01)
+                small = self.dir(job_id) / "input.small.mp4"
+                shrink_source(str(video), small, None, lambda r: prog("원본 영상 줄이는 중", 0.01 + 0.29 * r))
+                video.unlink(missing_ok=True)
+                video = small.replace(self.dir(job_id) / "input.mp4")
+                lo, span = 0.3, 0.7
             res = analyze_match(video, out, settings, on_progress=lambda st, f: prog(st, lo + span * 0.9 * f))
             # 분석하는 동안 바꾼 팀 이름·코트를 반영(영상을 먼저 올리고 나중에 적어도 된다)
             res["settings"] = {**res["settings"], **((self.read(job_id) or {}).get("match") or {})}
