@@ -18,7 +18,7 @@ VIEW_TEXT = {
 }
 
 
-def check_filming(seq, view: str | None) -> list[dict]:
+def check_filming(seq, view: str | None, wide: bool = False) -> list[dict]:
     items = []
     if view in VIEW_TEXT:
         ok, text = VIEW_TEXT[view]
@@ -48,6 +48,10 @@ def check_filming(seq, view: str | None) -> list[dict]:
         body_ok = items[-1]["ok"]
         if not body_ok:
             pass                # 몸이 잘렸으면 크기는 따로 말하지 않는다
+        elif wide and tall < 0.2:
+            items.append({"key": "size", "label": "선수 크기", "ok": False,
+                          "text": f"풀샷이라 선수가 작게 찍혔어요(화면 높이의 {tall:.0%}). 고해상도로 확대해 분석했지만, "
+                                  "4K로 찍거나 코트 절반만 담으면 관절을 더 정확하게 잡아요."})
         elif tall < 0.2:
             items.append({"key": "size", "label": "선수 크기", "ok": False,
                           "text": f"선수가 화면에서 작게 보였어요(화면 높이의 {tall:.0%}). "

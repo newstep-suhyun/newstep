@@ -267,3 +267,4 @@ dialog#viewer .close { position: absolute; right: .5rem; top: .5rem; background:
 @keyframes pulse { 50% { transform: scale(.9); } }
 .cam-timer[hidden], .cam-rotate[hidden] { display: none; }
 .badge.b3d { background: #e0ecff; color: #1d4ed8; }
+.wide-note { background: #eef4ff; border-radius: 10px; padding: .55rem .75rem; font-size: .9rem; line-height: 1.5; }

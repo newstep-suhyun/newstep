@@ -607,7 +607,7 @@ async function showJob(id) {
     return;
   }
   if (body.state === "error") return showError(body.error);
-  if (body.state === "choose") return renderChoose(id, body.candidates || [], body.scenes || [], body.error, body.skill, body.guess);
+  if (body.state === "choose") return renderChoose(id, body.candidates || [], body.scenes || [], body.error, body.skill, body.guess, body.wide);
   const waiting = body.state === "queued" && body.queue_position > 0 ? ` (앞에 ${body.queue_position}개 대기)` : "";
   setProgress(`${body.stage || "분석 중"}…${waiting}`, 0.05 + (body.progress || 0) * 0.95);
   pollTimer = setTimeout(() => showJob(id).catch(handleError), 1000);
@@ -666,7 +666,7 @@ async function sendChoice(id, payload) {
   pollTimer = setTimeout(() => showJob(id).catch(handleError), 800);
 }
 
-function renderChoose(id, candidates, scenes, failed, skill, guess) {
+function renderChoose(id, candidates, scenes, failed, skill, guess, wide = false) {
   if (renderChoose.lastId !== id) chosenSkill = null;     // 다른 영상이면 새로 시작
   renderChoose.lastId = id;
   const sk = skillOf(chosenSkill || skill);
@@ -691,12 +691,14 @@ function renderChoose(id, candidates, scenes, failed, skill, guess) {
     }
   };
   const manual = scenes.length ? renderManualPick(id, scenes) : null;
-  const preciseBox = el("label", { class: "precise" },
+  const wideNote = wide ? el("p", { class: "wide-note" }, "🏟 ", el("b", {}, "풀샷 영상"),
+    "이라 선수가 작게 찍혀, 고해상도로 확대해서 선수를 찾았어요. 고른 선수는 자동으로 고정밀 분석해요(1~2분).") : null;
+  const preciseBox = wide ? null : el("label", { class: "precise" },
     el("input", { type: "checkbox", id: "precise" }),
     el("span", {}, el("b", {}, "🔍 고정밀 모드"), " — 선수가 작거나 팔이 잘 안 잡히는 영상에 써 보세요. 더 정확하지만 시간이 1.5~2배 걸려요."));
   if (!candidates.length) {
     return app.replaceChildren(el("section", { class: "card choose" },
-      el("h2", {}, "선수를 직접 지정해 주세요"), bar, failNote,
+      el("h2", {}, "선수를 직접 지정해 주세요"), bar, failNote, wideNote,
       el("p", { class: "muted small" }, "자동으로 선수를 찾지 못했어요. 장면을 넘겨 선수가 잘 보이는 장면에서 선수 몸을 눌러 주세요."),
       preciseBox, manual));
   }
@@ -710,6 +712,7 @@ function renderChoose(id, candidates, scenes, failed, skill, guess) {
       el("h2", {}, candidates.length === 1 ? "이 선수를 분석할까요?" : "분석할 선수를 골라 주세요"),
       bar,
       failNote,
+      wideNote,
       candidates.length === 1
         ? el("p", { class: "muted small" }, "맞으면 선수 사진을 누르세요. 다른 선수라면 아래 ", el("b", {}, "직접 지정하기"), "를 눌러 주세요.")
         : el("p", { class: "muted small" }, `영상에서 ${candidates.length}명을 찾았어요. `, el("b", { id: "choose-what" }, sk.name), "를 한 선수를 누르세요. ",

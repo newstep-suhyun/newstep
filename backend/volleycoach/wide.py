@@ -1,0 +1,347 @@
+"""풀샷(코트 전체가 보이게 멀리서 찍은) 영상 분석.
+
+코트 전체가 나오면 선수가 화면의 1/10 정도로 작아서, 화면 전체를 한 번에 보는 자세 인식은 사람을 거의 찾지 못한다.
+그래서 (1) 고해상도 영상을 여러 조각(타일)으로 나눠 '사람 찾기' 모델로 선수 위치(상자)를 찾고,
+(2) 상자를 프레임마다 이어 선수별 움직임을 만든 뒤 발이 뜨는(점프) 선수를 후보로 추천하고,
+(3) 고른 선수 주변만 고해상도로 잘라 크게 만든 다음 자세(2D·3D)를 인식한다.
+
+좌표는 모두 분석용 축소 영상(read_frames, 긴 변 960) 기준으로 돌려준다.
+"""
+
+from __future__ import annotations
+
+import urllib.request
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from .pose import DEFAULT_MODEL_DIR, LM, ensure_model, jump_score, read_frames, smooth, _track_arrays
+
+DETECTOR_URL = ("https://storage.googleapis.com/mediapipe-models/object_detector/"
+                "efficientdet_lite0/float32/latest/efficientdet_lite0.tflite")
+HI_SIDE = 2560          # 고해상도로 읽을 때 긴 변
+SCAN_FPS = 5.0          # 후보를 찾을 때 사람 찾기를 하는 횟수(초당)
+
+
+def ensure_detector(model_dir: Path = DEFAULT_MODEL_DIR) -> Path:
+    path = Path(model_dir) / "efficientdet_lite0.tflite"
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".part")
+        urllib.request.urlretrieve(DETECTOR_URL, tmp)
+        tmp.rename(path)
+    return path
+
+
+def is_wide(detections, height: int) -> bool:
+    """일반 인식으로 사람이 거의 안 잡히거나 아주 작게 잡히면 풀샷으로 본다."""
+    n = len(detections)
+    seen = [p for people in detections for p in people]
+    if n == 0 or sum(1 for people in detections if people) < 0.3 * n:
+        return True
+    heights = [float(p[0][:, 1].max() - p[0][:, 1].min()) for p in seen]
+    return float(np.median(heights)) < 0.2 * height
+
+
+class HiFrames:
+    """고해상도 프레임을 JPEG로 압축해 메모리에 들고 있다가 필요할 때 푼다(15초 2560px도 200MB 안쪽)."""
+
+    def __init__(self, video_path, lo_shape, keep=None):
+        """lo_shape: 축소 영상의 (높이, 너비). keep(i): 이 번호의 프레임만 들고 있기(메모리 절약)."""
+        data, self.fps, _ = read_frames(video_path, max_side=HI_SIDE, jpeg=True, keep=keep)
+        self.data = data
+        first = self.get(next(i for i, d in enumerate(data) if d is not None))
+        self.h, self.w = first.shape[:2]
+        self.scale = self.w / lo_shape[1]          # 고해상도 픽셀 / 축소 픽셀
+
+    def __len__(self):
+        return len(self.data)
+
+    def get(self, i: int) -> np.ndarray:
+        if self.data[i] is None:
+            raise IndexError(f"frame {i} not kept")
+        return cv2.imdecode(np.frombuffer(self.data[i], np.uint8), cv2.IMREAD_COLOR)
+
+    def has(self, i: int) -> bool:
+        return 0 <= i < len(self.data) and self.data[i] is not None
+
+
+def _detector(score: float = 0.3):
+    import mediapipe as mp  # noqa: F401
+    from mediapipe.tasks.python import BaseOptions, vision
+
+    return vision.ObjectDetector.create_from_options(vision.ObjectDetectorOptions(
+        base_options=BaseOptions(model_asset_path=str(ensure_detector())), running_mode=vision.RunningMode.IMAGE,
+        score_threshold=score, max_results=40, category_allowlist=["person"]))
+
+
+def _detect(det, img: np.ndarray, x0: int = 0, y0: int = 0) -> list[list[float]]:
+    import mediapipe as mp
+
+    r = det.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=np.ascontiguousarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))))
+    return [[d.bounding_box.origin_x + x0, d.bounding_box.origin_y + y0, d.bounding_box.width, d.bounding_box.height,
+             d.categories[0].score] for d in r.detections]
+
+
+def _nms(boxes: list[list[float]], overlap: float = 0.5) -> list[list[float]]:
+    keep: list[list[float]] = []
+    for b in sorted(boxes, key=lambda b: -b[4]):
+        x, y, w, h, _ = b
+        if all(max(0, min(x + w, k[0] + k[2]) - max(x, k[0])) * max(0, min(y + h, k[1] + k[3]) - max(y, k[1]))
+               <= overlap * min(w * h, k[2] * k[3]) for k in keep):
+            keep.append(b)
+    return keep
+
+
+def _tiles(w: int, h: int, side: int):
+    nx = int(np.ceil(max(0, w - side) / (side * 0.75))) + 1
+    ny = int(np.ceil(max(0, h - side) / (side * 0.75))) + 1
+    xs = np.linspace(0, max(0, w - side), nx).astype(int)
+    ys = np.linspace(0, max(0, h - side), ny).astype(int)
+    return [(int(x), int(y)) for y in ys for x in xs]
+
+
+def find_boxes(det, img: np.ndarray) -> list[list[float]]:
+    """화면 전체에서 사람 상자 [x, y, w, h, 점수]: 겹치는 조각으로 나눠 찾아 작은 사람도 잡는다."""
+    h, w = img.shape[:2]
+    side = int(min(h, w) * 0.7)
+    boxes = []
+    for x0, y0 in _tiles(w, h, side):
+        boxes += _detect(det, img[y0:y0 + side, x0:x0 + side], x0, y0)
+    return _nms([b for b in boxes if b[3] > 0.04 * h and b[3] > b[2] * 0.8])   # 서 있는 사람 모양만
+
+
+# ---------------------------------------------------------------- 후보 찾기
+def _link(scans: dict[int, list], gap: int) -> list[dict[int, list]]:
+    """프레임별 상자들을 사람별 경로로 잇는다(가까운 위치·비슷한 크기 순으로 욕심껏 연결)."""
+    tracks: list[dict[int, list]] = []
+    for i in sorted(scans):
+        live = [t for t in tracks if 0 < i - max(t) <= gap]
+        pairs = []
+        for k, b in enumerate(scans[i]):
+            cb = np.array([b[0] + b[2] / 2, b[1] + b[3] / 2])
+            for t in live:
+                p = t[max(t)]
+                cp = np.array([p[0] + p[2] / 2, p[1] + p[3] / 2])
+                cost = np.linalg.norm(cb - cp) / max(b[3], p[3]) + abs(np.log(b[3] / p[3]))
+                if cost < 0.9:
+                    pairs.append((cost, k, id(t), t))
+        used_b, used_t = set(), set()
+        for cost, k, tid, t in sorted(pairs, key=lambda x: x[0]):
+            if k in used_b or tid in used_t:
+                continue
+            t[i] = scans[i][k]
+            used_b.add(k)
+            used_t.add(tid)
+        for k, b in enumerate(scans[i]):
+            if k not in used_b:
+                tracks.append({i: b})
+    return tracks
+
+
+def wide_candidates(video_path, lo_frames, fps: float, on_progress=None, limit: int = 6):
+    """풀샷 영상에서 선수 후보. [{"frame", "box"(축소 좌표 x,y,w,h), "jump", "time_sec"}] (추천 순)."""
+    from .geometry import local_lift
+
+    hi = HiFrames(video_path, lo_frames[0].shape)
+    det = _detector()
+    every = max(1, round(fps / SCAN_FPS))
+    scans = {}
+    idx = list(range(0, min(len(hi), len(lo_frames)), every))
+    for k, i in enumerate(idx):
+        scans[i] = [[v / hi.scale for v in b[:4]] + [b[4]] for b in find_boxes(det, hi.get(i))]
+        if on_progress:
+            on_progress((k + 1) / len(idx))
+    tracks = [t for t in _link(scans, gap=3 * every) if len(t) >= max(3, int(0.6 * SCAN_FPS))]
+    if not tracks:
+        return [], hi
+    out = []
+    lo_h = lo_frames[0].shape[0]
+    for t in tracks:
+        fr = sorted(t)
+        b = np.array([t[f] for f in fr])
+        size = float(np.median(b[:, 3]))
+        bottom = b[:, 1] + b[:, 3]
+        lift = local_lift(bottom, max(3, int(0.6 * SCAN_FPS))) / max(size, 1.0)   # 발(상자 아래)이 뜬 정도
+        k = int(np.argmax(lift))
+        out.append({"frame": fr[k], "box": [float(v) for v in t[fr[k]][:4]], "jump": float(lift[k]), "size": size,
+                    "span": len(fr) / SCAN_FPS, "track": {f: [float(v) for v in t[f][:4]] for f in fr}})
+    big = max(c["size"] for c in out)
+    out = [c for c in out if c["size"] >= 0.35 * big and c["size"] > 0.03 * lo_h]   # 멀리 있는 관중 등 제외
+    out.sort(key=lambda c: -(min(c["jump"], 1.0) * 2 + 0.3 * c["size"] / big + 0.1 * min(c["span"], 5)))
+    return out[:limit], hi
+
+
+def save_wide_candidates(lo_frames, hi: HiFrames, cands: list[dict], fps: float, out_dir: Path) -> list[dict]:
+    """후보 사진(고해상도에서 잘라 선명하게)과 번호가 붙은 전체 장면(people.jpg)."""
+    info = []
+    for n, c in enumerate(cands, 1):
+        x, y, w, h = [v * hi.scale for v in c["box"]]
+        pad = 0.25 * h
+        img = hi.get(c["frame"])
+        x0, y0 = int(max(0, x - pad)), int(max(0, y - pad))
+        x1, y1 = int(min(hi.w, x + w + pad)), int(min(hi.h, y + h + pad))
+        crop = img[y0:y1, x0:x1]
+        s = 280 / max(crop.shape[0], 1)
+        crop = cv2.resize(crop, (max(1, int(crop.shape[1] * s)), 280),
+                          interpolation=cv2.INTER_CUBIC if s > 1 else cv2.INTER_AREA)
+        cv2.imwrite(str(out_dir / f"cand_{n}.jpg"), crop, [cv2.IMWRITE_JPEG_QUALITY, 85])
+        info.append({"n": n, "image": f"cand_{n}.jpg", "time_sec": round(c["frame"] / fps, 2),
+                     "recommended": n == 1 and c["jump"] > 0.12, "jump": round(c["jump"], 2)})
+    if cands:
+        f = cands[0]["frame"]
+        img = lo_frames[f].copy()
+        for n, c in reversed(list(enumerate(cands, 1))):
+            box = c["track"].get(f) or min(c["track"].items(), key=lambda kv: abs(kv[0] - f))[1]
+            x, y, w, h = [int(v) for v in box]
+            color = (73, 191, 252) if n == 1 else (255, 255, 255)
+            cv2.rectangle(img, (x, y), (x + w, y + h), (0, 0, 0), 4)
+            cv2.rectangle(img, (x, y), (x + w, y + h), color, 2)
+            cv2.circle(img, (x + 10, max(12, y - 2)), 11, color, -1)
+            cv2.putText(img, str(n), (x + 5, max(12, y - 2) + 5), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 2, cv2.LINE_AA)
+        cv2.imwrite(str(out_dir / "people.jpg"), img, [cv2.IMWRITE_JPEG_QUALITY, 85])
+    return info
+
+
+# ---------------------------------------------------------------- 고른 선수 따라가기
+def _hist(img, box):
+    x, y, w, h = [int(v) for v in box[:4]]
+    part = img[max(0, y + int(0.2 * h)):max(0, y + int(0.55 * h)), max(0, x + int(0.2 * w)):max(0, x + int(0.8 * w))]
+    if part.size < 30:
+        return None
+    hsv = cv2.cvtColor(part, cv2.COLOR_BGR2HSV)
+    hist = cv2.calcHist([hsv], [0, 1, 2], None, [8, 4, 4], [0, 180, 0, 256, 0, 256])
+    return cv2.normalize(hist, hist).flatten()
+
+
+def track_wide(hi: HiFrames, fps: float, start: int, xy: tuple[float, float], precise: bool = False,
+               on_progress=None, window: float = 3.0) -> dict:
+    """누른 위치(축소 좌표)의 선수를 고해상도에서 앞뒤 window초 따라가며 자세(2D·3D)를 인식한다.
+
+    프레임마다: 예상 위치 주변에서 사람 상자를 찾고(못 찾으면 예상 위치 그대로), 그 주변을 잘라 자세를 인식한다.
+    위치는 자세(어깨·엉덩이 중심)로 갱신한다. 점프 중 팔을 들거나 흐려서 상자를 놓쳐도 자세로 이어 갈 수 있다.
+    돌려주는 후보(dict)는 track_from_point와 같은 형식이고, 3D 좌표(world: 프레임→(33,3))가 더 붙는다.
+    """
+    import mediapipe as mp
+    from mediapipe.tasks.python import BaseOptions, vision
+
+    det = _detector(0.2)
+    n = len(hi)
+    tap = np.array(xy, float) * hi.scale
+    img = hi.get(start)
+    boxes = []
+    for side in (0.35, 0.6, 1.0):                    # 누른 점 주변에서 사람 상자 찾기
+        sd = int(min(hi.h, hi.w) * side)
+        x0 = int(np.clip(tap[0] - sd / 2, 0, hi.w - sd))
+        y0 = int(np.clip(tap[1] - sd / 2, 0, hi.h - sd))
+        boxes += _detect(det, img[y0:y0 + sd, x0:x0 + sd], x0, y0)
+    boxes = _nms(boxes)
+
+    def miss(b):
+        inside = b[0] - 0.1 * b[2] <= tap[0] <= b[0] + 1.1 * b[2] and b[1] - 0.1 * b[3] <= tap[1] <= b[1] + 1.1 * b[3]
+        c = np.array([b[0] + b[2] / 2, b[1] + b[3] / 2])
+        return (0 if inside else 1, float(np.linalg.norm(c - tap) / b[3]))
+
+    boxes = [b for b in boxes if miss(b)[1] < 1.0]
+    if not boxes:
+        raise ValueError("누른 곳에서 선수를 찾지 못했습니다. 선수가 잘 보이는 장면에서 몸 가운데를 눌러 주세요.")
+    first = min(boxes, key=miss)
+
+    opts = vision.PoseLandmarkerOptions(
+        base_options=BaseOptions(model_asset_path=str(ensure_model(variant="heavy" if precise else "full"))),
+        running_mode=vision.RunningMode.IMAGE, num_poses=2,
+        min_pose_detection_confidence=0.3, min_pose_presence_confidence=0.3)
+    core_ids = [LM["l_shoulder"], LM["r_shoulder"], LM["l_hip"], LM["r_hip"]]
+    track, world = {}, {}
+    ref = _hist(img, first)
+    lo_i, hi_i = max(0, start - int(window * fps)), min(n - 1, start + int(window * fps))
+    total = hi_i - lo_i + 1
+
+    with vision.PoseLandmarker.create_from_options(opts) as lm:
+        def pose_in(frame, c, side, expect, tall):
+            """c 중심 side 크기로 잘라 자세 인식 → 예상 몸 중심(expect)에 가장 가까운 사람."""
+            side = int(np.clip(side, 64, min(hi.h, hi.w)))
+            x0 = int(np.clip(c[0] - side / 2, 0, hi.w - side))
+            y0 = int(np.clip(c[1] - side / 2, 0, hi.h - side))
+            crop = frame[y0:y0 + side, x0:x0 + side]
+            z = 256 / side if side < 256 else 1.0
+            if z > 1:
+                crop = cv2.resize(crop, None, fx=z, fy=z, interpolation=cv2.INTER_CUBIC)
+            r = lm.detect(mp.Image(image_format=mp.ImageFormat.SRGB,
+                                   data=np.ascontiguousarray(cv2.cvtColor(crop, cv2.COLOR_BGR2RGB))))
+            best = None
+            for L2, L3 in zip(r.pose_landmarks or [], r.pose_world_landmarks or []):
+                q = np.array([(p.x * side + x0, p.y * side + y0) for p in L2])
+                d = float(np.linalg.norm(q[core_ids].mean(0) - expect) / tall)
+                if d < 0.5 and (best is None or d < best[0]):
+                    best = (d, q, np.array([p.visibility or 0.0 for p in L2]), np.array([(p.x, p.y, p.z) for p in L3]))
+            return best
+
+        for step in (1, -1):
+            box = np.array(first[:4], float)
+            core = box[:2] + box[2:] * (0.5, 0.45)          # 몸 중심(어깨·엉덩이) 예상
+            tall, vel, misses = box[3], np.zeros(2), 0
+            i = start if step == 1 else start - 1
+            while lo_i <= i <= hi_i and hi.has(i) and misses <= int(0.5 * fps):
+                frame = hi.get(i)
+                pred = core + vel
+                # 1) 예상 위치 주변 사람 상자
+                sd = int(np.clip(3.0 * tall, 0.2 * min(hi.h, hi.w), min(hi.h, hi.w)))
+                x0 = int(np.clip(pred[0] - sd / 2, 0, hi.w - sd))
+                y0 = int(np.clip(pred[1] - sd / 2, 0, hi.h - sd))
+                bbest = None
+                for b in _detect(det, frame[y0:y0 + sd, x0:x0 + sd], x0, y0):
+                    cb = np.array([b[0] + b[2] / 2, b[1] + b[3] * 0.45])
+                    grow = abs(np.log(b[3] / tall))
+                    hb = _hist(frame, b)
+                    color = cv2.compareHist(ref, hb, cv2.HISTCMP_BHATTACHARYYA) if ref is not None and hb is not None else 0.3
+                    cost = np.linalg.norm(cb - pred) / tall + 0.7 * grow + 1.2 * color
+                    if grow < 0.6 and color < 0.65 and cost < 1.1 and (bbest is None or cost < bbest[0]):
+                        bbest = (cost, b)
+                # 2) 자세: 상자가 있으면 상자 주변, 없으면 예상 위치 주변(조금 크게)
+                tries = []
+                if bbest:
+                    b = bbest[1]
+                    tries.append(((b[0] + b[2] / 2, b[1] + b[3] / 2), 1.35 * max(b[2], b[3])))
+                # 못 찾으면 크기·위치를 바꿔 다시(점프 중엔 몸이 위로 올라가 있음)
+                tries += [(pred - (0, 0.1 * tall), 1.9 * tall), (pred - (0, 0.35 * tall), 1.6 * tall),
+                          (pred, 2.6 * tall)]
+                got = None
+                for c_try, side_try in tries:
+                    got = pose_in(frame, c_try, side_try, pred, tall)
+                    if got:
+                        break
+                if got:
+                    _, q, vis, w3 = got
+                    c = q[core_ids].mean(0)
+                    vel = 0.5 * vel + 0.5 * (c - core) if (i - step) in track else vel
+                    core, misses = c, 0
+                    if bbest:
+                        tall = 0.8 * tall + 0.2 * bbest[1][3]
+                    track[i], world[i] = (q / hi.scale, vis), w3
+                else:
+                    vel *= 0.8
+                    core = pred
+                    misses += 1
+                i += step
+                if on_progress and len(track) % 10 == 0:
+                    on_progress(min(1.0, len(track) / total))
+    if len(track) < max(8, int(0.4 * fps)):
+        raise ValueError("선수 자세를 충분히 인식하지 못했습니다. 선수가 더 크게 보이는 영상으로 시도해 주세요.")
+    s0, s1 = min(track), max(track)
+    pts, _, _ = _track_arrays(track, s0, s1)
+    jump, peak = jump_score(smooth(pts), fps)
+    return dict(track=track, s0=s0, s1=s1, peak=s0 + peak, jump=jump, world=world)
+
+
+def world_for(cand: dict, seq) -> np.ndarray | None:
+    """후보의 3D 좌표를 분석 구간(seq)에 맞춰 (n, 33, 3)으로. 없으면 None."""
+    world = cand.get("world")
+    if not world:
+        return None
+    out = np.full((len(seq), 33, 3), np.nan)
+    for i in range(len(seq)):
+        if seq.offset + i in world:
+            out[i] = world[seq.offset + i]
+    return out

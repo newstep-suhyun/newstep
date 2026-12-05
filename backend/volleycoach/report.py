@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import pickle
+
+import numpy as np
 from pathlib import Path
 
 from .annotate import save_candidate_images, save_keyframes, save_motion_video, save_scene_images
@@ -54,8 +56,24 @@ def find_players(video_path: str | Path, out_dir: str | Path, on_progress=None) 
         cands = rank_candidates(detections, fps, w, h)
     except ValueError:            # 자동으로 못 찾아도 사용자가 직접 지정할 수 있게 계속 진행
         cands = []
+    from .wide import is_wide
+
+    wide = None
+    if is_wide(detections, h):
+        # 풀샷(코트 전체): 선수가 작아 일반 인식으로는 거의 안 잡힌다 → 고해상도 조각에서 사람 찾기
+        from .wide import save_wide_candidates, wide_candidates
+
+        progress("풀샷 영상: 고해상도로 선수 찾는 중", 0.83)
+        wcands, hi = wide_candidates(video_path, frames, fps, on_progress=lambda r: progress(
+            "풀샷 영상: 고해상도로 선수 찾는 중", 0.83 + 0.1 * r))
+        wide = [{"frame": c["frame"], "x": (c["box"][0] + c["box"][2] / 2) / w,
+                 "y": (c["box"][1] + c["box"][3] / 2) / h} for c in wcands]
+        info = save_wide_candidates(frames, hi, wcands, fps, out_dir)
+        del hi
     with (out_dir / "detections.pkl").open("wb") as f:
-        pickle.dump({"detections": detections, "fps": fps, "truncated": truncated, "size": (w, h)}, f)
+        pickle.dump({"detections": detections, "fps": fps, "truncated": truncated, "size": (w, h), "wide": wide}, f)
+    if wide is not None:
+        return {"candidates": info, "scenes": save_scene_images(frames, fps, out_dir), "guess": None, "wide": True}
     from .skill_guess import guess_skill
 
     guess = guess_skill(cands[0], fps) if cands else None    # 고른 기술과 달라 보이면 안내용
@@ -79,6 +97,8 @@ def analyze_player(video_path: str | Path, out_dir: str | Path, choice: int = 0,
     with (out_dir / "detections.pkl").open("rb") as f:      # 이 서버가 1단계에서 직접 저장한 파일
         saved = pickle.load(f)
     fps, (w, h) = saved["fps"], saved["size"]
+    if saved.get("wide") is not None:          # 풀샷: 축소 프레임 없이 고해상도 구간만 읽는다(메모리 절약)
+        return _wide_player(video_path, out_dir, saved, choice, point, skill, progress)
     frames, _, _ = read_frames(video_path)
     if precise and point is None:
         # 후보 선수: 점프 최고점 근처에서 그 선수 위치를 시작점으로 삼아 고정밀로 다시 따라간다
@@ -102,6 +122,42 @@ def analyze_player(video_path: str | Path, out_dir: str | Path, choice: int = 0,
     return _finish_report(seq, frames, saved["truncated"], out_dir, progress, precise, skill)
 
 
+def _wide_player(video_path, out_dir: Path, saved: dict, choice: int, point, skill: str, progress) -> dict:
+    """풀샷 영상: 고른 후보(또는 누른 위치)의 선수를 고해상도로 따라가 분석한다(항상 고정밀 모델)."""
+    from .wide import HiFrames, track_wide, world_for
+
+    fps, (w, h) = saved["fps"], saved["size"]
+    if point is None:
+        if not 0 <= choice < len(saved["wide"]):
+            raise ValueError("선택한 선수를 찾을 수 없습니다. 다시 올려 주세요.")
+        c = saved["wide"][choice]
+        point = (c["frame"], c["x"], c["y"])
+    stage = "풀샷 영상: 고해상도로 선수 따라가는 중"
+    progress(stage, 0.86)
+    f, x, y = point
+    span = int(3.2 * fps)                      # 따라가는 범위(앞뒤 3초)만 고해상도로 들고 있는다
+    hi = HiFrames(video_path, (h, w), keep=lambda i: abs(i - int(f)) <= span)
+    cand = track_wide(hi, fps, int(f), (x * w, y * h), precise=True,
+                      on_progress=lambda r: progress(stage, 0.86 + 0.08 * r))
+    seq = sequence_for(cand, fps, w, h, "풀샷 영상에서 고른 선수를 확대해 분석했습니다", skill=skill)
+    return _finish_report(seq, None, saved["truncated"], out_dir, progress, True, skill,
+                          world=world_for(cand, seq), hi=hi)
+
+
+def _hi_clip(hi, seq):
+    """풀샷용: 분석 구간 동안 선수 주변만 고해상도에서 잘라 낸 장면들과, 그 좌표계로 옮긴 자세."""
+    from dataclasses import replace
+
+    P = seq.points * hi.scale
+    lo, top = np.nanpercentile(P, 2, axis=(0, 1)), np.nanpercentile(P, 98, axis=(0, 1))
+    body = float(np.median(P[:, :, 1].max(1) - P[:, :, 1].min(1)))
+    pad = 0.6 * body
+    x0, y0 = int(max(0, lo[0] - pad)), int(max(0, lo[1] - pad))
+    x1, y1 = int(min(hi.w, top[0] + pad)), int(min(hi.h, top[1] + pad))
+    clip = [hi.get(seq.offset + i)[y0:y1, x0:x1] for i in range(len(seq))]
+    return clip, replace(seq, points=P - (x0, y0), width=x1 - x0, height=y1 - y0)
+
+
 def _candidate_sequence(saved: dict, choice: int, chosen_by_user: bool, skill: str = DEFAULT):
     fps, (w, h) = saved["fps"], saved["size"]
     cands = rank_candidates(saved["detections"], fps, w, h)
@@ -117,18 +173,21 @@ def _candidate_sequence(saved: dict, choice: int, chosen_by_user: bool, skill: s
 
 
 def _finish_report(seq, frames, truncated: bool, out_dir: Path, progress, precise: bool = False,
-                   skill: str = DEFAULT) -> dict:
+                   skill: str = DEFAULT, world=None, hi=None) -> dict:
     progress("동작 분석 중", 0.95)
     analysis = analyze_any_view(seq, skill, frames, precise,
-                                lambda r: progress("3D 자세 계산 중", 0.95 + 0.01 * r))
+                                lambda r: progress("3D 자세 계산 중", 0.95 + 0.01 * r), world=world)
     name = skill_name(analysis.skill)
     if truncated:
         analysis.warnings.insert(0, f"영상이 길어 앞 15초만 분석했습니다. {name} 한 번이 담긴 짧은 영상을 올려 주세요.")
     progress("결과 이미지 만드는 중", 0.96)
-    clip = frames[seq.offset:seq.offset + len(seq)]
-    images = save_keyframes(clip, seq, analysis, out_dir)
+    clip, dseq = (frames[seq.offset:seq.offset + len(seq)] if frames is not None else None), seq
+    if hi is not None:         # 풀샷: 선수 주변을 고해상도에서 잘라 선명하게 그린다
+        clip, dseq = _hi_clip(hi, seq)
+    images = save_keyframes(clip, dseq, analysis, out_dir)
     report = build_report(analysis, seq, images)
     report["precise"] = precise
+    report["wide"] = hi is not None
     report["skill_name"] = skill_name(analysis.skill, analysis.kind)
     try:                       # 고른 기술과 동작이 달라 보이면 결과 화면에서 안내
         from .skill_guess import guess_sequence
@@ -139,12 +198,12 @@ def _finish_report(seq, frames, truncated: bool, out_dir: Path, progress, precis
     try:                       # 다음 촬영 때 고칠 점
         from .filming import check_filming
 
-        report["filming"] = check_filming(seq, report.get("view"))
+        report["filming"] = check_filming(seq, report.get("view"), wide=hi is not None)
     except Exception:
         report["filming"] = []
     progress("슬로우 영상 만드는 중", 0.98)
     try:
-        report["motion"] = save_motion_video(clip, seq, analysis, out_dir)
+        report["motion"] = save_motion_video(clip, dseq, analysis, out_dir)
     except Exception:          # 영상 만들기에 실패해도 분석 결과는 보여 준다
         import traceback
         traceback.print_exc()

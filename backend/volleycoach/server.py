@@ -442,6 +442,7 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
             body["candidates"] = st.get("candidates") or []
             body["scenes"] = st.get("scenes") or []
             body["guess"] = st.get("guess")
+            body["wide"] = bool(st.get("wide"))
         if st["state"] == "done":
             out = jobs.result_dir(job_id)
             body["report"] = json.loads((out / "report.json").read_text("utf-8"))

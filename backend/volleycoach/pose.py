@@ -86,8 +86,13 @@ MAX_SECONDS = 15.0     # 이보다 긴 영상은 앞부분만 분석 (메모리 
 TARGET_FPS = 30.0      # 60fps 영상 등은 30fps 정도로 솎아서 분석
 
 
-def read_frames(video_path: str | Path, max_side: int = 960, max_seconds: float = MAX_SECONDS):
-    """영상 프레임을 (BGR 이미지 리스트, fps, 잘림 여부)로 읽는다. 큰 영상은 축소, 고프레임은 솎음."""
+def read_frames(video_path: str | Path, max_side: int = 960, max_seconds: float = MAX_SECONDS, jpeg: bool = False,
+                keep=None):
+    """영상 프레임을 (BGR 이미지 리스트, fps, 잘림 여부)로 읽는다. 큰 영상은 축소, 고프레임은 솎음.
+
+    jpeg=True면 메모리를 아끼려고 프레임을 JPEG 바이트로 압축해 돌려준다(풀샷 고해상도용).
+    keep(i)가 False인 프레임은 None으로 둔다(번호는 그대로, 필요한 구간만 메모리에 올릴 때).
+    """
     cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
         raise ValueError("영상을 열 수 없습니다. mp4/mov 형식인지 확인해 주세요.")
@@ -95,7 +100,7 @@ def read_frames(video_path: str | Path, max_side: int = 960, max_seconds: float 
     if not (5 <= src_fps <= 240) or Path(video_path).suffix.lower() == ".webm":
         # 브라우저에서 잘라 만든 영상(webm 등)은 fps 정보가 없거나 틀리다 → 프레임 시각으로 30fps에 맞춰 뽑는다
         cap.release()
-        return _read_by_time(video_path, max_side, max_seconds)
+        return _read_by_time(video_path, max_side, max_seconds, jpeg, keep)
     step = max(1, round(src_fps / TARGET_FPS))
     fps = src_fps / step
     max_frames = int(max_seconds * fps)
@@ -112,11 +117,7 @@ def read_frames(video_path: str | Path, max_side: int = 960, max_seconds: float 
         if len(frames) >= max_frames:
             truncated = True
             break
-        h, w = frame.shape[:2]
-        scale = max_side / max(h, w)
-        if scale < 1:
-            frame = cv2.resize(frame, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
-        frames.append(frame)
+        frames.append(_pack(_fit(frame, max_side), jpeg) if keep is None or keep(len(frames)) else None)
     cap.release()
     if not frames:
         raise ValueError("영상에서 프레임을 읽지 못했습니다. 다른 영상으로 시도해 주세요.")
@@ -131,7 +132,11 @@ def _fit(frame: np.ndarray, max_side: int) -> np.ndarray:
     return frame
 
 
-def _read_by_time(video_path, max_side: int, max_seconds: float):
+def _pack(frame: np.ndarray, jpeg: bool):
+    return cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 90])[1].tobytes() if jpeg else frame
+
+
+def _read_by_time(video_path, max_side: int, max_seconds: float, jpeg: bool = False, keep=None):
     """프레임마다 재생 시각을 보고 TARGET_FPS 간격으로 고른다(가변 프레임·fps 정보 없는 영상용)."""
     cap = cv2.VideoCapture(str(video_path))
     frames, times = [], []
@@ -143,7 +148,8 @@ def _read_by_time(video_path, max_side: int, max_seconds: float):
         t = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000.0
         first = t if first is None else first
         times.append(t - first)
-        frames.append(_fit(frame, max_side))
+        k = int(round(times[-1] * TARGET_FPS))      # 시각으로 고르는 영상: 30fps 기준 번호로 판단
+        frames.append(_pack(_fit(frame, max_side), jpeg) if keep is None or keep(k) else None)
         if times[-1] > max_seconds + 1:
             break
     cap.release()

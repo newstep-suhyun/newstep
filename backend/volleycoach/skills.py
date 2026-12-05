@@ -54,15 +54,20 @@ VIEW_NOTE = ("옆이 아닌 방향(뒤·앞·대각선)에서 찍혀, 무릎·�
              "'3D 추정' 항목은 옆에서 찍었을 때보다 ±10~15° 정도 오차가 있을 수 있어요.")
 
 
-def analyze_any_view(seq, skill: str = DEFAULT, frames=None, precise: bool = False, on_progress=None):
-    """옆이 아닌 방향에서 찍었으면 3D 자세로 만든 가상 측면 영상으로 다시 분석한다(실패하면 원래 결과)."""
+def analyze_any_view(seq, skill: str = DEFAULT, frames=None, precise: bool = False, on_progress=None, world=None):
+    """옆이 아닌 방향에서 찍었으면 3D 자세로 만든 가상 측면 영상으로 다시 분석한다(실패하면 원래 결과).
+
+    world: 이미 구한 3D 좌표(풀샷 추적 등). 없으면 선수 주변을 잘라 새로 구한다.
+    """
     first = analyze(seq, skill)
-    if first.view == "side" or frames is None:
+    if first.view == "side" or (frames is None and world is None):
         return first
     try:
         from .view3d import virtual_side, world_landmarks
 
-        vseq = virtual_side(seq, world_landmarks(frames, seq, precise, on_progress))
+        if world is None:
+            world = world_landmarks(frames, seq, precise, on_progress)
+        vseq = virtual_side(seq, world)
     except Exception:              # 3D 추정이 실패해도 원래 결과는 보여 준다
         import traceback
         traceback.print_exc()

@@ -12,7 +12,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY volleycoach ./volleycoach
 # 자세 인식 모델을 이미지에 미리 넣어 첫 실행을 빠르게
-RUN python -c "from volleycoach.pose import ensure_model; ensure_model(); ensure_model(variant='heavy')"
+RUN python -c "from volleycoach.pose import ensure_model; from volleycoach.wide import ensure_detector; ensure_model(); ensure_model(variant='heavy'); ensure_detector()"
 
 ENV PYTHONUNBUFFERED=1 \
     VOLLEYCOACH_DATA_DIR=/tmp/volleycoach \
