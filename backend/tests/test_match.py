@@ -329,3 +329,17 @@ def test_no_game_marks_rally_before_signal():
     rallies = _ref_rallies(["near", "far", "far"])
     assert referee.mark_no_games(rallies, {1: 31.5, 7: 99.0}) == [1]
     assert rallies[1]["no_game"] == 31.5 and "no_game" not in rallies[0]
+
+
+def test_deuce_set_ends_only_with_two_point_lead():
+    assert not match.set_over(21, 20) and not match.set_over(20, 20) and match.set_over(22, 20)
+    assert match.set_over(21, 19) and not match.set_over(19, 17)
+    # 20:20에서 우리 21:20 → 상대 21:21 → 우리 22:21 → 우리 23:21에 끝, 그 뒤 랠리는 세트 끝난 뒤
+    sides = ["near"] * 40 + ["far"] * 40 + ["near", "far", "near", "near", "near"]
+    rallies = [{"id": k, "serve_side": s} for k, s in enumerate(sides)]
+    sc = match.score_rallies(rallies, "near")
+    ends = [s for s in sc if s["after_end"]]
+    last = [s for s in sc if not s["after_end"]][-1]
+    assert last["after"] in ([23, 21], [21, 23]) or match.set_over(*last["after"])
+    assert all(not match.set_over(*s["before"]) for s in sc if not s["after_end"])
+    assert ends and ends[0]["before"] == last["after"]

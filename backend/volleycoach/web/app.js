@@ -1696,6 +1696,14 @@ function matchTeams() {
 
 // 서버 score_rallies와 같은 규칙: 서브권을 가진 팀이 직전 랠리 득점 팀, 마지막 랠리는 세트가 끝나는 쪽
 const setOver = (a, b, target = 21) => Math.max(a, b) >= target && Math.abs(a - b) >= 2;
+// 점수 상황: 세트 끝(21점 이상·2점 차) / 듀스(둘 다 20점 이상, 같거나 1점 차) / 세트 포인트(한 점이면 끝)
+function pointLabel([a, b], target = 21) {
+  if (setOver(a, b, target)) return "세트 끝";
+  if (a >= target - 1 && b >= target - 1) return a === b ? "듀스" : "듀스 · 세트 포인트";
+  if (setOver(a + 1, b, target) || setOver(a, b + 1, target)) return "세트 포인트";
+  return "";
+}
+
 function scoreRallies(rallies, ourSide, overrides = {}, target = 21) {
   const team = (side) => (side === ourSide ? "us" : "them");
   const act = rallies.filter((r) => overrides[String(r.id)] !== "skip");
@@ -2189,7 +2197,8 @@ function renderMatch(id, body) {
     const fin = rows.length ? rows[rows.length - 1].after : [0, 0];
     const done = setOver(fin[0], fin[1], m.target || 21);
     const unknown = rows.filter((s) => !s.winner).length;
-    head.replaceChildren(
+    const after = score.filter((s) => s.after_end);
+    head.replaceChildren(...[
       el("p", { class: "muted small center" }, `${settings.set_no ? `${settings.set_no}세트 · ` : ""}9인제 ${m.target || 21}점`),
       el("div", { class: "scoreline" },
         el("span", { class: "team us" }, n.us), el("b", { class: fin[0] > fin[1] ? "win" : "" }, fin[0]),
@@ -2197,7 +2206,11 @@ function renderMatch(id, body) {
         el("b", { class: fin[1] > fin[0] ? "win" : "" }, fin[1]), el("span", { class: "team them" }, n.them)),
       el("p", { class: "muted small center" }, done ? `${fin[0] > fin[1] ? n.us : n.them} 세트 승리` : "세트 끝을 찾지 못했어요 · 아래에서 고쳐 주세요",
         unknown ? ` · 득점 팀 모름 ${unknown}개` : ""),
-      el("p", { class: "muted small" }, "서브하는 쪽으로 득점 팀을 자동으로 알아낸 결과예요. 틀린 랠리는 아래 목록에서 눌러 고쳐 주세요."));
+      el("p", { class: "muted small" }, "서브하는 쪽으로 득점 팀을 자동으로 알아낸 결과예요. 틀린 랠리는 아래 목록에서 눌러 고쳐 주세요."),
+      after.length ? el("p", { class: "note-warn small" }, `⚠️ ${fin[0]}:${fin[1]}에서 세트가 끝났는데(${m.target || 21}점 이상·2점 차) 뒤에 랠리가 ${after.length}개 더 있어요. `
+        + "영상에 다음 세트가 이어진 게 아니라면, 앞쪽에 득점 팀이 틀린 랠리가 있는지 확인해 주세요.") : null,
+      !done && rows.length >= 10 ? el("p", { class: "note-warn small" }, `⚠️ 영상 끝까지 세트가 끝나는 점수(${m.target || 21}점 이상·2점 차)가 안 됐어요. `
+        + "영상이 세트 중간에 끝난 게 아니라면, 빠진 랠리나 득점 팀이 틀린 랠리가 있는지 확인해 주세요.") : null].filter(Boolean));
 
     // 통계
     const st = matchStats(rallies, score);
@@ -2218,7 +2231,7 @@ function renderMatch(id, body) {
     const byId = Object.fromEntries(score.map((s) => [s.id, s]));
     cur.byId = byId; cur.names = n;
     let k = 0;
-    listCard.replaceChildren(el("h2", {}, `🏐 랠리 ${rallies.length}개`),
+    listCard.replaceChildren(...[el("h2", {}, `🏐 랠리 ${rallies.length}개`),
       m.whistles?.length ? el("p", { class: "muted small" }, `🔊 주심 호루라기 ${m.whistles.length}번을 듣고 랠리 시작·끝을 맞췄어요.`) : null,
       m.referee?.signals ? el("p", { class: "muted small" }, `🧑‍⚖️ 주심 팔 신호 ${m.referee.signals}번으로 서브 팀을 다시 확인했어요`
         + (m.referee.changed ? ` (공 궤적과 달라 ${m.referee.changed}번은 주심 신호대로 고침).` : " (모두 일치).")) : null,
@@ -2248,12 +2261,13 @@ function renderMatch(id, body) {
             skip && r.quiet ? el("div", { class: "muted small" }, "서브 호루라기가 안 들려 랠리 아님으로 뺐어요(공 주고받기·심판 합의 중일 때가 많아요). 진짜 랠리면 '랠리 아님'을 한 번 더 눌러 주세요.") : null,
             skip ? null : el("div", { class: "muted small" },
               `서브 ${s?.server === "us" ? n.us : n.them}`, s?.winner ? ` → ${s.after[0]}:${s.after[1]}` : " → 득점 팀 모름",
+              s?.winner && !s.after_end && pointLabel(s.after, m.target || 21) ? el("b", { class: "pt" }, ` ${pointLabel(s.after, m.target || 21)}`) : null,
               s?.fixed ? " (고침)" : ""),
             el("div", { class: "seg" },
               el("button", { type: "button", class: !skip && s?.winner === "us" ? "on us" : "", onclick: () => set("us") }, `${n.us.slice(0, 6)} 득점`),
               el("button", { type: "button", class: !skip && s?.winner === "them" ? "on them" : "", onclick: () => set("them") }, `${n.them.slice(0, 6)} 득점`),
               el("button", { type: "button", class: skip ? "on" : "", onclick: () => set("skip") }, "랠리 아님"))));
-      })));
+      }))].filter(Boolean));
 
     // 저장 막대
     saveBar.hidden = !dirty();
