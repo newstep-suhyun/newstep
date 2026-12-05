@@ -203,6 +203,11 @@ def serve_sides(rallies: list[dict]) -> None:
 
 # ---------------------------------------------------------------- 3) 점수
 
+def set_target(settings: dict | None) -> int:
+    """세트 끝 점수. 생활체육 9인제: 1·2세트 21점, 3세트(마지막) 15점."""
+    return 15 if (settings or {}).get("set_no") == 3 else TARGET
+
+
 def set_over(a: int, b: int, target: int = TARGET) -> bool:
     return max(a, b) >= target and abs(a - b) >= 2
 
@@ -539,7 +544,7 @@ def analyze_match(video_path: str | Path, out_dir: str | Path, settings: dict, o
                     | ({"no_game": r["no_game"]} if r.get("no_game") is not None else {})
                     for r in rallies],
         "overrides": quiet,
-        "target": TARGET,
+        "target": set_target(settings),
         # 공 비행 전체(시작, 끝, x, y, 크기): 붙은 랠리를 나눌 때 뒤 랠리의 서브를 다시 찾는 데 쓴다
         "flights_all": [[round(f["t0"], 2), round(f["t1"], 2), round(f["x0"], 4), round(f["y0"], 4),
                          round(f["area0"], 6)] for f in scan["flights"]],
@@ -552,7 +557,8 @@ def rerender(video_path: str | Path, out_dir: str | Path, result: dict, on_progr
     """설정·수정(overrides)대로 점수를 다시 세고 모음 영상을 만든다. result에 score·highlight를 채워 돌려준다."""
     out_dir = Path(out_dir)
     st = result["settings"]
-    scored = score_rallies(result["rallies"], st["our_side"], result.get("overrides"), result.get("target", TARGET))
+    result["target"] = set_target(st)
+    scored = score_rallies(result["rallies"], st["our_side"], result.get("overrides"), result["target"])
     result["score"] = scored
     final = scored[-1]["after"] if scored else [0, 0]
     result["final"] = final

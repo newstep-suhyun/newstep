@@ -29,7 +29,7 @@ from fastapi.staticfiles import StaticFiles
 from .knowledge import REASONS, Knowledge, catalog
 from .pose import cut_clip
 from . import gcs
-from .match import (analyze_match, rerender as match_rerender, score_rallies, shrink_source, split_rally,
+from .match import (analyze_match, rerender as match_rerender, score_rallies, set_target, shrink_source, split_rally,
                     thumb_at)
 from .report import analyze_player, find_players
 from .skills import DEFAULT as DEFAULT_SKILL, SKILLS
@@ -286,8 +286,8 @@ class Jobs:
         ids = {str(r["id"]) for r in res["rallies"]}
         res["settings"] = {**res["settings"], **settings}
         res["overrides"] = {k: v for k, v in overrides.items() if k in ids}
-        res["score"] = score_rallies(res["rallies"], res["settings"]["our_side"], res["overrides"],
-                                     res.get("target", 21))
+        res["target"] = set_target(res["settings"])
+        res["score"] = score_rallies(res["rallies"], res["settings"]["our_side"], res["overrides"], res["target"])
         res["final"] = res["score"][-1]["after"] if res["score"] else [0, 0]
         video = next(self.dir(job_id).glob("input.*"), None)
         if video is None:                # 원본이 지워졌으면 점수만 저장(영상 속 점수판은 그대로)

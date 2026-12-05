@@ -343,3 +343,11 @@ def test_deuce_set_ends_only_with_two_point_lead():
     assert last["after"] in ([23, 21], [21, 23]) or match.set_over(*last["after"])
     assert all(not match.set_over(*s["before"]) for s in sc if not s["after_end"])
     assert ends and ends[0]["before"] == last["after"]
+
+
+def test_third_set_ends_at_15():
+    assert match.set_target({"set_no": 1}) == 21 and match.set_target({"set_no": 2}) == 21
+    assert match.set_target({"set_no": 3}) == 15 and match.set_target({}) == 21 and match.set_target(None) == 21
+    rallies = [{"id": k, "serve_side": "near"} for k in range(18)]          # 우리가 계속 득점
+    sc = match.score_rallies(rallies, "near", target=match.set_target({"set_no": 3}))
+    assert [s for s in sc if not s["after_end"]][-1]["after"] == [15, 0]
