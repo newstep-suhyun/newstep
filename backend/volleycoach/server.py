@@ -27,6 +27,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .knowledge import REASONS, Knowledge, catalog
 from .pose import cut_clip
+from .match import analyze_match, rerender as match_rerender, score_rallies
 from .report import analyze_player, find_players
 from .skills import DEFAULT as DEFAULT_SKILL, SKILLS
 
@@ -43,6 +44,9 @@ CHUNK_MAX = 10 * 1024 * 1024   # 나눠 올리기 한 조각 최대 크기 (Clou
 UPLOAD_TTL = 3600       # 끝내지 않은 업로드는 1시간 뒤 정리
 CHOOSE_TTL = 86400      # 선수를 고르지 않고 둔 작업은 하루 뒤 정리
 REANALYZE_TTL = 3600    # 분석이 끝난 원본 영상은 '고정밀로 다시 분석'용으로 1시간만 보관
+MATCH_MAX_MB = int(os.environ.get("VOLLEYCOACH_MATCH_MAX_MB", "1500"))   # 세트 영상(15~25분)
+MATCH_TTL = 6 * 3600    # 세트 영상 원본은 점수 고친 뒤 모음 영상을 다시 만들 수 있게 6시간 보관
+MATCH_KEEP_INPUTS = 2   # 서버 메모리(임시 폴더)를 아끼려고 세트 영상 원본은 최근 2개만 남긴다
 COOKIE = "__session"   # Firebase Hosting을 거칠 때 전달되는 유일한 쿠키 이름
 RESULT_FILES = ("coach.json", "report.json")   # report.json을 마지막에 복사: 있으면 보관 완료
 
@@ -59,6 +63,7 @@ class Jobs:
             self.archive.mkdir(parents=True, exist_ok=True)
         self.lock = threading.Lock()
         self.pool = ThreadPoolExecutor(max_workers=1)   # 자세 인식은 무거우니 한 번에 하나씩
+        self.match_pool = ThreadPoolExecutor(max_workers=1)   # 세트 영상은 오래 걸려 따로 줄 세운다
 
     def dir(self, job_id: str) -> Path:
         return self.root / job_id
@@ -158,6 +163,92 @@ class Jobs:
         self.write(job_id, state="done", stage="완료", progress=1.0, precise=precise, finished=time.time())
         return True                      # 영상은 '고정밀로 다시 분석'용으로 잠시 보관 (cleanup이 정리)
 
+    # --- 세트(경기) 영상 ---
+    def submit_match(self, job_id: str, video: Path):
+        self.write(job_id, state="queued", stage="대기 중", progress=0.0, created=time.time())
+        self.match_pool.submit(self._run_match, job_id, video)
+        self.cleanup()
+
+    def _run_match(self, job_id: str, video: Path):
+        def step():
+            settings = (self.read(job_id) or {}).get("match") or {}
+            self.write(job_id, state="running", stage="분석 시작", progress=0.01)
+            out = self.dir(job_id) / "out"
+            prog = self.progress(job_id)
+            res = analyze_match(video, out, settings, on_progress=lambda st, f: prog(st, 0.9 * f))
+            self.write(job_id, stage="랠리 모음 영상 만드는 중", progress=0.7)
+            res = match_rerender(video, out, res, lambda r: prog("랠리 모음 영상 만드는 중", 0.7 + 0.29 * r))
+            self.save_match(job_id, res)
+            self.write(job_id, state="done", stage="완료", progress=1.0, finished=time.time())
+            self.trim_match_inputs(keep=job_id)
+            return True                  # 원본은 점수 수정 후 다시 만들기용으로 잠시 보관
+        self._safe(job_id, video, step)
+
+    def save_match(self, job_id: str, res: dict):
+        out = self.dir(job_id) / "out"
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "report.json").write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
+        (out / "coach.json").write_text(json.dumps({"kind": "match"}), encoding="utf-8")
+        self.save_to_archive(job_id, out)
+        if self.archive and (self.archive / job_id / "highlight.mp4").exists():
+            (out / "highlight.mp4").unlink(missing_ok=True)     # 큰 영상은 보관 폴더에서 내려준다(메모리 절약)
+
+    def load_match(self, job_id: str) -> dict | None:
+        path = self.result_dir(job_id) / "report.json"
+        if not path.exists():
+            return None
+        res = json.loads(path.read_text("utf-8"))
+        return res if res.get("kind") == "match" else None
+
+    def update_match(self, job_id: str, settings: dict, overrides: dict) -> dict:
+        """팀 이름·우리 코트·점수 수정을 저장하고, 원본이 남아 있으면 모음 영상을 다시 만든다."""
+        st = self.read(job_id) or {}
+        if st.get("state") not in ("done", None):
+            raise HTTPException(409, "아직 분석 중이에요. 끝난 뒤에 고쳐 주세요.")
+        res = self.load_match(job_id)
+        if res is None:
+            raise HTTPException(404, "경기 분석 결과를 찾을 수 없습니다.")
+        ids = {str(r["id"]) for r in res["rallies"]}
+        res["settings"] = {**res["settings"], **settings}
+        res["overrides"] = {k: v for k, v in overrides.items() if k in ids}
+        res["score"] = score_rallies(res["rallies"], res["settings"]["our_side"], res["overrides"],
+                                     res.get("target", 21))
+        res["final"] = res["score"][-1]["after"] if res["score"] else [0, 0]
+        video = next(self.dir(job_id).glob("input.*"), None)
+        if video is None:                # 원본이 지워졌으면 점수만 저장(영상 속 점수판은 그대로)
+            res["highlight_stale"] = True
+            if self.dir(job_id).exists():
+                self.save_match(job_id, res)
+            elif self.archive:
+                (self.archive / job_id / "report.json").write_text(json.dumps(res, ensure_ascii=False, indent=1), "utf-8")
+            return {"rerender": False}
+        res["highlight_stale"] = False
+        self.save_match(job_id, res)
+        self.write(job_id, state="queued", stage="대기 중", progress=0.7, created=time.time())
+
+        def step():
+            out = self.dir(job_id) / "out"
+            prog = self.progress(job_id)
+            self.write(job_id, state="running", stage="랠리 모음 영상 다시 만드는 중", progress=0.7)
+            new = match_rerender(video, out, res, lambda r: prog("랠리 모음 영상 다시 만드는 중", 0.7 + 0.29 * r))
+            self.save_match(job_id, new)
+            self.write(job_id, state="done", stage="완료", progress=1.0)
+            return True
+        self.match_pool.submit(self._safe, job_id, video, step, back={"state": "done", "stage": "완료", "progress": 1.0})
+        return {"rerender": True}
+
+    def trim_match_inputs(self, keep: str):
+        """세트 영상 원본은 최근 몇 개만 남긴다(임시 폴더가 메모리를 쓰는 서버에서 공간 확보)."""
+        inputs = []
+        for d in self.root.iterdir():
+            if not JOB_ID.match(d.name) or d.name == keep:
+                continue
+            st = self.read(d.name) or {}
+            if st.get("kind") == "match" and st.get("state") == "done":
+                inputs += [(st.get("finished", 0), f) for f in d.glob("input.*")]
+        for _, f in sorted(inputs, reverse=True)[MATCH_KEEP_INPUTS - 1:]:
+            f.unlink(missing_ok=True)
+
     def choose(self, job_id: str, choice: int | None = None, point: tuple[int, float, float] | None = None,
                precise: bool = False, skill: str | None = None):
         st = self.read(job_id)
@@ -229,7 +320,7 @@ class Jobs:
             age = time.time() - st.get("updated", 0)
             if (st.get("state") == "uploading" and age > UPLOAD_TTL) or (st.get("state") == "choose" and age > CHOOSE_TTL):
                 shutil.rmtree(d, ignore_errors=True)
-            elif st.get("state") in ("done", "error") and age > REANALYZE_TTL:
+            elif st.get("state") in ("done", "error") and age > (MATCH_TTL if st.get("kind") == "match" else REANALYZE_TTL):
                 for f in d.glob("input.*"):
                     f.unlink(missing_ok=True)
                 (d / "out" / "detections.pkl").unlink(missing_ok=True)
@@ -340,7 +431,7 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
 
     @app.get("/api/session")
     def session(request: Request):
-        return {"needs_code": gate.enabled, "ok": gate.allowed(request), "max_upload_mb": MAX_UPLOAD_MB,
+        return {"needs_code": gate.enabled, "ok": gate.allowed(request), "max_upload_mb": MAX_UPLOAD_MB, "match_max_mb": MATCH_MAX_MB,
                 "archive": bool(jobs.archive)}
 
     @app.post("/api/login")
@@ -370,9 +461,12 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
     @app.post("/api/uploads")
     def upload_start(request: Request, filename: str = Body(...), size: int = Body(...),
                      skill: str = Body(DEFAULT_SKILL), start_sec: float = Body(0.0),
-                     source_start: float = Body(0.0), number: str = Body(""), past: list = Body([])):
+                     source_start: float = Body(0.0), number: str = Body(""), past: list = Body([]),
+                     kind: str = Body("player"), match: dict = Body({}), stream: bool = Body(False)):
         gate.check(request)
         check_skill(skill)
+        if kind == "match":
+            return start_match_upload(filename, size, match, stream)
         if not (0 <= start_sec <= 6 * 3600 and 0 <= source_start <= 6 * 3600):
             raise HTTPException(400, "구간 시작 시각이 올바르지 않습니다.")
         past = clean_past(past)
@@ -391,6 +485,40 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
                    start_sec=round(start_sec, 2), clip_start=round(start_sec or source_start, 2),
                    target=(number.lstrip("0") or "0") if number else None, past=past)
         return {"upload_id": job_id, "chunk_size": 4 * 1024 * 1024}   # Firebase Hosting 경유 시 요청당 60초 제한 → 작은 조각
+
+    def clean_match_settings(m: dict) -> dict:
+        m = m if isinstance(m, dict) else {}
+        out = {}
+        for k in ("us", "them"):
+            if k in m:
+                name = re.sub(r"[\x00-\x1f]", "", str(m.get(k) or "")).strip()[:20]
+                out[k] = name or ("우리팀" if k == "us" else "상대팀")
+        if "our_side" in m:
+            if m["our_side"] not in ("near", "far"):
+                raise HTTPException(400, "우리 팀 코트는 가까운 쪽(near)이나 먼 쪽(far)이어야 합니다.")
+            out["our_side"] = m["our_side"]
+        if "set_no" in m:
+            v = m.get("set_no")
+            if v not in (None, "") and not (isinstance(v, int) and 1 <= v <= 5):
+                raise HTTPException(400, "세트 번호는 1~5입니다.")
+            out["set_no"] = v or None
+        return out
+
+    def start_match_upload(filename: str, size: int, match: dict, stream: bool):
+        ext = check_ext(filename)
+        limit = MATCH_MAX_MB * 1024 * 1024
+        if not stream and size <= 0:
+            raise HTTPException(400, "빈 파일입니다.")
+        if size > limit:
+            raise HTTPException(413, f"영상이 너무 큽니다. {MATCH_MAX_MB}MB 이하로 올려 주세요.")
+        settings = {"us": "우리팀", "them": "상대팀", "our_side": "near", "set_no": None} | clean_match_settings(match)
+        job_id = uuid.uuid4().hex
+        jobs.dir(job_id).mkdir(parents=True)
+        (jobs.dir(job_id) / "upload.part").touch()
+        # stream: 브라우저가 줄이면서 바로 올리는 경우라 전체 크기를 미리 모른다(완료할 때 확인)
+        jobs.write(job_id, state="uploading", size=limit if stream else size, stream=stream, ext=ext, kind="match",
+                   match=settings, created=time.time())
+        return {"upload_id": job_id, "chunk_size": 4 * 1024 * 1024}
 
     @app.put("/api/uploads/{job_id}")
     async def upload_chunk(request: Request, job_id: str, offset: int):
@@ -416,16 +544,20 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
         return {"received": current + len(data)}
 
     @app.post("/api/uploads/{job_id}/complete")
-    def upload_complete(request: Request, job_id: str):
+    def upload_complete(request: Request, job_id: str, size: int | None = Body(None, embed=True)):
         gate.check(request)
         check_id(job_id)
         st = jobs.read(job_id)
         part = jobs.dir(job_id) / "upload.part"
         if not st or st.get("state") != "uploading" or not part.exists():
             raise HTTPException(404, "업로드를 찾을 수 없습니다. 처음부터 다시 올려 주세요.")
-        if part.stat().st_size != st["size"]:
+        expect = size if st.get("stream") else st["size"]
+        if part.stat().st_size != expect or not expect:
             raise HTTPException(400, "영상이 끝까지 올라가지 않았습니다. 다시 올려 주세요.")
         video = part.rename(jobs.dir(job_id) / f"input{st['ext']}")
+        if st.get("kind") == "match":
+            jobs.submit_match(job_id, video)
+            return {"job_id": job_id}
         jobs.submit(job_id, video, st.get("skill") or DEFAULT_SKILL)
         return {"job_id": job_id}
 
@@ -463,6 +595,15 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
             raise HTTPException(404, "분석 결과를 찾을 수 없습니다.")
         body = {k: st.get(k) for k in ("state", "stage", "progress", "error")}
         body["skill"] = st.get("skill") or DEFAULT_SKILL
+        res = jobs.load_match(job_id) if st["state"] == "done" or st.get("kind") == "match" else None
+        if st.get("kind") == "match" or res is not None:
+            body["kind"] = "match"
+            if st["state"] == "queued":
+                body["queue_position"] = jobs.queue_position(job_id)
+            if res is not None:
+                body["match"] = res
+                body["can_rerender"] = next(jobs.dir(job_id).glob("input.*"), None) is not None
+            return body
         if st["state"] == "done":
             video = next(jobs.dir(job_id).glob("input.*"), None)
             body["can_reanalyze"] = bool(video and (jobs.dir(job_id) / "out" / "detections.pkl").exists())
@@ -553,13 +694,22 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
             raise HTTPException(404)
         return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
 
-    def media_file(job_id: str, name: str):
+    def media_file(job_id: str, name: str, download: bool = False):
         """슬로우 영상(mp4). 구간 요청(Range)을 지원해 원하는 장면으로 바로 이동할 수 있다."""
         if not MEDIA_NAME.match(name):
             raise HTTPException(404)
         path = jobs.result_dir(job_id) / name
+        if not path.exists() and jobs.archive:          # 큰 영상은 보관 폴더에만 있다
+            path = jobs.archive / job_id / name
         if not path.exists():
             raise HTTPException(404)
+        if download:                                     # 파일로 저장: 팀 이름으로 파일 이름
+            m = jobs.load_match(job_id) or {}
+            st_ = m.get("settings") or {}
+            label = re.sub(r'[\\/:*?"<>|\s]+', "_", f"{st_.get('us', '우리팀')}_vs_{st_.get('them', '상대팀')}"
+                           + (f"_{st_['set_no']}세트" if st_.get("set_no") else ""))
+            return FileResponse(path, media_type="video/mp4", filename=f"{label}.mp4",
+                                headers={"Cache-Control": "private, max-age=3600"})
         return FileResponse(path, media_type="video/mp4", headers={"Cache-Control": "private, max-age=86400"})
 
     @app.get("/api/jobs/{job_id}/images/{name}")
@@ -569,10 +719,22 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
         return image_file(job_id, name)
 
     @app.get("/api/jobs/{job_id}/media/{name}")
-    def media(request: Request, job_id: str, name: str):
+    def media(request: Request, job_id: str, name: str, download: bool = False):
         gate.check(request)
         check_id(job_id)
-        return media_file(job_id, name)
+        return media_file(job_id, name, download)
+
+    @app.post("/api/jobs/{job_id}/match")
+    def match_update(request: Request, job_id: str, settings: dict = Body({}), overrides: dict = Body({})):
+        """경기 분석 고치기: 팀 이름·우리 코트·랠리별 득점 팀(us/them) 또는 랠리 아님(skip)."""
+        gate.check(request)
+        check_id(job_id)
+        clean = {}
+        for k, v in (overrides if isinstance(overrides, dict) else {}).items():
+            if not re.fullmatch(r"[0-9]{1,4}", str(k)) or v not in ("us", "them", "skip"):
+                raise HTTPException(400, "점수 수정 내용이 올바르지 않습니다.")
+            clean[str(k)] = v
+        return jobs.update_match(job_id, clean_match_settings(settings), clean)
 
     # --- 결과 공유 ---
     @app.delete("/api/jobs/{job_id}")

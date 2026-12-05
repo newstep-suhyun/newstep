@@ -1,0 +1,431 @@
+"""세트(경기) 영상 분석: 랠리를 자동으로 나누고, 서브하는 쪽으로 득점 팀을 판정해 점수를 센다(9인제 21점제).
+
+배구는 랠리를 이긴 팀이 다음 서브를 넣는다. 그래서 각 랠리의 서브가 코트의 어느 쪽(카메라 가까운 쪽/먼 쪽)에서
+나왔는지만 알면, 직전 랠리를 누가 이겼는지 알 수 있다.
+
+1) 긴 영상을 1분씩 나눠 읽으며(메모리 절약) 공 비행 구간을 찾는다(ball.py).
+2) 공이 날아다니는 구간이 이어지는 동안을 하나의 랠리로 묶는다. 공이 한동안 안 보이면 랠리가 끝난 것.
+3) 각 랠리의 첫 비행(서브)의 시작 위치·공 크기로 서브한 쪽을 두 무리(가까운 쪽/먼 쪽)로 나눈다.
+4) 다음 랠리의 서브 쪽 = 이번 랠리를 이긴 팀. 마지막 랠리는 21점제 규칙으로 추정한다.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import shutil
+import subprocess
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from .ball import _dedupe, ball_candidates, ball_flights
+
+log = logging.getLogger(__name__)
+
+SCAN_FPS = 30.0          # 공을 찾을 때 쓰는 프레임 수(초당). 공은 빨라서 30은 돼야 포물선이 잡힌다
+SCAN_SIDE = 960          # 공을 찾을 때 줄이는 크기(긴 변). 더 줄이면 먼 코트의 공이 너무 작아진다
+RALLY_GAP = 4.0          # 공이 이보다 오래 안 보이면 랠리가 끝난 것으로 본다(초)
+PRE_ROLL = 2.5           # 모음 영상에서 서브 전 준비 동작을 보여 줄 시간(초)
+POST_ROLL = 1.5          # 랠리가 끝난 뒤 보여 줄 시간(초)
+TARGET = 21              # 9인제 한 세트 점수
+
+
+# ---------------------------------------------------------------- 1) 공 비행 찾기
+
+def _person_height(frames: list[np.ndarray], fps: float) -> float:
+    """화면 속 선수 키(픽셀). 공 크기·속도 기준으로 쓴다. 못 구하면 화면 높이의 18%."""
+    h = frames[0].shape[0]
+    try:
+        from .pose import detect_people
+
+        pick = [frames[i] for i in np.linspace(0, len(frames) - 1, min(6, len(frames))).astype(int)]
+        dets = detect_people(pick, fps)
+        heights = [float(np.ptp(p[0][:, 1])) for d in dets for p in d]
+        heights = [v for v in heights if v > 0.04 * h]
+        if heights:
+            return float(np.median(heights))
+    except Exception:
+        log.exception("person height estimate failed")
+    return 0.18 * h
+
+
+def scan_flights(video_path: str | Path, on_progress=None) -> dict:
+    """영상 전체에서 공 비행 구간들. 반환: {"fps", "duration", "size", "person_h", "flights": [...]}.
+
+    프레임은 앞뒤 세 장만 들고 있으며 공 후보만 모은다(25분 영상도 메모리를 거의 안 쓴다).
+    flights의 각 항목: t0·t1(초), x0·y0·x1·y1(화면 비율), area0(서브 공 크기, 선수 키² 비율), n(점 개수)."""
+    from .ball import CandidateStream
+
+    cap = cv2.VideoCapture(str(video_path))
+    if not cap.isOpened():
+        raise ValueError("영상을 열 수 없습니다. mp4/mov 형식인지 확인해 주세요.")
+    src_fps = cap.get(cv2.CAP_PROP_FPS) or 0.0
+    if not 5 <= src_fps <= 240:
+        src_fps = 30.0
+    total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+    step = max(1, round(src_fps / SCAN_FPS))
+    fps = src_fps / step
+    sample: list[np.ndarray] = []          # 선수 키를 재려고 앞부분 몇 장만 남긴다
+    stream = None
+    times: list[float] = []
+    size = None
+    person_h = None
+    i = 0
+    while True:
+        if i % step:
+            if not cap.grab():
+                break
+            i += 1
+            continue
+        ok, frame = cap.read()
+        if not ok:
+            break
+        i += 1
+        t = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000.0
+        times.append(t if t > 0 or not times else times[-1] + 1 / fps)
+        h, w = frame.shape[:2]
+        size = size or (w, h)
+        sc = SCAN_SIDE / max(h, w)
+        if sc < 1:
+            frame = cv2.resize(frame, (int(w * sc), int(h * sc)), interpolation=cv2.INTER_AREA)
+        if stream is None:
+            if len(times) % int(fps) == 1 and len(sample) < 6:
+                sample.append(frame)
+            if len(sample) == 6 or len(times) > 20 * fps:
+                person_h = _person_height(sample or [frame], fps)
+                stream = CandidateStream(max_area=int(0.05 * person_h ** 2) + 50)
+                sample = []
+            else:
+                continue
+        stream.add(len(times) - 1, frame)
+        if on_progress and total and i % int(30 * src_fps) < step:
+            on_progress(min(i / total, 1.0))
+    cap.release()
+    if not times:
+        raise ValueError("영상에서 프레임을 읽지 못했습니다. 다른 영상으로 시도해 주세요.")
+    if stream is None:                     # 아주 짧은 영상
+        return {"fps": fps, "duration": round(times[-1], 2), "size": size, "person_h": None, "flights": []}
+    H = size[1] * min(1.0, SCAN_SIDE / max(size))
+    W = size[0] * min(1.0, SCAN_SIDE / max(size))
+    # 무작위 탐색이라 한 번에 다 못 찾을 수 있어 두 번 찾아 합친다
+    found = _dedupe([f for seed in (0, 1) for f in ball_flights(stream.out, fps, person_h, seed, iters=1000)])
+    flights = []
+    for s in found:
+        k = min(3, len(s))
+        flights.append({
+            "t0": round(times[int(s[0, 0])], 3), "t1": round(times[int(s[-1, 0])], 3),
+            "x0": round(float(s[0, 1]) / W, 4), "y0": round(float(s[0, 2]) / H, 4),
+            "x1": round(float(s[-1, 1]) / W, 4), "y1": round(float(s[-1, 2]) / H, 4),
+            "area0": round(float(np.median(s[:k, 4])) / person_h ** 2, 5),
+            "n": int(len(s)),
+        })
+    flights.sort(key=lambda f: f["t0"])
+    return {"fps": fps, "duration": round(times[-1], 2), "size": size, "person_h": person_h, "flights": flights}
+
+
+# ---------------------------------------------------------------- 2) 랠리 나누기
+
+def find_rallies(flights: list[dict], gap: float = RALLY_GAP) -> list[dict]:
+    """공 비행이 이어지는 동안을 랠리로 묶는다. 각 랠리: id, start, end, serve(첫 비행)."""
+    groups: list[list[dict]] = []
+    for f in flights:
+        if groups and f["t0"] - max(g["t1"] for g in groups[-1]) <= gap:
+            groups[-1].append(f)
+        else:
+            groups.append([f])
+    rallies = []
+    for g in groups:
+        start, end = g[0]["t0"], max(f["t1"] for f in g)
+        seen = sum(f["t1"] - f["t0"] for f in g)
+        if seen < 0.6 and len(g) < 2:          # 잠깐 스친 공(공 줍기·잡음)
+            continue
+        rallies.append({"start": round(start, 2), "end": round(end, 2), "serve": g[0], "flights": len(g),
+                        "seen": round(seen, 2)})
+    # 서브 직전에 서버에게 공을 던져 주는 것: 짧고, 곧바로 다음 랠리가 시작된다
+    keep = []
+    for k, r in enumerate(rallies):
+        nxt = rallies[k + 1] if k + 1 < len(rallies) else None
+        if nxt and r["end"] - r["start"] < 2.0 and r["flights"] <= 2 and nxt["start"] - r["end"] < 8.0:
+            continue
+        keep.append(r)
+    for k, r in enumerate(keep):
+        r["id"] = k
+    return keep
+
+
+def serve_sides(rallies: list[dict]) -> None:
+    """랠리마다 서브한 쪽(near: 카메라 가까운 쪽, far: 먼 쪽)과 확신도를 붙인다.
+
+    카메라 위치마다 화면 속 코트 모양이 달라 정해진 기준선을 쓰기 어렵다. 대신 이 영상의 서브들을
+    '시작 높이(화면 아래일수록 가까움)'와 '공 크기(클수록 가까움)'로 두 무리로 나눈다."""
+    if not rallies:
+        return
+    X = np.array([[r["serve"]["y0"], np.log(max(r["serve"]["area0"], 1e-5))] for r in rallies], float)
+    if len(rallies) < 4 or np.ptp(X[:, 0]) < 0.05:
+        for r in rallies:                      # 너무 적거나 다 비슷하면 화면 위아래로만
+            r["serve_side"] = "near" if r["serve"]["y0"] > 0.5 else "far"
+            r["sure"] = False
+        return
+    Z = (X - X.mean(0)) / np.maximum(X.std(0), 1e-6)
+    Z[:, 1] *= 0.5                             # 공 크기는 보조
+    c = np.array([Z[np.argmin(Z[:, 0])], Z[np.argmax(Z[:, 0])]])
+    for _ in range(20):                        # 두 무리 나누기(k-means)
+        lab = np.argmin(((Z[:, None] - c[None]) ** 2).sum(-1), 1)
+        if lab.min() == lab.max():
+            break
+        c = np.array([Z[lab == j].mean(0) for j in (0, 1)])
+    d = np.sqrt(((Z[:, None] - c[None]) ** 2).sum(-1))
+    near = int(np.argmax(c[:, 0]))             # 화면 아래쪽 무리 = 가까운 쪽
+    for r, l, dd in zip(rallies, lab, d):
+        r["serve_side"] = "near" if l == near else "far"
+        r["sure"] = bool(abs(dd[0] - dd[1]) > 0.6)
+
+
+# ---------------------------------------------------------------- 3) 점수
+
+def set_over(a: int, b: int, target: int = TARGET) -> bool:
+    return max(a, b) >= target and abs(a - b) >= 2
+
+
+def score_rallies(rallies: list[dict], our_side: str, overrides: dict | None = None, target: int = TARGET) -> list[dict]:
+    """랠리별 서브 팀·득점 팀·점수. overrides: {랠리 id(문자열): "us" | "them" | "skip"}.
+
+    서브 팀: 첫 랠리는 영상에서 본 쪽, 그 뒤로는 직전 랠리를 이긴 팀(규칙).
+    득점 팀: 다음 랠리의 서브 쪽. 마지막 랠리는 세트가 끝나는 쪽으로 추정(모르면 None)."""
+    overrides = {str(k): v for k, v in (overrides or {}).items()}
+    team = lambda side: "us" if side == our_side else "them"   # noqa: E731
+    act = [r for r in rallies if overrides.get(str(r["id"])) != "skip"]
+    out, us, them, over = [], 0, 0, False
+    for k, r in enumerate(act):
+        server = team(r["serve_side"]) if k == 0 else (out[-1]["winner"] or team(r["serve_side"]))
+        if k + 1 < len(act):
+            auto = team(act[k + 1]["serve_side"])
+        else:                                  # 마지막 랠리: 이 점수로 세트가 끝나는 팀
+            auto = "us" if set_over(us + 1, them, target) else "them" if set_over(us, them + 1, target) else None
+        fixed = overrides.get(str(r["id"]))
+        winner = fixed if fixed in ("us", "them") else auto
+        before = (us, them)
+        if not over and winner == "us":
+            us += 1
+        elif not over and winner == "them":
+            them += 1
+        out.append({"id": r["id"], "server": server, "winner": winner, "auto": auto, "fixed": fixed in ("us", "them"),
+                    "before": list(before), "after": [us, them], "after_end": over})
+        over = over or set_over(us, them, target)
+    return out
+
+
+# ---------------------------------------------------------------- 4) 장면·모음 영상
+
+def save_thumbs(video_path: str | Path, rallies: list[dict], out_dir: Path) -> None:
+    """랠리마다 서브 순간 작은 사진(rally_N.jpg). 랠리 목록에서 고칠 때 보는 용도."""
+    cap = cv2.VideoCapture(str(video_path))
+    for r in rallies:
+        cap.set(cv2.CAP_PROP_POS_MSEC, max(0.0, r["serve"]["t0"] + 0.3) * 1000)
+        ok, frame = cap.read()
+        if not ok:
+            continue
+        h, w = frame.shape[:2]
+        sc = 320 / max(h, w)
+        frame = cv2.resize(frame, (int(w * sc), int(h * sc)), interpolation=cv2.INTER_AREA)
+        x, y = int(r["serve"]["x0"] * frame.shape[1]), int(r["serve"]["y0"] * frame.shape[0])
+        cv2.circle(frame, (x, y), 9, (0, 0, 255), 2)
+        cv2.imwrite(str(out_dir / f"rally_{r['id']}.jpg"), frame, [cv2.IMWRITE_JPEG_QUALITY, 80])
+    cap.release()
+
+
+def segments(rallies: list[dict], scored: list[dict], duration: float) -> list[dict]:
+    """모음 영상에 넣을 구간(서브 준비 ~ 랠리 끝 조금 뒤). 겹치면 합친다. 각 구간에 들어 있는 랠리 id 목록."""
+    keep = {s["id"] for s in scored if not s["after_end"]}
+    segs: list[dict] = []
+    for r in rallies:
+        if r["id"] not in keep:
+            continue
+        a, b = max(0.0, r["start"] - PRE_ROLL), min(duration or 1e9, r["end"] + POST_ROLL)
+        if segs and a <= segs[-1]["b"]:
+            segs[-1]["b"] = max(segs[-1]["b"], b)
+            segs[-1]["ids"].append(r["id"])
+        else:
+            segs.append({"a": round(a, 2), "b": round(b, 2), "ids": [r["id"]]})
+    return segs
+
+
+def _ass_time(t: float) -> str:
+    t = max(0.0, t)
+    h, rem = divmod(t, 3600)
+    m, s = divmod(rem, 60)
+    return f"{int(h)}:{int(m):02d}:{s:05.2f}"
+
+
+def _ass_text(s: str) -> str:
+    return s.replace("\\", "").replace("{", "(").replace("}", ")").replace("\n", " ")
+
+
+def make_ass(rallies: list[dict], scored: list[dict], segs: list[dict], names: dict, size: tuple[int, int],
+             set_no: int | None = None) -> str:
+    """점수판 자막(ASS). 랠리 중에는 랠리 전 점수, 끝나면 1.5초 동안 바뀐 점수(득점 팀 노란색)."""
+    w, h = size
+    fs = max(18, int(h * 0.045))
+    by_id = {r["id"]: r for r in rallies}
+    info = {s["id"]: s for s in scored}
+    us, them = _ass_text(names.get("us") or "우리팀"), _ass_text(names.get("them") or "상대팀")
+
+    def to_out(t):                     # 원본 시각 → 모음 영상 시각
+        acc = 0.0
+        for s in segs:
+            if t <= s["b"]:
+                return acc + max(0.0, t - s["a"])
+            acc += s["b"] - s["a"]
+        return acc
+
+    def board(a, b, serve, hi=None):
+        dot = "{\\c&H00D7FF&}●{\\c&HFFFFFF&} "
+        y = "{\\c&H00E5FF&}"
+        w_ = "{\\c&HFFFFFF&}"
+        left = (dot if serve == "us" else "") + us + " " + (y if hi == "us" else "") + str(a) + w_
+        right = (y if hi == "them" else "") + str(b) + w_ + " " + them + (" " + dot.strip() if serve == "them" else "")
+        return f"{left}  :  {right}"
+
+    lines = []
+    for s in segs:
+        for k, rid in enumerate(s["ids"]):
+            r, sc = by_id[rid], info[rid]
+            t_start = s["a"] if k == 0 else by_id[s["ids"][k - 1]]["end"] + 0.01
+            t_end = r["end"]
+            t_post = min(r["end"] + POST_ROLL, by_id[s["ids"][k + 1]]["start"] - 0.5) if k + 1 < len(s["ids"]) else s["b"]
+            label = f"{set_no}세트 · " if set_no else ""
+            lines.append((to_out(t_start), to_out(t_end), board(*sc["before"], sc["server"]),
+                          f"{label}랠리 {rid + 1}"))
+            if t_post > t_end:
+                lines.append((to_out(t_end), to_out(t_post), board(*sc["after"], sc["server"], sc["winner"]),
+                              f"{label}랠리 {rid + 1}"))
+    head = f"""[Script Info]
+ScriptType: v4.00+
+PlayResX: {w}
+PlayResY: {h}
+WrapStyle: 2
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Board,NanumGothic,{fs},&H00FFFFFF,&H00FFFFFF,&H80301A12,&H80301A12,1,0,0,0,100,100,0,0,3,{max(4, fs // 4)},0,7,{int(w * 0.02)},10,{int(h * 0.03)},1
+Style: Tag,NanumGothic,{int(fs * 0.7)},&H00FFFFFF,&H00FFFFFF,&H80301A12,&H80301A12,1,0,0,0,100,100,0,0,3,{max(3, fs // 5)},0,9,10,{int(w * 0.02)},{int(h * 0.03)},1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+"""
+    body = "".join(f"Dialogue: 0,{_ass_time(a)},{_ass_time(b)},Board,,0,0,0,,{text}\n"
+                   f"Dialogue: 0,{_ass_time(a)},{_ass_time(b)},Tag,,0,0,0,,{tag}\n"
+                   for a, b, text, tag in lines if b > a)
+    return head + body
+
+
+def _has_audio(path: Path) -> bool:
+    try:
+        r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream=index",
+                            "-of", "csv=p=0", str(path)], capture_output=True, text=True, timeout=60)
+        return bool(r.stdout.strip())
+    except Exception:
+        return False
+
+
+def render_highlight(video_path: str | Path, rallies: list[dict], scored: list[dict], names: dict,
+                     out_path: str | Path, duration: float, set_no: int | None = None, on_progress=None) -> dict | None:
+    """랠리만 이어 붙이고 점수판을 그린 모음 영상(mp4). ffmpeg가 없으면 None."""
+    if not shutil.which("ffmpeg"):
+        log.warning("ffmpeg not installed: no highlight video")
+        return None
+    video_path, out_path = Path(video_path), Path(out_path)
+    segs = segments(rallies, scored, duration)
+    if not segs:
+        return None
+    cap = cv2.VideoCapture(str(video_path))
+    w, h = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    cap.release()
+    scale = min(1.0, 1280 / max(w, h, 1))
+    ow, oh = int(w * scale) // 2 * 2, int(h * scale) // 2 * 2
+    ass = out_path.with_suffix(".ass")
+    ass.write_text(make_ass(rallies, scored, segs, names, (ow, oh), set_no), encoding="utf-8")
+    sel = "+".join(f"between(t,{s['a']:.2f},{s['b']:.2f})" for s in segs)
+    total = sum(s["b"] - s["a"] for s in segs)
+    fonts = next((d for d in ("/usr/share/fonts/truetype/nanum", "/usr/share/fonts") if Path(d).exists()), None)
+    vf = (f"select='{sel}',setpts=N/FRAME_RATE/TB,scale={ow}:{oh},"
+          f"subtitles={ass.name}" + (f":fontsdir={fonts}" if fonts else ""))
+    tmp = out_path.with_suffix(".part.mp4")
+    cmd = ["ffmpeg", "-y", "-v", "error", "-nostdin", "-progress", "pipe:1", "-i", str(video_path.resolve()),
+           "-vf", vf]
+    if _has_audio(video_path):
+        cmd += ["-af", f"aselect='{sel}',asetpts=N/SR/TB", "-c:a", "aac", "-b:a", "128k"]
+    else:
+        cmd += ["-an"]
+    cmd += ["-c:v", "libx264", "-preset", "veryfast", "-crf", "24", "-pix_fmt", "yuv420p",
+            "-movflags", "+faststart", "-f", "mp4", str(tmp.resolve())]
+    proc = subprocess.Popen(cmd, cwd=out_path.parent, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    for line in proc.stdout:
+        if line.startswith("out_time_us=") and on_progress and total > 0:
+            try:
+                on_progress(min(int(line.split("=")[1]) / 1e6 / total, 1.0))
+            except ValueError:
+                pass
+    err = proc.stderr.read()
+    if proc.wait() != 0:
+        log.error("ffmpeg failed: %s", err[-2000:])
+        tmp.unlink(missing_ok=True)
+        raise RuntimeError("모음 영상을 만들지 못했습니다.")
+    tmp.replace(out_path)
+    ass.unlink(missing_ok=True)
+    return {"file": out_path.name, "duration": round(total, 1), "segments": len(segs)}
+
+
+# ---------------------------------------------------------------- 전체
+
+def analyze_match(video_path: str | Path, out_dir: str | Path, settings: dict, on_progress=None) -> dict:
+    """세트 영상 분석 전체. settings: us·them(팀 이름), our_side(near/far), set_no."""
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    def progress(stage, frac):
+        if on_progress:
+            on_progress(stage, frac)
+
+    progress("공 따라가며 랠리 찾는 중", 0.02)
+    scan = scan_flights(video_path, lambda r: progress("공 따라가며 랠리 찾는 중", 0.02 + 0.7 * r))
+    rallies = find_rallies(scan["flights"])
+    if not rallies:
+        raise ValueError("랠리를 찾지 못했습니다. 코트 전체가 보이게 고정해서 찍은 영상인지 확인해 주세요.")
+    serve_sides(rallies)
+    progress("랠리 장면 저장 중", 0.73)
+    save_thumbs(video_path, rallies, out_dir)
+    result = {
+        "kind": "match",
+        "settings": {"us": settings.get("us") or "우리팀", "them": settings.get("them") or "상대팀",
+                     "our_side": settings.get("our_side") or "near", "set_no": settings.get("set_no")},
+        "duration": scan["duration"],
+        "size": scan["size"],
+        "rallies": [{k: r[k] for k in ("id", "start", "end", "serve_side", "sure", "flights")} |
+                    {"serve_x": r["serve"]["x0"], "serve_y": r["serve"]["y0"]} for r in rallies],
+        "overrides": {},
+        "target": TARGET,
+    }
+    (out_dir / "match.json").write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
+    return result
+
+
+def rerender(video_path: str | Path, out_dir: str | Path, result: dict, on_progress=None) -> dict:
+    """설정·수정(overrides)대로 점수를 다시 세고 모음 영상을 만든다. result에 score·highlight를 채워 돌려준다."""
+    out_dir = Path(out_dir)
+    st = result["settings"]
+    scored = score_rallies(result["rallies"], st["our_side"], result.get("overrides"), result.get("target", TARGET))
+    result["score"] = scored
+    final = scored[-1]["after"] if scored else [0, 0]
+    result["final"] = final
+    result["highlight"] = None
+    try:
+        result["highlight"] = render_highlight(video_path, result["rallies"], scored, st, out_dir / "highlight.mp4",
+                                               result.get("duration") or 0, st.get("set_no"), on_progress)
+    except Exception:
+        log.exception("highlight render failed")
+        result["highlight_error"] = "모음 영상을 만들지 못했어요. 점수 기록은 그대로 볼 수 있어요."
+    (out_dir / "match.json").write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
+    return result

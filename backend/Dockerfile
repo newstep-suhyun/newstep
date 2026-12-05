@@ -1,9 +1,10 @@
 # 배구 스파이크 코치 - Cloud Run 등 컨테이너 배포용
 FROM python:3.13-slim
 
-# MediaPipe(자세 인식)에 필요한 그래픽 라이브러리
+# MediaPipe(자세 인식)에 필요한 그래픽 라이브러리, 경기 랠리 모음 영상(ffmpeg)과 점수판 한글 글꼴
 RUN apt-get update \
  && apt-get install -y --no-install-recommends libegl1 libgles2 libglib2.0-0 libgl1 libsm6 libxext6 \
+    ffmpeg fonts-nanum \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

@@ -22,47 +22,60 @@ def _color(hsv_pixels: np.ndarray) -> float:
     return float(yel + 0.5 * blu)
 
 
+def _blobs(g_prev: np.ndarray, g: np.ndarray, g_next: np.ndarray, frame: np.ndarray, max_area: int):
+    """한 프레임의 공 후보 [[x, y, 색점수, 넓이], ...] 또는 None. 앞뒤 프레임 모두와 달라진 작은 덩어리 중 공 색이 섞인 것."""
+    d = np.minimum(cv2.absdiff(g, g_prev), cv2.absdiff(g, g_next))
+    n, lab, st, cen = cv2.connectedComponentsWithStats((d > 18).astype(np.uint8))
+    hsv = None
+    cs = []
+    for k in range(1, n):
+        x, y, w, h, area = st[k]
+        if not (6 <= area <= max_area) or max(w, h) > 4 * min(w, h):
+            continue
+        if hsv is None:
+            hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+        col = _color(hsv[y:y + h, x:x + w][lab[y:y + h, x:x + w] == k])
+        if col >= 0.06:
+            cs.append((cen[k][0], cen[k][1], col, area))
+    return np.array(cs, float) if cs else None
+
+
+def _gray(frame: np.ndarray) -> np.ndarray:
+    return cv2.GaussianBlur(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), (3, 3), 0)
+
+
+class CandidateStream:
+    """프레임을 하나씩 넣으면 공 후보를 모은다(앞뒤 세 장만 들고 있어 긴 영상도 메모리를 거의 안 쓴다).
+    화면 녹화처럼 같은 프레임이 반복되면 그 프레임은 건너뛴다."""
+
+    def __init__(self, max_area: int):
+        self.max_area = max_area
+        self.out: dict[int, np.ndarray] = {}
+        self.win: list[tuple[int, np.ndarray, np.ndarray]] = []     # (번호, 흑백, 컬러) 최근 서로 다른 프레임
+        self.last = None
+
+    def add(self, i: int, frame: np.ndarray):
+        g = _gray(frame)
+        if self.last is not None and float(np.mean(cv2.absdiff(g, self.last))) < 0.3:
+            self.last = g
+            return
+        self.last = g
+        self.win.append((i, g, frame))
+        if len(self.win) == 3:
+            (_, ga, _), (k, gk, fk), (_, gb, _) = self.win
+            c = _blobs(ga, gk, gb, fk, self.max_area)
+            if c is not None:
+                self.out[k] = c
+            self.win.pop(0)
+
+
 def ball_candidates(frames: list[np.ndarray], max_area: int) -> dict[int, np.ndarray]:
     """프레임별 공 후보 [[x, y, 색점수, 넓이], ...]. 화면 녹화처럼 같은 프레임이 반복되면 그 프레임은 건너뛴다."""
-    def gray(i):
-        return cv2.GaussianBlur(cv2.cvtColor(frames[i], cv2.COLOR_BGR2GRAY), (3, 3), 0)
-
-    uniq, last = [], None
+    cs = CandidateStream(max_area)
     for i, f in enumerate(frames):
-        if f is None:
-            continue
-        g = gray(i)
-        if last is None or float(np.mean(cv2.absdiff(g, last))) >= 0.3:
-            uniq.append(i)
-        last = g
-    cache: dict[int, np.ndarray] = {}           # 흑백 프레임은 최근 것만 들고 있는다(메모리 절약)
-
-    def g_(i):
-        if i not in cache:
-            cache[i] = gray(i)
-            for k in [k for k in cache if k < i - 60]:
-                del cache[k]
-        return cache[i]
-
-    out = {}
-    for j in range(1, len(uniq) - 1):
-        a, i, b = uniq[j - 1], uniq[j], uniq[j + 1]
-        d = np.minimum(cv2.absdiff(g_(i), g_(a)), cv2.absdiff(g_(i), g_(b)))
-        n, lab, st, cen = cv2.connectedComponentsWithStats((d > 18).astype(np.uint8))
-        hsv = None
-        cs = []
-        for k in range(1, n):
-            x, y, w, h, area = st[k]
-            if not (6 <= area <= max_area) or max(w, h) > 4 * min(w, h):
-                continue
-            if hsv is None:
-                hsv = cv2.cvtColor(frames[i], cv2.COLOR_BGR2HSV)
-            col = _color(hsv[y:y + h, x:x + w][lab[y:y + h, x:x + w] == k])
-            if col >= 0.06:
-                cs.append((cen[k][0], cen[k][1], col, area))
-        if cs:
-            out[i] = np.array(cs, float)
-    return out
+        if f is not None:
+            cs.add(i, f)
+    return cs.out
 
 
 def _fit(P, idx):
@@ -137,24 +150,10 @@ def ball_flights(cands: dict[int, np.ndarray], fps: float, person_h: float, seed
         fr = sorted({int(P[k, 0]) for k in pool})
         if len(fr) < 3:
             continue
-        models: dict[frozenset, float] = {}
-        for _ in range(iters):
-            # 서로 다른 세 프레임을 고른 뒤 각 프레임에서 (공 색일수록 자주) 후보 하나씩
-            f3 = rng.choice(fr, 3, replace=False)
-            tri = []
-            for f in f3:
-                ks = byf[int(f)]
-                q = P[ks, 3] + 0.05
-                tri.append(ks[int(rng.choice(len(ks), p=q / q.sum()))])
-            m = _fit(P, list(tri))
-            if m[2][2] < -0.05 * person_h / 150 or abs(m[1][1]) > vmax or abs(m[2][1]) > vmax:
-                continue                     # 위로 가속하거나 너무 빠르면 공이 아니다
-            inl = inliers(m, s, s + win - 1)
-            if len(inl) >= 6:
-                models[frozenset(inl)] = sum(0.3 + P[k, 3] for k in inl)
+        models = _window_models(P, byf, fr, rng, iters, tol, vmax, person_h)
         # 가장 잘 맞는 하나만 쓰면 잡음(움직이는 팔·옷)이 이길 때 진짜 공을 놓친다: 서로 다른 상위 몇 개를 모두 검사
         picked: list[frozenset] = []
-        for inl0, _ in sorted(models.items(), key=lambda kv: -kv[1]):
+        for inl0 in models:
             if len(picked) >= 4:
                 break
             if any(len(inl0 & q) > 0.5 * len(inl0) for q in picked):
@@ -178,6 +177,56 @@ def ball_flights(cands: dict[int, np.ndarray], fps: float, person_h: float, seed
                 continue
             segs.append(seg)
     return _dedupe(segs)
+
+
+def _window_models(P: np.ndarray, byf: dict, fr: list[int], rng, iters: int, tol: float, vmax: float,
+                   person_h: float) -> list[frozenset]:
+    """한 구간(fr 프레임들)에서 포물선 후보들을 한꺼번에(numpy) 시험해, 잘 맞는 순서로 서로 다른 점 묶음들.
+
+    서로 다른 세 프레임을 고른 뒤 각 프레임에서 (공 색일수록 자주) 후보 하나씩 뽑아 포물선을 만들고,
+    프레임마다 그 포물선에 가장 가까운 후보가 tol 안이면 그 포물선의 점으로 센다."""
+    nF = len(fr)
+    K = max(len(byf[f]) for f in fr)
+    idx = np.full((nF, K), -1)
+    for i, f in enumerate(fr):
+        idx[i, :len(byf[f])] = byf[f]
+    pad = idx < 0
+    W = np.where(pad, 0.0, P[idx, 3] + 0.05)
+    cum = np.cumsum(W, 1) / W.sum(1, keepdims=True)
+    fpos = rng.random((iters, nF)).argsort(1)[:, :3]
+    u = rng.random((iters, 3))
+    pick = np.minimum((cum[fpos] < u[..., None]).sum(-1), K - 1)
+    tri = idx[fpos, pick]                                   # (iters, 3) 후보 번호
+    T, X, Y = P[tri, 0], P[tri, 1], P[tri, 2]
+    t0 = T.mean(1)
+    d = T - t0[:, None]
+    cx1 = (d * X).sum(1) / np.maximum((d * d).sum(1), 1e-9)
+    cx0 = X.mean(1)
+    A = np.stack([np.ones_like(d), d, d * d], -1)
+    cy = np.linalg.solve(A, Y[..., None])[..., 0]           # (iters, 3)
+    ok = ~((cy[:, 2] < -0.05 * person_h / 150) | (np.abs(cx1) > vmax) | (np.abs(cy[:, 1]) > vmax))
+    if not ok.any():
+        return []
+    cx0, cx1, cy, t0 = cx0[ok], cx1[ok], cy[ok], t0[ok]
+    dt = np.asarray(fr, float)[None, :] - t0[:, None]      # (m, nF)
+    px = cx0[:, None] + cx1[:, None] * dt
+    py = cy[:, :1] + cy[:, 1:2] * dt + cy[:, 2:3] * dt * dt
+    D = np.hypot(np.where(pad, np.inf, P[idx, 1])[None] - px[..., None],
+                 np.where(pad, np.inf, P[idx, 2])[None] - py[..., None])
+    arg = D.argmin(-1)
+    dmin = np.take_along_axis(D, arg[..., None], -1)[..., 0]
+    valid = dmin < tol
+    chosen = idx[np.arange(nF)[None, :], arg]                # (m, nF)
+    score = ((0.3 + P[chosen, 3]) * valid).sum(1)
+    out, seen = [], set()
+    for k in np.argsort(-score):
+        if valid[k].sum() < 6:
+            continue
+        inl = frozenset(int(r) for r in chosen[k][valid[k]])
+        if inl not in seen:
+            seen.add(inl)
+            out.append(inl)
+    return out
 
 
 def _dedupe(segs: list[np.ndarray]) -> list[np.ndarray]:

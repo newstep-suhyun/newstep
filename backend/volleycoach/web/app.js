@@ -176,6 +176,7 @@ function route() {
   if (m) return showJob(m[1]).catch(handleError);    // 이 기기에 저장된 결과는 코드 없이도 열림
   if (location.hash === "#/coach") return showCoach().catch(handleError);
   if (location.hash === "#/records") return showRecords().catch(handleError);
+  if (location.hash === "#/match" && (!session.needs_code || session.ok)) return showMatchHome();
   if (location.hash === "#/camera" && (!session.needs_code || session.ok)) return showCamera().catch(handleError);
   const sh = location.hash.match(/^#\/s\/([A-Za-z0-9_-]{20,40})$/);
   if (sh) return showShared(sh[1]).catch(handleError);       // 공유 링크는 접속 코드 없이 열림
@@ -668,12 +669,22 @@ async function showJob(id) {
   try {
     const r = await api(`api/jobs/${id}`);
     body = r.body;
-    if (r.res.status === 404) { forget(id); return showError("분석 결과를 찾을 수 없어요. 서버에서 지워진 결과예요."); }
+    if (r.res.status === 404) { forget(id); forgetMatch(id); return showError("분석 결과를 찾을 수 없어요. 서버에서 지워진 결과예요."); }
     if (!r.res.ok) throw new Error();
   } catch (e) {
     if (e instanceof NeedCode) throw e;
     pollTimer = setTimeout(() => showJob(id).catch(handleError), 3000);
     return setProgress("서버 응답을 기다리는 중…", 0.05);
+  }
+  if (body.kind === "match") {
+    if (body.state === "done" && body.match) return renderMatch(id, body);
+    if (body.state === "error") return showError(body.error);
+    const note = document.getElementById("progress-note");
+    if (note) note.textContent = "한 세트 영상은 분석에 5~10분 걸려요. 이 화면을 닫아도 '경기 분석' 탭의 '최근 경기 분석'에서 다시 볼 수 있어요.";
+    const waitingM = body.state === "queued" && body.queue_position > 0 ? ` (앞에 ${body.queue_position}개 대기)` : "";
+    setProgress(`${body.stage || "분석 준비 중"}…${waitingM}`, 0.05 + (body.progress || 0) * 0.95);
+    pollTimer = setTimeout(() => showJob(id).catch(handleError), 2000);
+    return;
   }
   if (body.state === "done") {
     const notice = body.error;               // 고정밀 재분석이 실패해 기존 결과를 그대로 보여 주는 경우
@@ -1654,3 +1665,414 @@ fetch("api/session", { credentials: "same-origin" })
   .then((r) => r.json()).then((s) => { session = s; })
   .catch(() => {})
   .finally(route);
+
+// =====================================================================
+// 경기 분석: 세트 영상 → 랠리 나누기·점수 세기·랠리 모음 영상
+// =====================================================================
+const MATCH_KEY = "spikecoach.matches";
+const MATCH_TEAMS_KEY = "spikecoach.matchTeams";
+const MATCH_SIDE = 1280;           // 서버로 보낼 영상 크기(긴 쪽). 공을 찾기에 충분하고 업로드는 가볍다
+const MATCH_BITRATE = 2_500_000;
+const TEAM = { us: "우리", them: "상대" };
+
+function matchHistory() {
+  try { return JSON.parse(localStorage.getItem(MATCH_KEY)) || []; } catch { return []; }
+}
+function rememberMatch(id, info) {
+  const old = matchHistory().find((h) => h.id === id) || {};
+  const list = [{ ...old, ...info, id, at: old.at || Date.now() }, ...matchHistory().filter((h) => h.id !== id)];
+  localStorage.setItem(MATCH_KEY, JSON.stringify(list.slice(0, 30)));
+}
+function forgetMatch(id) {
+  localStorage.setItem(MATCH_KEY, JSON.stringify(matchHistory().filter((h) => h.id !== id)));
+}
+function matchTeams() {
+  try { return { us: "", them: "", our_side: "near", ...JSON.parse(localStorage.getItem(MATCH_TEAMS_KEY)) }; }
+  catch { return { us: "", them: "", our_side: "near" }; }
+}
+
+// 서버 score_rallies와 같은 규칙: 서브권을 가진 팀이 직전 랠리 득점 팀, 마지막 랠리는 세트가 끝나는 쪽
+const setOver = (a, b, target = 21) => Math.max(a, b) >= target && Math.abs(a - b) >= 2;
+function scoreRallies(rallies, ourSide, overrides = {}, target = 21) {
+  const team = (side) => (side === ourSide ? "us" : "them");
+  const act = rallies.filter((r) => overrides[String(r.id)] !== "skip");
+  const out = [];
+  let us = 0, them = 0, over = false;
+  act.forEach((r, k) => {
+    const server = k === 0 ? team(r.serve_side) : (out[k - 1].winner || team(r.serve_side));
+    const auto = k + 1 < act.length ? team(act[k + 1].serve_side)
+      : setOver(us + 1, them, target) ? "us" : setOver(us, them + 1, target) ? "them" : null;
+    const fixed = overrides[String(r.id)];
+    const winner = fixed === "us" || fixed === "them" ? fixed : auto;
+    const before = [us, them];
+    if (!over && winner === "us") us++;
+    else if (!over && winner === "them") them++;
+    out.push({ id: r.id, server, winner, auto, fixed: fixed === "us" || fixed === "them", before, after: [us, them], after_end: over });
+    over = over || setOver(us, them, target);
+  });
+  return out;
+}
+
+function matchStats(rallies, score) {
+  const byId = Object.fromEntries(rallies.map((r) => [r.id, r]));
+  const rows = score.filter((s) => !s.after_end && s.winner);
+  const serveUs = rows.filter((s) => s.server === "us"), serveThem = rows.filter((s) => s.server === "them");
+  const run = { us: 0, them: 0 };
+  let cur = null, len = 0, lead = { us: 0, them: 0 };
+  for (const s of rows) {
+    len = s.winner === cur ? len + 1 : 1; cur = s.winner;
+    run[cur] = Math.max(run[cur], len);
+    const d = s.after[0] - s.after[1];
+    if (d > 0) lead.us = Math.max(lead.us, d); else lead.them = Math.max(lead.them, -d);
+  }
+  const lens = rows.map((s) => byId[s.id]).filter(Boolean).map((r) => r.end - r.start);
+  return {
+    n: rows.length,
+    breakUs: [serveUs.filter((s) => s.winner === "us").length, serveUs.length],
+    sideOut: [serveThem.filter((s) => s.winner === "us").length, serveThem.length],
+    run, lead,
+    avgLen: lens.length ? lens.reduce((a, b) => a + b, 0) / lens.length : 0,
+    longest: rows.length ? rows.map((s) => byId[s.id]).filter(Boolean).reduce((a, b) => (b.end - b.start > a.end - a.start ? b : a)) : null,
+  };
+}
+
+// ---------- 경기 분석 첫 화면 ----------
+function showMatchHome() {
+  app.replaceChildren(fromTemplate("tpl-match"));
+  const t = matchTeams();
+  const save = () => localStorage.setItem(MATCH_TEAMS_KEY, JSON.stringify(t));
+  for (const k of ["us", "them"]) {
+    const inp = document.getElementById(`m-${k}`);
+    inp.value = t[k];
+    inp.addEventListener("input", () => { t[k] = inp.value.trim(); save(); });
+  }
+  let setNo = null;
+  const setBox = document.getElementById("m-set");
+  const paintSet = () => setBox.querySelectorAll(".chip").forEach((b) => b.classList.toggle("on", Number(b.dataset.n) === setNo));
+  setBox.replaceChildren(...[1, 2, 3].map((n) => el("button", { class: "chip", type: "button", "data-n": n,
+    onclick: () => { setNo = setNo === n ? null : n; paintSet(); } }, `${n}세트`)));
+  const sideBox = document.getElementById("m-side");
+  const paintSide = () => sideBox.querySelectorAll(".chip").forEach((b) => b.classList.toggle("on", b.dataset.s === t.our_side));
+  sideBox.replaceChildren(...[["near", "카메라 가까운 쪽"], ["far", "카메라 먼 쪽 (네트 너머)"]].map(([s, label]) =>
+    el("button", { class: "chip", type: "button", "data-s": s, onclick: () => { t.our_side = s; save(); paintSide(); } }, label)));
+  paintSide();
+  document.getElementById("m-hint").textContent = `한 세트 통째로 (15~25분) · ${session.match_max_mb || 1500}MB 이하`;
+
+  const err = document.getElementById("m-error");
+  const go = (file) => {
+    err.hidden = true;
+    if (!file.type.startsWith("video/") && !/\.(mp4|mov|m4v|webm|avi|3gp|mkv)$/i.test(file.name)) {
+      err.textContent = "영상 파일만 올릴 수 있어요."; err.hidden = false; return;
+    }
+    matchSend(file, { us: t.us || "우리팀", them: t.them || "상대팀", our_side: t.our_side, set_no: setNo }).catch(handleError);
+  };
+  const input = document.getElementById("m-file"), zone = document.getElementById("m-drop");
+  input.addEventListener("change", () => input.files[0] && go(input.files[0]));
+  zone.addEventListener("dragover", (e) => { e.preventDefault(); zone.classList.add("drag"); });
+  zone.addEventListener("dragleave", () => zone.classList.remove("drag"));
+  zone.addEventListener("drop", (e) => { e.preventDefault(); zone.classList.remove("drag"); e.dataTransfer.files[0] && go(e.dataTransfer.files[0]); });
+
+  const items = matchHistory();
+  if (items.length) {
+    document.getElementById("m-history").hidden = false;
+    document.getElementById("m-history-list").replaceChildren(...items.map((h) =>
+      el("li", {}, el("a", { href: `#/job/${h.id}` },
+        el("span", {}, el("b", {}, `${h.us} vs ${h.them}`), h.set_no ? ` · ${h.set_no}세트` : "",
+          h.final ? ` · ${h.final[0]}:${h.final[1]}` : ""),
+        el("span", { class: "muted small" }, new Date(h.at).toLocaleString("ko-KR", { dateStyle: "short", timeStyle: "short" }))))));
+  }
+}
+
+// 4MB 조각 하나 올리기. 끊기면 몇 번 다시 시도하고, 서버가 받은 위치를 돌려준다
+async function putChunk(id, offset, blob) {
+  for (let failures = 0; ; ) {
+    let res, body;
+    try {
+      ({ res, body } = await api(`api/uploads/${id}?offset=${offset}`, {
+        method: "PUT", headers: { "Content-Type": "application/octet-stream" }, body: blob }));
+    } catch (e) {
+      if (e instanceof NeedCode) throw e;
+      res = { ok: false, status: 0 }; body = {};
+    }
+    if (res.ok) return body.received;
+    if (res.status === 409 && typeof body.received === "number") return body.received;
+    if (res.status === 0 && ++failures < 6) { await new Promise((r) => setTimeout(r, 1500 * failures)); continue; }
+    throw new Error(body.error || "업로드가 끊겼어요. 인터넷 연결을 확인하고 다시 올려 주세요.");
+  }
+}
+
+async function startMatchUpload(file, settings, stream) {
+  const { res, body } = await api("api/uploads", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ filename: stream ? "set.mp4" : file.name || "set.mp4", size: stream ? 0 : file.size,
+      stream, kind: "match", match: settings }),
+  });
+  if (!res.ok) throw new Error(body.error || "업로드를 시작하지 못했어요.");
+  return body;
+}
+
+async function finishMatchUpload(id, size, settings) {
+  const { res, body } = await api(`api/uploads/${id}/complete`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ size }) });
+  if (!res.ok) throw new Error(body.error || "업로드를 마치지 못했어요.");
+  rememberMatch(body.job_id, { us: settings.us, them: settings.them, set_no: settings.set_no });
+  location.hash = `#/job/${body.job_id}`;
+}
+
+// 이 기기에서 1280px·30fps로 줄이면서 만들어지는 대로 바로 올린다(25분 영상도 메모리를 거의 안 씀)
+async function streamMatch(file, settings) {
+  if (!window.VideoDecoder || !window.VideoEncoder || !window.WritableStream) return false;
+  mediabunny ||= await import("./vendor/mediabunny.min.mjs");
+  const mb = mediabunny;
+  const input = new mb.Input({ source: new mb.BlobSource(file), formats: mb.ALL_FORMATS });
+  try {
+    const track = await input.getPrimaryVideoTrack();
+    if (!track) return false;
+    const w = track.displayWidth, h = track.displayHeight;
+    const scale = Math.min(1, MATCH_SIDE / Math.max(w, h));
+    const even = (v) => Math.max(2, Math.round(v / 2) * 2);
+    let fps = null;
+    try { fps = (await track.computePacketStats(90)).averagePacketRate; } catch {}
+    const up = await startMatchUpload(file, settings, true);
+    let sent = 0, frac = 0;
+    const target = new mb.StreamTarget(new WritableStream({
+      async write(chunk) {
+        if (chunk.position !== sent) throw new Error("non-sequential write");
+        sent = await putChunk(up.upload_id, sent, chunk.data);
+        setProgress(`영상 줄이며 올리는 중… ${Math.round(frac * 100)}% (${Math.round(sent / 1048576)}MB)`, 0.01 + 0.04 * frac);
+      },
+    }), { chunked: true, chunkSize: up.chunk_size || 4 * 1024 * 1024 });
+    const output = new mb.Output({ format: new mb.Mp4OutputFormat({ fastStart: "fragmented" }), target });
+    const video = { width: even(w * scale), codec: "avc", bitrate: MATCH_BITRATE, forceTranscode: true,
+      ...(fps && fps > 31 ? { frameRate: 30 } : {}) };
+    const conv = await mb.Conversion.init({ input, output, video, audio: { codec: "aac", bitrate: 96000 }, showWarnings: false });
+    if (!conv.isValid || conv.discardedTracks.some((d) => d.track.type === "video")) return false;
+    app.replaceChildren(fromTemplate("tpl-progress"));
+    document.getElementById("progress-note").textContent =
+      `영상을 ${even(w * scale)}×${even(h * scale)}로 줄이면서 바로 올려요. 다 올라갈 때까지 화면을 켜 두세요. 그다음 분석은 5~10분 걸리고, 화면을 닫아도 돼요.`;
+    conv.onProgress = (p) => { frac = p; setProgress(`영상 줄이며 올리는 중… ${Math.round(p * 100)}% (${Math.round(sent / 1048576)}MB)`, 0.01 + 0.04 * p); };
+    await conv.execute();
+    if (sent < 1000) throw new Error("빈 영상");
+    await finishMatchUpload(up.upload_id, sent, settings);
+    return true;
+  } finally {
+    input.dispose?.();
+  }
+}
+
+async function matchSend(file, settings) {
+  const limit = (session.match_max_mb || 1500) * 1024 * 1024;
+  app.replaceChildren(fromTemplate("tpl-progress"));
+  setProgress("영상 준비 중…", 0.01);
+  try {
+    if (await streamMatch(file, settings)) return;
+  } catch (e) {
+    if (e instanceof NeedCode) throw e;
+    console.warn("이 기기에서 줄여 올리기 실패 → 원본을 올림", e);
+  }
+  if (file.size > limit) {
+    return showError(`이 기기에서 영상을 줄이지 못했고, 원본이 너무 커요(${Math.round(file.size / 1048576)}MB). ${session.match_max_mb || 1500}MB 이하로 올려 주세요. 컴퓨터의 크롬 브라우저에서 올리면 자동으로 줄여서 올라가요.`, "올리지 못했어요");
+  }
+  app.replaceChildren(fromTemplate("tpl-progress"));
+  document.getElementById("progress-note").textContent = "원본 영상을 그대로 올려요. 크기가 커서 시간이 걸릴 수 있어요. 다 올라갈 때까지 화면을 켜 두세요.";
+  try {
+    const up = await startMatchUpload(file, settings, false);
+    const chunk = up.chunk_size || 4 * 1024 * 1024;
+    let offset = 0;
+    while (offset < file.size) {
+      setProgress(`업로드 중… ${Math.round((offset / file.size) * 100)}%`, 0.01 + (offset / file.size) * 0.04);
+      offset = await putChunk(up.upload_id, offset, file.slice(offset, offset + chunk));
+    }
+    await finishMatchUpload(up.upload_id, file.size, settings);
+  } catch (e) {
+    if (e instanceof NeedCode) throw e;
+    showError(e.message || "업로드하지 못했어요.", "올리지 못했어요");
+  }
+}
+
+// ---------- 경기 분석 결과 ----------
+const fmtClock = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
+
+// 점수 흐름: 랠리마다 두 팀 점수(계단선). 한 축, 직접 이름표
+function scoreFlow(score, names) {
+  const rows = score.filter((s) => !s.after_end && s.winner);
+  if (rows.length < 2) return null;
+  const W = 640, H = 220, L = 30, R = 64, T = 12, B = 26;
+  const top = Math.max(21, ...rows.map((s) => Math.max(...s.after)));
+  const x = (i) => L + (i / rows.length) * (W - L - R);
+  const y = (v) => T + (1 - v / top) * (H - T - B);
+  const path = (k) => {
+    let d = `M${x(0)},${y(0)}`;
+    rows.forEach((s, i) => { d += `H${x(i + 1)}V${y(s.after[k])}`; });
+    return d;
+  };
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  svg.setAttribute("class", "flow");
+  svg.setAttribute("role", "img");
+  const last = rows[rows.length - 1].after;
+  svg.setAttribute("aria-label", `점수 흐름: ${names.us} ${last[0]}, ${names.them} ${last[1]}`);
+  const add = (tag, attrs, text) => {
+    const n = document.createElementNS(ns, tag);
+    for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+    if (text !== undefined) n.textContent = text;
+    svg.append(n); return n;
+  };
+  for (const v of [0, 5, 10, 15, 20].filter((v) => v <= top)) {
+    add("line", { x1: L, x2: W - R, y1: y(v), y2: y(v), class: "grid" });
+    add("text", { x: L - 6, y: y(v) + 4, class: "tick", "text-anchor": "end" }, v);
+  }
+  add("text", { x: (L + W - R) / 2, y: H - 6, class: "tick", "text-anchor": "middle" }, `랠리 (${rows.length}개)`);
+  const cls = { 0: "us", 1: "them" };
+  const ends = [y(last[0]), y(last[1])];
+  if (Math.abs(ends[0] - ends[1]) < 14) { const m = (ends[0] + ends[1]) / 2, up = last[0] >= last[1] ? 0 : 1; ends[up] = m - 7; ends[1 - up] = m + 7; }
+  for (const k of [1, 0]) {
+    add("path", { d: path(k), class: `line ${cls[k]}` });
+    add("text", { x: W - R + 6, y: ends[k] + 4, class: `end ${cls[k]}` }, `${[names.us, names.them][k].slice(0, 5)} ${last[k]}`);
+  }
+  // 가리키면 그 랠리 점수
+  const tip = add("text", { x: L + 4, y: T + 10, class: "tip" }, "");
+  rows.forEach((s, i) => {
+    const hit = add("rect", { x: x(i), y: T, width: Math.max(1, x(i + 1) - x(i)), height: H - T - B, class: "hit" });
+    const msg = `랠리 ${i + 1}: ${s.winner === "us" ? names.us : names.them} 득점 → ${s.after[0]}:${s.after[1]}`;
+    add.call(null, "title", {}, msg);
+    hit.append(svg.lastChild);
+    hit.addEventListener("pointerenter", () => { tip.textContent = msg; });
+  });
+  svg.addEventListener("pointerleave", () => { tip.textContent = ""; });
+  return svg;
+}
+
+function renderMatch(id, body) {
+  const m = body.match;
+  const settings = { ...m.settings };
+  let overrides = { ...(m.overrides || {}) };
+  const saved = { settings: JSON.stringify(m.settings), overrides: JSON.stringify(m.overrides || {}) };
+  const rallies = m.rallies || [];
+  const names = () => ({ us: settings.us || "우리팀", them: settings.them || "상대팀" });
+
+  const head = el("section", { class: "card match-head" });
+  const videoCard = el("section", { class: "card" });
+  const statsCard = el("section", { class: "card" });
+  const listCard = el("section", { class: "card rally-card" });
+  const editCard = el("section", { class: "card" });
+  const saveBar = el("div", { class: "save-bar", hidden: true });
+  app.replaceChildren(head, saveBar, videoCard, statsCard, listCard, editCard,
+    el("p", { class: "center" }, el("a", { href: "#/match", class: "btn ghost" }, "← 경기 분석 처음으로")));
+
+  const dirty = () => JSON.stringify(settings) !== saved.settings || JSON.stringify(overrides) !== saved.overrides;
+
+  // 영상 카드는 처음 한 번만 그린다(다시 그리면 재생이 끊김)
+  const hl = m.highlight;
+  const src = `api/jobs/${id}/media/${hl?.file || "highlight.mp4"}`;
+  videoCard.append(el("h2", {}, "🎬 랠리 모음 영상"));
+  if (hl) {
+    videoCard.append(
+      el("div", { class: "player" }, el("video", { src, controls: true, playsinline: true, preload: "metadata" })),
+      el("p", { class: "muted small" }, `랠리 사이 쉬는 시간을 빼고 이어 붙였어요 · ${fmtClock(hl.duration || 0)} · 화면 위쪽에 점수판이 나와요.`),
+      el("a", { class: "btn", href: `${src}?download=1`, download: "" }, "⬇️ 영상 저장하기"));
+  } else {
+    videoCard.append(el("p", { class: "error" }, m.highlight_error ? `모음 영상을 만들지 못했어요. ${m.highlight_error}` : "모음 영상이 아직 없어요."));
+  }
+  if (m.highlight_stale) videoCard.append(el("p", { class: "muted small" }, "⚠️ 점수를 고친 내용이 영상에는 아직 반영되지 않았어요."));
+
+  const paint = () => {
+    const n = names();
+    const score = scoreRallies(rallies, settings.our_side, overrides, m.target || 21);
+    const rows = score.filter((s) => !s.after_end);
+    const fin = rows.length ? rows[rows.length - 1].after : [0, 0];
+    const done = setOver(fin[0], fin[1], m.target || 21);
+    const unknown = rows.filter((s) => !s.winner).length;
+    head.replaceChildren(
+      el("p", { class: "muted small center" }, `${settings.set_no ? `${settings.set_no}세트 · ` : ""}9인제 ${m.target || 21}점`),
+      el("div", { class: "scoreline" },
+        el("span", { class: "team us" }, n.us), el("b", { class: fin[0] > fin[1] ? "win" : "" }, fin[0]),
+        el("span", { class: "colon" }, ":"),
+        el("b", { class: fin[1] > fin[0] ? "win" : "" }, fin[1]), el("span", { class: "team them" }, n.them)),
+      el("p", { class: "muted small center" }, done ? `${fin[0] > fin[1] ? n.us : n.them} 세트 승리` : "세트 끝을 찾지 못했어요 · 아래에서 고쳐 주세요",
+        unknown ? ` · 득점 팀 모름 ${unknown}개` : ""),
+      el("p", { class: "muted small" }, "서브하는 쪽으로 득점 팀을 자동으로 알아낸 결과예요. 틀린 랠리는 아래 목록에서 눌러 고쳐 주세요."));
+
+    // 통계
+    const st = matchStats(rallies, score);
+    const pct = ([a, b]) => (b ? `${Math.round((a / b) * 100)}%` : "-");
+    const stat = (label, value, sub) => el("div", { class: "stat" }, el("span", { class: "muted small" }, label), el("b", {}, value), sub ? el("span", { class: "muted small" }, sub) : null);
+    statsCard.replaceChildren(el("h2", {}, "📊 세트 한눈에"),
+      el("div", { class: "stats" },
+        stat("랠리 수", `${st.n}개`, `평균 ${st.avgLen.toFixed(1)}초`),
+        stat(`${n.us} 서브 때 득점`, pct(st.breakUs), `${st.breakUs[0]}/${st.breakUs[1]} (연속 득점)`),
+        stat(`${n.them} 서브 때 득점`, pct(st.sideOut), `${st.sideOut[0]}/${st.sideOut[1]} (서브권 되찾기)`),
+        stat("최다 연속 득점", `${st.run.us} : ${st.run.them}`, `${n.us} : ${n.them}`),
+        stat("최대 점수 차", `${st.lead.us} : ${st.lead.them}`, `${n.us} 앞섬 : ${n.them} 앞섬`),
+        st.longest ? stat("가장 긴 랠리", `${(st.longest.end - st.longest.start).toFixed(0)}초`, `영상 ${fmtClock(st.longest.start)}`) : null),
+      scoreFlow(score, n) || el("p", { class: "muted small" }, "랠리가 적어 점수 흐름을 그리지 않았어요."),
+      el("p", { class: "muted small" }, `${n.us} 서브 때 득점률이 높으면 서브·수비가 좋았고, ${n.them} 서브 때 득점률이 높으면 리시브·공격으로 서브권을 잘 되찾은 거예요.`));
+
+    // 랠리 목록
+    const byId = Object.fromEntries(score.map((s) => [s.id, s]));
+    let k = 0;
+    listCard.replaceChildren(el("h2", {}, `🏐 랠리 ${rallies.length}개`),
+      el("p", { class: "muted small" }, "사진의 빨간 동그라미가 서브 공이에요. 득점 팀이 틀렸으면 버튼을 눌러 고치고, 랠리가 아니면 '랠리 아님'을 눌러 주세요."),
+      el("ol", { class: "rallies" }, ...rallies.map((r) => {
+        const s = byId[r.id];
+        const ov = overrides[String(r.id)];
+        const skip = ov === "skip";
+        if (!skip && s && !s.after_end) k++;
+        const set = (v) => { if (overrides[String(r.id)] === v || (v !== "skip" && !ov && s?.auto === v)) delete overrides[String(r.id)]; else overrides[String(r.id)] = v; paint(); };
+        const tag = skip ? "랠리 아님" : s?.after_end ? "세트 끝난 뒤" : `랠리 ${k}`;
+        return el("li", { class: `rally ${skip || s?.after_end ? "off" : ""}` },
+          el("img", { src: `api/jobs/${id}/images/rally_${r.id}.jpg`, alt: "", loading: "lazy", width: 120, height: 68,
+            onclick: (e) => openViewer(e.target.src, `${tag} · ${fmtClock(r.start)}`), onerror: (e) => { e.target.style.visibility = "hidden"; } }),
+          el("div", { class: "rally-body" },
+            el("div", {}, el("b", {}, tag), el("span", { class: "muted small" }, ` ${fmtClock(r.start)} · ${Math.round(r.end - r.start)}초`),
+              r.sure === false && !ov ? el("span", { class: "flag" }, "확인 필요") : null),
+            skip ? null : el("div", { class: "muted small" },
+              `서브 ${s?.server === "us" ? n.us : n.them}`, s?.winner ? ` → ${s.after[0]}:${s.after[1]}` : " → 득점 팀 모름",
+              s?.fixed ? " (고침)" : ""),
+            el("div", { class: "seg" },
+              el("button", { type: "button", class: !skip && s?.winner === "us" ? "on us" : "", onclick: () => set("us") }, `${n.us.slice(0, 6)} 득점`),
+              el("button", { type: "button", class: !skip && s?.winner === "them" ? "on them" : "", onclick: () => set("them") }, `${n.them.slice(0, 6)} 득점`),
+              el("button", { type: "button", class: skip ? "on" : "", onclick: () => set("skip") }, "랠리 아님"))));
+      })));
+
+    // 저장 막대
+    saveBar.hidden = !dirty();
+    saveBar.replaceChildren(...[
+      el("span", {}, "고친 내용이 있어요."),
+      body.can_rerender
+        ? el("button", { class: "btn small", type: "button", onclick: (e) => saveMatch(id, settings, overrides, e.target) }, "저장하고 영상 다시 만들기")
+        : el("button", { class: "btn small", type: "button", onclick: (e) => saveMatch(id, settings, overrides, e.target) }, "점수 저장"),
+      body.can_rerender ? null : el("span", { class: "muted small" }, "원본 영상이 서버에서 지워져 영상은 다시 만들 수 없어요.")].filter(Boolean));
+    rememberMatch(id, { us: n.us, them: n.them, set_no: settings.set_no, final: fin });
+  };
+
+  // 팀 이름·코트 고치기
+  const nameInput = (k) => el("input", { type: "text", maxlength: 20, value: settings[k] || "",
+    oninput: (e) => { settings[k] = e.target.value.trim() || (k === "us" ? "우리팀" : "상대팀"); paint(); } });
+  const sideBtn = (s, label) => el("button", { class: `chip ${settings.our_side === s ? "on" : ""}`, type: "button", "data-s": s,
+    onclick: (e) => { settings.our_side = s; e.target.parentElement.querySelectorAll(".chip").forEach((b) => b.classList.toggle("on", b.dataset.s === s)); paint(); } }, label);
+  editCard.append(el("h2", {}, "✏️ 팀 정보 고치기"),
+    el("div", { class: "team-row" }, el("label", { class: "field" }, "우리 팀", nameInput("us")), el("span", { class: "vs" }, "vs"),
+      el("label", { class: "field" }, "상대 팀", nameInput("them"))),
+    el("p", { class: "pick-title" }, "우리 팀 코트"),
+    el("div", { class: "chips" }, sideBtn("near", "카메라 가까운 쪽"), sideBtn("far", "카메라 먼 쪽")),
+    el("p", { class: "muted small" }, "코트를 반대로 골랐다면 여기서 바꾸면 모든 점수가 한 번에 뒤집혀요."),
+    el("button", { class: "btn ghost small", type: "button", onclick: async () => {
+      if (!confirm("이 경기 분석을 서버와 이 기기에서 지울까요?")) return;
+      const { res } = await api(`api/jobs/${id}`, { method: "DELETE" });
+      if (res.ok || res.status === 404) { forgetMatch(id); location.hash = "#/match"; }
+    } }, "🗑 이 분석 지우기"));
+  paint();
+}
+
+async function saveMatch(id, settings, overrides, button) {
+  button.disabled = true;
+  try {
+    const { res, body } = await api(`api/jobs/${id}/match`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ settings, overrides }) });
+    if (!res.ok) { alert(body.error || body.detail || "저장하지 못했어요."); button.disabled = false; return; }
+    app.replaceChildren(fromTemplate("tpl-progress"));
+    showJob(id).catch(handleError);
+  } catch (e) { button.disabled = false; handleError(e); }
+}

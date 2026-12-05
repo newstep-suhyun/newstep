@@ -1,0 +1,137 @@
+"""세트 영상 분석: 랠리 나누기·서브 쪽·점수 규칙, 그리고 서버 흐름(무거운 분석은 가짜로)."""
+
+import json
+import time
+
+from fastapi.testclient import TestClient
+
+from volleycoach import match, server
+
+
+def fl(t0, t1, y0=0.3, area=0.003):
+    return {"t0": t0, "t1": t1, "x0": 0.5, "y0": y0, "x1": 0.5, "y1": 0.5, "area0": area, "n": 10}
+
+
+def test_rallies_split_on_long_gaps_and_drop_throw_backs():
+    flights = [fl(10, 11.5), fl(12, 13), fl(14.5, 15.5),        # 랠리 1
+               fl(30, 30.8),                                     # 서버에게 공 던져 주기(짧고 곧바로 서브)
+               fl(35, 36.2, 0.8), fl(37, 38)]                    # 랠리 2
+    r = match.find_rallies(flights)
+    assert [(x["start"], x["end"]) for x in r] == [(10, 15.5), (35, 38)]
+    assert [x["id"] for x in r] == [0, 1]
+
+
+def test_serve_sides_split_into_near_and_far():
+    rallies = [{"serve": fl(0, 1, y, a)} for y, a in
+               [(0.25, 0.002), (0.8, 0.01), (0.27, 0.002), (0.78, 0.012), (0.3, 0.003), (0.82, 0.01)]]
+    match.serve_sides(rallies)
+    assert [r["serve_side"] for r in rallies] == ["far", "near"] * 3
+    assert all(r["sure"] for r in rallies)
+
+
+def rallies_from(sides):
+    return [{"id": i, "serve_side": s, "start": 10.0 * i, "end": 10.0 * i + 5} for i, s in enumerate(sides)]
+
+
+def test_winner_is_next_server_and_last_rally_by_set_end():
+    # 우리(near)가 20:19에서 서브해 마지막 랠리를 따면 21:19로 끝
+    order = []
+    for k in range(19):                 # 번갈아 득점 → 서브도 번갈아
+        order += ["near", "far"]
+    order += ["near", "near"]           # 20:19까지 가도록 끝에서 한 점 더
+    s = match.score_rallies(rallies_from(order), "near")
+    assert s[-1]["after"] == [21, 19] and s[-1]["auto"] == "us"
+    assert s[0]["server"] == "us" and s[1]["server"] == s[0]["winner"]
+
+
+def test_overrides_fix_winner_and_skip_rally():
+    r = rallies_from(["near", "far", "far", "near"])
+    s = match.score_rallies(r, "near")
+    assert [x["winner"] for x in s] == ["them", "them", "us", None]
+    s = match.score_rallies(r, "near", {"1": "us"})
+    assert s[1]["winner"] == "us" and s[1]["fixed"]
+    s = match.score_rallies(r, "near", {"2": "skip"})          # 3번째는 랠리가 아님 → 2번째 승자는 4번째 서브 쪽
+    assert [x["id"] for x in s] == [0, 1, 3] and s[1]["winner"] == "us"
+    s = match.score_rallies(r, "far")                          # 우리 코트를 바꾸면 반대로
+    assert [x["winner"] for x in s][:3] == ["us", "us", "them"]
+
+
+def test_deuce_needs_two_points():
+    assert not match.set_over(21, 20) and match.set_over(22, 20) and match.set_over(21, 15)
+
+
+def test_segments_merge_and_ass_board():
+    r = rallies_from(["near", "far", "near"])
+    r[1]["start"], r[1]["end"] = 7.0, 9.0                       # 앞 랠리와 붙어 있음 → 한 구간
+    s = match.score_rallies(r, "near")
+    segs = match.segments(r, s, 100)
+    assert len(segs) == 2 and segs[0]["ids"] == [0, 1]
+    ass = match.make_ass(r, s, segs, {"us": "새싹", "them": "번개"}, (1280, 720), 2)
+    assert "새싹" in ass and "번개" in ass and "2세트 · 랠리 1" in ass and ass.count("Dialogue") >= 6
+
+
+# ---------------------------------------------------------------- 서버
+
+def fake_analyze_match(video, out, settings, on_progress=None):
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "rally_0.jpg").write_bytes(b"jpg")
+    return {"kind": "match", "settings": {"set_no": None, **settings}, "duration": 60, "size": [1280, 720],
+            "rallies": rallies_from(["near", "far", "near"]), "overrides": {}, "target": 21}
+
+
+def fake_rerender(video, out, res, on_progress=None):
+    res["score"] = match.score_rallies(res["rallies"], res["settings"]["our_side"], res.get("overrides"))
+    res["final"] = res["score"][-1]["after"]
+    (out / "highlight.mp4").write_bytes(b"mp4" * 100)
+    res["highlight"] = {"file": "highlight.mp4", "duration": 30, "segments": 3}
+    return res
+
+
+def wait_done(c, job):
+    for _ in range(100):
+        b = c.get(f"/api/jobs/{job}").json()
+        if b["state"] in ("done", "error"):
+            return b
+        time.sleep(0.05)
+    raise AssertionError("timeout")
+
+
+def test_match_upload_score_fix_and_download(tmp_path, monkeypatch):
+    monkeypatch.setattr(server, "analyze_match", fake_analyze_match)
+    monkeypatch.setattr(server, "match_rerender", fake_rerender)
+    c = TestClient(server.create_app(data_dir=tmp_path / "d", archive_dir=tmp_path / "a"))
+    data = b"x" * 1000
+    r = c.post("/api/uploads", json={"filename": "set1.mp4", "size": 0, "stream": True, "kind": "match",
+                                     "match": {"us": "새싹", "them": "번개", "our_side": "far", "set_no": 1}})
+    assert r.status_code == 200
+    up = r.json()["upload_id"]
+    assert c.put(f"/api/uploads/{up}?offset=0", content=data).status_code == 200
+    assert c.post(f"/api/uploads/{up}/complete", json={"size": 999}).status_code == 400   # 크기가 다르면 거부
+    assert c.post(f"/api/uploads/{up}/complete", json={"size": 1000}).status_code == 200
+    b = wait_done(c, up)
+    assert b["state"] == "done" and b["kind"] == "match" and b["can_rerender"]
+    m = b["match"]
+    assert m["settings"]["us"] == "새싹" and m["final"] == [1, 1]
+    assert [x["winner"] for x in m["score"]][:2] == ["us", "them"]      # 우리 = 먼 쪽(far)
+    # 점수 고치기 → 다시 만들기
+    r = c.post(f"/api/jobs/{up}/match", json={"overrides": {"0": "them", "2": "skip"}, "settings": {"them": "천둥"}})
+    assert r.status_code == 200 and r.json()["rerender"]
+    b = wait_done(c, up)
+    assert b["match"]["settings"]["them"] == "천둥" and b["match"]["overrides"] == {"0": "them", "2": "skip"}
+    assert [x["id"] for x in b["match"]["score"]] == [0, 1]
+    assert c.post(f"/api/jobs/{up}/match", json={"overrides": {"0": "maybe"}}).status_code == 400
+    # 다운로드: 보관 폴더에서, 팀 이름 파일명으로
+    r = c.get(f"/api/jobs/{up}/media/highlight.mp4?download=1")
+    assert r.status_code == 200 and r.content == b"mp4" * 100
+    assert "attachment" in r.headers["content-disposition"] and "1%EC%84%B8%ED%8A%B8" in r.headers["content-disposition"]
+    assert c.get(f"/api/jobs/{up}/images/rally_0.jpg").status_code == 200
+    saved = json.loads((tmp_path / "a" / up / "report.json").read_text("utf-8"))
+    assert saved["kind"] == "match"
+
+
+def test_match_settings_validated(tmp_path):
+    c = TestClient(server.create_app(data_dir=tmp_path))
+    r = c.post("/api/uploads", json={"filename": "s.mp4", "size": 10, "kind": "match", "match": {"our_side": "left"}})
+    assert r.status_code == 400
+    r = c.post("/api/uploads", json={"filename": "s.mp4", "size": 10 ** 12, "kind": "match"})
+    assert r.status_code == 413
