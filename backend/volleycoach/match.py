@@ -413,7 +413,11 @@ def render_highlight(video_path: str | Path, rallies: list[dict], scored: list[d
         raise RuntimeError("모음 영상을 만들지 못했습니다.")
     tmp.replace(out_path)
     ass.unlink(missing_ok=True)
-    return {"file": out_path.name, "duration": round(total, 1), "segments": len(segs)}
+    at, parts = 0.0, []                  # 모음 영상 속 위치: 랠리를 눌러 그 장면만 볼 때 쓴다
+    for sg in segs:
+        parts.append({**sg, "at": round(at, 2)})
+        at += sg["b"] - sg["a"]
+    return {"file": out_path.name, "duration": round(total, 1), "segments": len(segs), "parts": parts}
 
 
 # ---------------------------------------------------------------- 전체

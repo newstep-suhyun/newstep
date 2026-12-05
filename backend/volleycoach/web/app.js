@@ -2076,6 +2076,70 @@ function renderMatch(id, body) {
     el("p", { class: "center" }, el("a", { href: "#/match", class: "btn ghost" }, "← 경기 분석 처음으로")));
 
   const dirty = () => JSON.stringify(settings) !== saved.settings || JSON.stringify(overrides) !== saved.overrides;
+  const cur = { byId: {}, names: {} }, tags = {};
+  const setWinner = (rid, v) => {
+    const key = String(rid), s = cur.byId[rid], ov = overrides[key];
+    if (ov === v || (v !== "skip" && !ov && s?.auto === v)) delete overrides[key]; else overrides[key] = v;
+    paint();
+    if (player.open && player.rid === rid) paintPlayer();
+  };
+  // 모음 영상 속 각 랠리 위치(서버가 적어 둔 구간, 옛 결과는 같은 규칙으로 계산)
+  const parts = m.highlight?.parts || (() => {
+    const keep = new Set((m.score || []).filter((s) => !s.after_end).map((s) => s.id));
+    const out = [];
+    let at = 0;
+    for (const r of rallies) {
+      if (!keep.has(r.id)) continue;
+      const a = Math.max(0, r.start - 2.5), b = Math.min(m.duration || 1e9, r.end + 1.5);
+      const last = out[out.length - 1];
+      if (last && a <= last.b) { at += Math.max(0, b - last.b); last.b = Math.max(last.b, b); last.ids.push(r.id); }
+      else { out.push({ a, b, ids: [r.id], at }); at += b - a; }
+    }
+    return out;
+  })();
+  const byRally = Object.fromEntries(rallies.map((r) => [r.id, r]));
+  const clipOf = (rid) => {
+    if (!m.highlight) return null;
+    const p = parts.find((q) => q.ids.includes(rid)), r = byRally[rid];
+    if (!p || !r) return null;
+    return { t0: p.at + Math.max(0, r.start - 2.5 - p.a), t1: p.at + Math.min(p.b, r.end + 1.5) - p.a };
+  };
+  // 랠리 영상 보기 창: 그 랠리만 재생하고, 보면서 바로 득점 팀을 고른다
+  const pv = el("video", { src: m.highlight ? `api/jobs/${id}/media/${m.highlight.file || "highlight.mp4"}` : null,
+    controls: true, playsinline: true, preload: "none" });
+  const pInfo = el("div", { class: "pinfo" });
+  const player = el("dialog", { class: "rally-player" },
+    el("form", { method: "dialog" }, el("button", { class: "close", "aria-label": "닫기" }, "✕")), pv, pInfo);
+  player.addEventListener("close", () => pv.pause());
+  pv.addEventListener("timeupdate", () => {
+    if (player.stopAt && pv.currentTime >= player.stopAt) { pv.pause(); player.stopAt = null; }
+  });
+  const order = () => rallies.map((r) => r.id).filter((rid) => clipOf(rid));
+  const paintPlayer = () => {
+    const rid = player.rid, s = cur.byId[rid], n = cur.names, ov = overrides[String(rid)], skip = ov === "skip";
+    const ids = order(), i = ids.indexOf(rid);
+    pInfo.replaceChildren(
+      el("p", {}, el("b", {}, tags[rid] || "랠리"), ` · 원본 ${fmtClock(byRally[rid].start)}`,
+        skip || !s ? "" : ` · 서브 ${s.server === "us" ? n.us : n.them}${s.winner ? ` → ${s.after[0]}:${s.after[1]}` : ""}`),
+      el("div", { class: "seg" },
+        el("button", { type: "button", class: !skip && s?.winner === "us" ? "on us" : "", onclick: () => setWinner(rid, "us") }, `${n.us.slice(0, 6)} 득점`),
+        el("button", { type: "button", class: !skip && s?.winner === "them" ? "on them" : "", onclick: () => setWinner(rid, "them") }, `${n.them.slice(0, 6)} 득점`),
+        el("button", { type: "button", class: skip ? "on" : "", onclick: () => setWinner(rid, "skip") }, "랠리 아님")),
+      el("div", { class: "pnav" },
+        el("button", { type: "button", class: "btn ghost small", disabled: i <= 0, onclick: () => playRally(ids[i - 1]) }, "◀ 이전"),
+        el("button", { type: "button", class: "btn ghost small", onclick: () => playRally(rid) }, "↺ 다시"),
+        el("button", { type: "button", class: "btn ghost small", disabled: i < 0 || i >= ids.length - 1, onclick: () => playRally(ids[i + 1]) }, "다음 ▶")));
+  };
+  const playRally = (rid) => {
+    const c = clipOf(rid);
+    if (!c) return;
+    player.rid = rid;
+    paintPlayer();
+    if (!player.open) player.showModal();
+    const go = () => { pv.currentTime = c.t0; player.stopAt = c.t1; pv.play().catch(() => {}); };
+    if (pv.readyState >= 1) go(); else { pv.preload = "auto"; pv.addEventListener("loadedmetadata", go, { once: true }); pv.load(); }
+  };
+  app.append(player);
 
   // 영상 카드는 처음 한 번만 그린다(다시 그리면 재생이 끊김)
   const hl = m.highlight;
@@ -2125,19 +2189,24 @@ function renderMatch(id, body) {
 
     // 랠리 목록
     const byId = Object.fromEntries(score.map((s) => [s.id, s]));
+    cur.byId = byId; cur.names = n;
     let k = 0;
     listCard.replaceChildren(el("h2", {}, `🏐 랠리 ${rallies.length}개`),
-      el("p", { class: "muted small" }, "사진의 빨간 동그라미가 서브 공이에요. 득점 팀이 틀렸으면 버튼을 눌러 고치고, 랠리가 아니면 '랠리 아님'을 눌러 주세요."),
+      el("p", { class: "muted small" }, "사진을 누르면 그 랠리 영상이 나와요(빨간 동그라미가 서브 공). 득점 팀이 틀렸으면 버튼을 눌러 고치고, 랠리가 아니면 '랠리 아님'을 눌러 주세요."),
       el("ol", { class: "rallies" }, ...rallies.map((r) => {
         const s = byId[r.id];
         const ov = overrides[String(r.id)];
         const skip = ov === "skip";
         if (!skip && s && !s.after_end) k++;
-        const set = (v) => { if (overrides[String(r.id)] === v || (v !== "skip" && !ov && s?.auto === v)) delete overrides[String(r.id)]; else overrides[String(r.id)] = v; paint(); };
+        const set = (v) => setWinner(r.id, v);
         const tag = skip ? "랠리 아님" : s?.after_end ? "세트 끝난 뒤" : `랠리 ${k}`;
+        tags[r.id] = tag;
         return el("li", { class: `rally ${skip || s?.after_end ? "off" : ""}` },
-          el("img", { src: `api/jobs/${id}/images/rally_${r.id}.jpg`, alt: "", loading: "lazy", width: 120, height: 68,
-            onclick: (e) => openViewer(e.target.src, `${tag} · ${fmtClock(r.start)}`), onerror: (e) => { e.target.style.visibility = "hidden"; } }),
+          el("button", { type: "button", class: "thumb", "aria-label": `${tag} 영상 보기`,
+            onclick: () => (clipOf(r.id) ? playRally(r.id) : openViewer(`api/jobs/${id}/images/rally_${r.id}.jpg`, `${tag} · ${fmtClock(r.start)} · 모음 영상에 없는 랠리예요`)) },
+            el("img", { src: `api/jobs/${id}/images/rally_${r.id}.jpg`, alt: "", loading: "lazy", width: 120, height: 68,
+              onerror: (e) => { e.target.style.visibility = "hidden"; } }),
+            clipOf(r.id) ? el("span", { class: "play-badge" }, "▶") : null),
           el("div", { class: "rally-body" },
             el("div", {}, el("b", {}, tag), el("span", { class: "muted small" }, ` ${fmtClock(r.start)} · ${Math.round(r.end - r.start)}초`),
               r.sure === false && !ov ? el("span", { class: "flag" }, "확인 필요") : null),
