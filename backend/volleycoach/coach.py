@@ -33,7 +33,11 @@ SYSTEM_PROMPT = """당신은 경험 많은 배구 기술(스파이크·서브 �
 - 개선점은 효과가 큰 순서로 최대 3개만 고릅니다. 부상 위험(착지 등)이 확실하면 우선합니다.
 - how_to_fix는 선수가 동작 중에 떠올릴 수 있는 한 줄 큐로 씁니다(예: "팔꿈치를 귀 옆으로").
 - 드릴은 체육관이나 집에서 장비 없이 또는 공 하나로 할 수 있는 것을 우선합니다.
-- 잘한 점이 있으면 반드시 먼저 인정합니다."""
+- 잘한 점이 있으면 반드시 먼저 인정합니다.
+- 지난 기록이 함께 오면, 좋아진 항목은 구체적으로 칭찬하고(예: "3주 전보다 점프가 9cm 높아졌어요"),
+  여러 번 계속 나온 과제는 "꾸준히 남아 있는 과제"라고 짚어 우선순위를 높입니다. 촬영 각도가 다르면
+  값이 달라질 수 있으니 작은 차이는 단정하지 않습니다.
+- summary와 focus_next_session은 소리 내어 읽어 줄 수 있게, 기호나 괄호 없이 자연스러운 말투로 씁니다."""
 
 
 def _image_block(path: Path) -> dict:
@@ -41,7 +45,7 @@ def _image_block(path: Path) -> dict:
     return {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": data}}
 
 
-def build_messages(report: dict, image_dir: Path) -> list[dict]:
+def build_messages(report: dict, image_dir: Path, past: list | None = None) -> list[dict]:
     content: list[dict] = []
     images = report.get("images", {})
     order = [(p["key"], p["label"]) for p in report.get("phase_order") or []] or \
@@ -52,6 +56,9 @@ def build_messages(report: dict, image_dir: Path) -> list[dict]:
             content.append({"type": "text", "text": f"[장면: {label}]"})
             content.append(_image_block(image_dir / name))
     slim = {k: v for k, v in report.items() if k not in ("images", "strengths", "improvements")}
+    if past:
+        content.append({"type": "text", "text": "같은 선수·같은 기술의 지난 기록(최근 것부터, 선수 기기에 저장된 요약):\n"
+                        + json.dumps(past, ensure_ascii=False, indent=1)})
     content.append({
         "type": "text",
         "text": "측정 리포트(JSON):\n" + json.dumps(slim, ensure_ascii=False, indent=1)
@@ -65,14 +72,14 @@ class CoachError(RuntimeError):
 
 
 def coach_feedback(report: dict, image_dir: str | Path, client: anthropic.Anthropic | None = None,
-                   effort: str = "medium") -> CoachFeedback:
+                   effort: str = "medium", past: list | None = None) -> CoachFeedback:
     """Claude로 코칭 피드백 생성. 자격 증명은 ANTHROPIC_API_KEY 등 환경에서 읽는다."""
     client = client or anthropic.Anthropic()
     response = client.beta.messages.parse(
         model=MODEL,
         max_tokens=16000,
         system=SYSTEM_PROMPT,
-        messages=build_messages(report, Path(image_dir)),
+        messages=build_messages(report, Path(image_dir), past),
         thinking={"type": "adaptive"},
         output_config={"effort": effort},
         output_format=CoachFeedback,

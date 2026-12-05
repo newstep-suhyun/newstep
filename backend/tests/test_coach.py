@@ -68,3 +68,38 @@ def test_bad_responses_raise(report_dir, kw):
     client, _ = fake_client(**kw)
     with pytest.raises(CoachError):
         coach_feedback(report, d, client=client)
+
+
+def test_past_records_go_into_prompt(report_dir):
+    report, d = report_dir
+    client, m = fake_client()
+    past = [{"date": "2026-11-01", "metrics": [{"key": "jump_height", "name": "점프 높이", "value": 38}], "issues": ["팔 펴기"]}]
+    coach_feedback(report, d, client=client, past=past)
+    texts = [c["text"] for c in m.kwargs["messages"][0]["content"] if c["type"] == "text"]
+    assert any("지난 기록" in t and "2026-11-01" in t for t in texts)
+
+
+def test_auto_mode_uses_ai_only_with_key(report_dir, monkeypatch):
+    from volleycoach import server
+
+    report, d = report_dir
+    called = []
+    monkeypatch.setattr("volleycoach.coach.coach_feedback",
+                        lambda r, o, past=None: called.append(past) or CoachFeedback.model_validate(SAMPLE))
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    assert server.make_coach(report, d, "auto")["source"] == "template" and not called
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    assert server.make_coach(report, d, "auto", past=[{"date": "x"}])["source"] == "claude"
+    assert called == [[{"date": "x"}]]
+
+
+def test_clean_past_limits_and_types():
+    from volleycoach.server import clean_past
+
+    raw = [{"date": "2026-11-01" * 5, "metrics": [{"key": "k", "value": True}, {"key": "j", "value": 3.5}] + [{}] * 30,
+            "issues": ["a" * 200]}] * 5 + ["junk"]
+    out = clean_past(raw)
+    assert len(out) == 3 and len(out[0]["metrics"]) == 20
+    assert out[0]["metrics"][0]["value"] is None and out[0]["metrics"][1]["value"] == 3.5
+    assert len(out[0]["date"]) <= 20 and len(out[0]["issues"][0]) == 60
+    assert clean_past("nope") == []

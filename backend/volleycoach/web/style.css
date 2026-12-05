@@ -269,3 +269,34 @@ dialog#viewer .close { position: absolute; right: .5rem; top: .5rem; background:
 .badge.b3d { background: #e0ecff; color: #1d4ed8; }
 .badge.jersey { background: #111827; color: #fff; }
 .wide-note { background: #eef4ff; border-radius: 10px; padding: .55rem .75rem; font-size: .9rem; line-height: 1.5; }
+
+/* 내 기록 */
+.records h3 { margin: 1rem 0 .4rem; font-size: 1rem; }
+.rec-filters { display: flex; gap: .8rem; flex-wrap: wrap; }
+.rec-filters select, .records > select { font: inherit; padding: .35rem .5rem; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+.chart-wrap { margin-top: .5rem; }
+.chart { width: 100%; height: auto; display: block; }
+.chart .grid { stroke: var(--line); stroke-width: 1; }
+.chart .tick { fill: var(--muted); font-size: 10.5px; }
+.chart .line { fill: none; stroke: var(--blue); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.chart .pt { stroke: #fff; stroke-width: 2; }
+.chart .pt.good { fill: var(--good); } .chart .pt.ok { fill: var(--ok); } .chart .pt.improve { fill: var(--improve); }
+.chart .hit { fill: transparent; cursor: pointer; }
+.chart .hit:hover { fill: rgba(37, 99, 235, .12); }
+.rec-head { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+.rec-head .grow { flex: 1; }
+.rec-list { list-style: none; padding: 0; margin: .6rem 0; }
+.rec-item { display: flex; gap: .6rem; align-items: center; padding: .55rem 0; border-top: 1px solid var(--line); }
+.rec-item a { color: inherit; text-decoration: none; flex: 1; }
+.rec-check input { width: 1.15rem; height: 1.15rem; vertical-align: middle; }
+.btn.danger { background: var(--improve); }
+.btn:disabled { opacity: .45; cursor: default; }
+.notice { background: #eef4ff; color: var(--navy); padding: .6rem .8rem; border-radius: 10px; }
+.records-link { display: block; text-align: center; margin-top: .6rem; }
+.cmp-pics { display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; }
+.cmp-pics figure { margin: 0; text-align: center; }
+.cmp-pic { width: 100%; border-radius: 10px; background: #0b1324; cursor: zoom-in; min-height: 80px; display: block; }
+.cmp-pics figcaption { font-size: .85rem; color: var(--muted); margin-top: .25rem; }
+.metrics.cmp td, .metrics.cmp th { font-size: .88rem; }
+.summary h2 { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
+.btn.speak { padding: .35rem .7rem; font-size: .85rem; }

@@ -79,7 +79,7 @@ const SPIKE_ORDER = [{ key: "load", label: "도약 준비" }, { key: "takeoff", 
 // 결과의 동작 단계 [키, "1. 이름"] (예전 결과에는 phase_order가 없어 스파이크 순서를 쓴다)
 const phasesOf = (report) => (report.phase_order || SPIKE_ORDER).map((p, i) => [p.key, `${i + 1}. ${p.label}`]);
 const STATUS_TEXT = { good: "좋음", ok: "보통", improve: "개선 필요", unknown: "측정 불가" };
-const KEEP_LOCAL = 30;   // 이 기기에 보관할 결과 수
+const KEEP_LOCAL = 60;   // 이 기기에 보관할 결과 수
 let pollTimer = null;
 let objectUrls = [];
 let session = { needs_code: false, ok: true, max_upload_mb: 200 };
@@ -168,12 +168,14 @@ async function saveLocal(id, body) {
 function route() {
   clearTimeout(pollTimer);
   stopCamera();
+  if ("speechSynthesis" in window) speechSynthesis.cancel();
   window.scrollTo(0, 0);
   objectUrls.forEach((u) => URL.revokeObjectURL(u));
   objectUrls = [];
   const m = location.hash.match(/^#\/job\/([0-9a-f]{32})$/);
   if (m) return showJob(m[1]).catch(handleError);    // 이 기기에 저장된 결과는 코드 없이도 열림
   if (location.hash === "#/coach") return showCoach().catch(handleError);
+  if (location.hash === "#/records") return showRecords().catch(handleError);
   if (location.hash === "#/camera" && (!session.needs_code || session.ok)) return showCamera().catch(handleError);
   const sh = location.hash.match(/^#\/s\/([A-Za-z0-9_-]{20,40})$/);
   if (sh) return showShared(sh[1]).catch(handleError);       // 공유 링크는 접속 코드 없이 열림
@@ -527,6 +529,21 @@ async function cutInBrowser(file, start, len) {
   return new File(parts, `clip.${type.endsWith("mp4") ? "mp4" : "webm"}`, { type });
 }
 
+// 같은 선수·같은 기술의 지난 기록 요약(최근 3개): AI 코치가 성장·반복 과제를 말할 때 쓴다
+async function pastSummary(skill) {
+  const player = currentPlayer();
+  const list = history().filter((h) => (h.player || "") === player && (h.skill || "spike") === skill).slice(0, 3);
+  const out = [];
+  for (const h of list) {
+    const d = await localGet(h.id);
+    if (!d?.report) continue;
+    out.push({ date: new Date(h.at).toISOString().slice(0, 10),
+      metrics: (d.report.metrics || []).map(({ key, name, value, unit, status }) => ({ key, name, value, unit, status })),
+      issues: (d.coach?.improvements || []).map((i) => i.title) });
+  }
+  return out;
+}
+
 async function send(file, start, sourceStart = 0) {
   const limit = session.max_upload_mb || 200;
   if (file.size > limit * 1024 * 1024) return showError(`영상이 너무 커요. ${limit}MB 이하로 올려 주세요.`);
@@ -535,7 +552,8 @@ async function send(file, start, sourceStart = 0) {
     // 큰 영상도 올라가도록 4MB씩 나눠 보내고, 끊기면 받은 곳부터 이어서 보낸다
     let { res, body } = await api("api/uploads", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ filename: file.name || "video.mp4", size: file.size, skill: currentSkill(), start_sec: start, source_start: sourceStart, number: currentJersey() }),
+      body: JSON.stringify({ filename: file.name || "video.mp4", size: file.size, skill: currentSkill(), start_sec: start, source_start: sourceStart, number: currentJersey(),
+        past: await pastSummary(currentSkill()).catch(() => []) }),
     });
     if (!res.ok) return showError(body.error || "업로드를 시작하지 못했어요.");
     const id = body.upload_id, chunk = body.chunk_size;
@@ -914,6 +932,28 @@ function renderMotion(report, coach, src, serverSrc) {
     caption);
 }
 
+// 🔊 코칭 듣기: 휴대폰·PC에 들어 있는 음성으로 총평·고칠 점·다음 연습을 읽어 준다(무료, 인터넷 불필요)
+function speakButton(coach) {
+  if (!("speechSynthesis" in window)) return null;
+  const text = [coach.summary,
+    ...(coach.improvements || []).slice(0, 3).map((imp, i) => `${i + 1}번째 고칠 점, ${imp.title}. ${imp.how_to_fix}`),
+    coach.focus_next_session ? `다음 연습에서는 ${coach.focus_next_session}` : ""]
+    .filter(Boolean).join(" ").replace(/[()[\]→·*#]/g, " ");
+  const btn = el("button", { class: "btn ghost speak", type: "button", "aria-label": "코칭 듣기" }, "🔊 듣기");
+  btn.addEventListener("click", () => {
+    const sy = window.speechSynthesis;
+    if (sy.speaking) { sy.cancel(); btn.textContent = "🔊 듣기"; return; }
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = "ko-KR"; u.rate = 1.0;
+    const ko = sy.getVoices().find((v) => v.lang?.startsWith("ko"));
+    if (ko) u.voice = ko;
+    u.onend = u.onerror = () => { btn.textContent = "🔊 듣기"; };
+    btn.textContent = "⏹ 멈추기";
+    sy.speak(u);
+  });
+  return btn;
+}
+
 function formatValue(m) {
   const v = Number(m.value);
   if (m.unit.startsWith("°")) return `${Math.round(v)}°`;
@@ -1045,7 +1085,7 @@ function renderResult(id, data, stored = false, shared = null) {
           `${report.guess.name}(으)로 다시 분석`),
         el("button", { class: "btn ghost", type: "button", onclick: (e) => e.currentTarget.closest(".guess").remove() }, "이대로 볼게요"))) : null,
     el("section", { class: "card summary" },
-      el("h2", {}, "코치 총평"),
+      el("h2", {}, "코치 총평", speakButton(coach)),
       el("p", {}, coach.summary),
       el("div", { class: "meta" }, el("b", {}, report.skill_name || skillOf(report.skill).name), skillOf(report.skill).arms ? "" : ` · 때리는 팔: ${arm}`, contactT != null ? ` · ${(report.phase_order || []).find((p) => p.key === "contact")?.label || "타점"} ${contactT}초` : "",
         report.clip_start ? ` · 원본 ${fmtTime(report.clip_start)}부터 (시각은 이 구간 기준)` : "",
@@ -1207,6 +1247,189 @@ async function renderGrowth(id, data) {
       " — 이 훈련을 1~2주 꾸준히 해 보세요.") : null,
     !better.length && !worse.length && !fixed.length && !repeat.length ? el("p", {}, "지난번과 비슷한 수준이에요. 위의 훈련을 꾸준히 이어 가세요.") : null,
   ].filter(Boolean));
+}
+
+// ---------- 내 기록(#/records): 선수·기술별 기록, 지표 추이 그래프, 두 기록 비교, 골라서 지우기 ----------
+const fmtDate = (t) => new Date(t).toLocaleDateString("ko-KR", { year: "2-digit", month: "numeric", day: "numeric" });
+
+async function showRecords(msg) {
+  const list = history();
+  if (!list.length) {
+    return app.replaceChildren(el("section", { class: "card" }, el("h2", {}, "📈 내 기록"),
+      el("p", { class: "muted" }, "아직 이 기기에 저장된 분석이 없어요. 영상을 분석하면 여기에 쌓여요."),
+      el("a", { class: "btn", href: "#/" }, "영상 올리러 가기")));
+  }
+  const players = [...new Set(list.map((h) => h.player || ""))];
+  const skills = [...new Set(list.map((h) => h.skill || "spike"))];
+  const st = showRecords.state ||= { player: players[0], skill: skills[0], metric: null, picked: new Set() };
+  if (!players.includes(st.player)) st.player = players[0];
+  if (!skills.includes(st.skill)) st.skill = skills[0];
+  const rows = list.filter((h) => (h.player || "") === st.player && (h.skill || "spike") === st.skill).sort((a, b) => a.at - b.at);
+  const data = (await Promise.all(rows.map((h) => localGet(h.id)))).map((d, i) => ({ h: rows[i], d }));
+  const rerender = () => showRecords().catch(handleError);
+
+  const playerSel = el("select", { onchange: (e) => { st.player = e.target.value; st.metric = null; st.picked.clear(); rerender(); } },
+    players.map((p) => el("option", { value: p, selected: p === st.player }, p || "(이름 없음)")));
+  const skillSel = el("select", { onchange: (e) => { st.skill = e.target.value; st.metric = null; st.picked.clear(); rerender(); } },
+    skills.map((k) => el("option", { value: k, selected: k === st.skill }, skillOf(k).name)));
+
+  // 그래프: 숫자로 잰 항목 하나를 골라 날짜별로
+  const series = {};
+  for (const { h, d } of data) {
+    for (const m of d?.report?.metrics || []) {
+      if (m.value === null || m.status === "unknown" || !isFinite(Number(m.value))) continue;
+      (series[m.key] ||= { name: m.name, unit: m.unit, m, pts: [] }).pts.push({ at: h.at, v: Number(m.value), m, id: h.id });
+    }
+  }
+  const keys = Object.keys(series);
+  if (!keys.includes(st.metric)) st.metric = keys.find((k) => series[k].pts.length >= 2) || keys[0] || null;
+  const metricSel = keys.length ? el("select", { onchange: (e) => { st.metric = e.target.value; rerender(); } },
+    keys.map((k) => el("option", { value: k, selected: k === st.metric }, `${series[k].name} (${series[k].pts.length}회)`))) : null;
+  const chart = st.metric ? lineChart(series[st.metric]) : el("p", { class: "muted" }, "숫자로 잰 항목이 아직 없어요.");
+
+  // 목록: 체크해서 비교·삭제
+  const count = el("span", { class: "muted small" });
+  const delBtn = el("button", { class: "btn danger", type: "button" }, "선택 삭제");
+  const cmpBtn = el("button", { class: "btn ghost", type: "button" }, "두 기록 비교");
+  const sync = () => {
+    count.textContent = st.picked.size ? `${st.picked.size}개 선택` : "";
+    delBtn.disabled = !st.picked.size;
+    cmpBtn.disabled = st.picked.size !== 2;
+  };
+  const items = [...data].reverse().map(({ h, d }) => {
+    const box = el("input", { type: "checkbox", checked: st.picked.has(h.id),
+      onchange: (e) => { e.target.checked ? st.picked.add(h.id) : st.picked.delete(h.id); sync(); } });
+    const issues = (d?.coach?.improvements || []).map((i) => i.title).slice(0, 2).join(", ");
+    return el("li", { class: "rec-item" },
+      el("label", { class: "rec-check" }, box),
+      el("a", { href: `#/job/${h.id}` },
+        el("b", {}, new Date(h.at).toLocaleString("ko-KR", { dateStyle: "short", timeStyle: "short" })),
+        el("span", { class: "muted small" }, d ? (issues ? ` · 과제: ${issues}` : " · 개선점 없음") : " · 이 기기에 결과가 없어요(서버에서 열기)")));
+  });
+  const allBox = el("input", { type: "checkbox", onchange: (e) => {
+    rows.forEach((h) => (e.target.checked ? st.picked.add(h.id) : st.picked.delete(h.id)));
+    rerender();
+  } });
+  delBtn.addEventListener("click", async () => {
+    const ids = [...st.picked];
+    if (!confirm(`선택한 기록 ${ids.length}개를 지울까요?\n이 기기와 서버에 저장된 결과·사진이 모두 지워지고 되돌릴 수 없어요.`)) return;
+    delBtn.disabled = true;
+    let serverFail = 0;
+    for (const id of ids) {
+      forget(id);
+      try {
+        const r = await fetch(`api/jobs/${id}`, { method: "DELETE", credentials: "same-origin" });
+        if (!r.ok && r.status !== 404) serverFail++;
+      } catch { serverFail++; }
+    }
+    st.picked.clear();
+    showRecords(serverFail ? `이 기기에서는 지웠어요. 서버 사본 ${serverFail}개는 지우지 못했어요(접속 코드가 필요하거나 분석 중이에요). 서버 사본은 보관 기간이 지나면 자동으로 지워져요.`
+      : `${ids.length}개를 지웠어요.`).catch(handleError);
+  });
+  cmpBtn.addEventListener("click", () => {
+    const two = data.filter(({ h }) => st.picked.has(h.id));
+    document.getElementById("compare").replaceChildren(...compareView(two));
+    document.getElementById("compare").hidden = false;
+    document.getElementById("compare").scrollIntoView({ behavior: "smooth", block: "start" });
+  });
+  sync();
+
+  app.replaceChildren(
+    el("section", { class: "card records" },
+      el("h2", {}, "📈 내 기록"),
+      msg ? el("p", { class: "notice" }, msg) : null,
+      el("div", { class: "rec-filters" }, el("label", {}, "선수 ", playerSel), el("label", {}, "기술 ", skillSel)),
+      el("p", { class: "muted small" }, "이 기기에 저장된 기록이에요(최근 ", KEEP_LOCAL, "개). 다른 폰·PC의 기록은 따로 저장돼요."),
+      el("h3", {}, "항목별 변화"),
+      metricSel, chart),
+    el("section", { class: "card records" },
+      el("div", { class: "rec-head" },
+        el("label", { class: "rec-check" }, allBox, " 전체"), count,
+        el("span", { class: "grow" }), cmpBtn, delBtn),
+      el("ul", { class: "rec-list" }, items),
+      el("p", { class: "muted small" }, "두 개를 고르면 나란히 비교할 수 있어요.")),
+    el("section", { class: "card records", id: "compare", hidden: true }),
+    el("p", { class: "center" }, el("a", { href: "#/" }, "← 처음으로")));
+}
+
+// 한 항목의 날짜별 값: 선 하나 + 점(평가 색), 점을 누르거나 올리면 값이 보이고 표로도 볼 수 있다
+function lineChart(s) {
+  const W = 360, H = 200, L = 40, R = 26, T = 12, B = 30;
+  const pts = s.pts;
+  const vs = pts.map((p) => p.v);
+  let lo = Math.min(...vs), hi = Math.max(...vs);
+  if (hi - lo < 1e-6) { lo -= 1; hi += 1; }
+  const pad = (hi - lo) * 0.15; lo -= pad; hi += pad;
+  const x = (i) => pts.length === 1 ? (L + W - R) / 2 : L + (i * (W - L - R)) / (pts.length - 1);
+  const y = (v) => T + ((hi - v) * (H - T - B)) / (hi - lo);
+  const NS = "http://www.w3.org/2000/svg";
+  const svg = (tag, attrs = {}, ...kids) => {
+    const n = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+    kids.forEach((k) => n.append(k));
+    return n;
+  };
+  const fmt = (v) => formatValue({ ...s.m, value: v });
+  const g = svg("svg", { viewBox: `0 0 ${W} ${H}`, class: "chart", role: "img", "aria-label": `${s.name} 변화` });
+  for (const t of [0, 0.5, 1]) {
+    const v = lo + pad + t * (hi - lo - 2 * pad);
+    g.append(svg("line", { x1: L, x2: W - R, y1: y(v), y2: y(v), class: "grid" }),
+      svg("text", { x: L - 6, y: y(v) + 4, class: "tick", "text-anchor": "end" }, fmt(v).replace(/ .*/, "")));
+  }
+  if (pts.length > 1) g.append(svg("polyline", { points: pts.map((p, i) => `${x(i)},${y(p.v)}`).join(" "), class: "line" }));
+  pts.forEach((p, i) => {
+    const label = `${fmtDate(p.at)} · ${fmt(p.v)} · ${STATUS_TEXT[p.m.status] || ""}`;
+    const dot = svg("circle", { cx: x(i), cy: y(p.v), r: 5, class: `pt ${p.m.status}` });
+    const hit = svg("circle", { cx: x(i), cy: y(p.v), r: 16, class: "hit" }, svg("title", {}, label));
+    g.append(dot, hit);
+    if (i === 0 || i === pts.length - 1 || pts.length <= 4)
+      g.append(svg("text", { x: x(i), y: H - 10, class: "tick",
+        "text-anchor": pts.length > 1 && i === 0 ? "start" : pts.length > 1 && i === pts.length - 1 ? "end" : "middle" }, fmtDate(p.at)));
+  });
+  const last = pts[pts.length - 1], first = pts[0];
+  const diff = pts.length > 1 ? last.v - first.v : null;
+  return el("div", { class: "chart-wrap" }, g,
+    el("p", { class: "muted small" },
+      `기준: ${s.m.reference || "-"}. 점 색: `, el("span", { class: "dot good" }), "좋음 ", el("span", { class: "dot ok" }), "보통 ",
+      el("span", { class: "dot improve" }), "개선 필요",
+      diff !== null ? ` · 처음(${fmtDate(first.at)})보다 ${diff > 0 ? "+" : ""}${Number(diff.toFixed(2))}` : ""),
+    el("details", {}, el("summary", {}, "표로 보기"),
+      el("table", { class: "metrics" }, el("tbody", {}, pts.map((p) =>
+        el("tr", {}, el("th", {}, fmtDate(p.at)), el("td", { class: "val" }, fmt(p.v)), el("td", { class: "muted small" }, STATUS_TEXT[p.m.status] || "")))))));
+}
+
+// 두 기록 나란히: 타점(또는 핵심) 장면 사진과 항목별 값
+function compareView(two) {
+  two.sort((a, b) => a.h.at - b.h.at);
+  const [A, B] = two;
+  const pic = ({ d }) => {
+    const r = d?.report;
+    const key = (r?.phase_order || []).map((p) => p.key).find((k) => k === "contact") || r?.phase_order?.[0]?.key || "contact";
+    const blob = d?.images?.[r?.images?.[key]];
+    if (!blob) return el("div", { class: "cmp-pic muted small" }, "사진 없음");
+    const url = URL.createObjectURL(blob); objectUrls.push(url);
+    return el("img", { class: "cmp-pic", src: url, alt: "핵심 장면", onclick: () => openViewer(url, "핵심 장면") });
+  };
+  const mA = Object.fromEntries((A.d?.report?.metrics || []).map((m) => [m.key, m]));
+  const mB = Object.fromEntries((B.d?.report?.metrics || []).map((m) => [m.key, m]));
+  const keys = [...new Set([...Object.keys(mA), ...Object.keys(mB)])];
+  const cell = (m) => !m || m.value === null || m.status === "unknown" ? el("td", { class: "val" }, "–")
+    : el("td", { class: "val" }, el("span", { class: `dot ${m.status}`, title: STATUS_TEXT[m.status] }), formatValue(m));
+  const trend = (a, b) => {
+    if (!a || !b || !(a.status in RANK) || !(b.status in RANK)) return el("td", {}, "");
+    const d = RANK[b.status] - RANK[a.status];
+    return el("td", {}, d > 0 ? "✅ 좋아짐" : d < 0 ? "⚠ 나빠짐" : "–");
+  };
+  return [
+    el("h3", {}, "두 기록 비교"),
+    el("div", { class: "cmp-pics" },
+      el("figure", {}, pic(A), el("figcaption", {}, fmtDate(A.h.at), " (이전)")),
+      el("figure", {}, pic(B), el("figcaption", {}, fmtDate(B.h.at), " (최근)"))),
+    el("table", { class: "metrics cmp" },
+      el("thead", {}, el("tr", {}, el("th", {}, "항목"), el("th", {}, fmtDate(A.h.at)), el("th", {}, fmtDate(B.h.at)), el("th", {}, ""))),
+      el("tbody", {}, keys.map((k) => el("tr", {}, el("th", {}, (mA[k] || mB[k]).name), cell(mA[k]), cell(mB[k]), trend(mA[k], mB[k]))))),
+    el("p", { class: "muted small" }, "촬영 각도·거리가 다르면 값이 달라질 수 있어요. 같은 자리에서 찍을수록 정확하게 비교돼요."),
+  ];
 }
 
 // ---------- 코치 화면(#/coach): 전문 코멘트·추천 영상 입력, 사용자 평가 보기 ----------

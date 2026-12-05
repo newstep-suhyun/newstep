@@ -474,3 +474,19 @@ def test_upload_jersey_number_passed_to_finder(client, monkeypatch):
     job = client.post(f"/api/uploads/{uid}/complete").json()["job_id"]
     wait(client, job)
     assert seen == ["7"]
+
+
+def test_delete_job_removes_everything(tmp_path, monkeypatch):
+    """기록 지우기: 결과·영상·공유 링크가 모두 사라지고, 코드 없는 사람은 지울 수 없다."""
+    use_fakes(monkeypatch)
+    c = TestClient(server.create_app(data_dir=tmp_path, access_code="abc"))
+    c.post("/api/login", json={"code": "abc"})
+    job = c.post("/api/analyze", files={"video": ("s.mp4", b"v", "video/mp4")}).json()["job_id"]
+    wait(c, job)
+    tok = c.post(f"/api/jobs/{job}/share").json()["token"]
+    assert TestClient(c.app).delete(f"/api/jobs/{job}").status_code == 401
+    assert c.delete(f"/api/jobs/{job}").json()["ok"]
+    assert not (tmp_path / "jobs" / job).exists()
+    assert c.get(f"/api/jobs/{job}").status_code == 404
+    assert c.get(f"/api/shared/{tok}").status_code == 404
+    assert c.delete(f"/api/jobs/{job}").status_code == 404

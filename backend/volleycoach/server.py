@@ -151,7 +151,7 @@ class Jobs:
             report["clip_start"] = start
             (out / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
         self.write(job_id, stage="코치 피드백 작성 중", progress=0.97)
-        coach = make_coach(report, out, self.coach)
+        coach = make_coach(report, out, self.coach, past=(self.read(job_id) or {}).get("past"))
         (out / "coach.json").write_text(json.dumps(coach, ensure_ascii=False, indent=2), encoding="utf-8")
         self.save_to_archive(job_id, out)
         self.write(job_id, state="done", stage="완료", progress=1.0, precise=precise, finished=time.time())
@@ -234,17 +234,38 @@ class Jobs:
                 (d / "out" / "detections.pkl").unlink(missing_ok=True)
 
 
-def make_coach(report: dict, out_dir: Path, mode: str) -> dict:
-    if mode == "claude":
+def make_coach(report: dict, out_dir: Path, mode: str, past: list | None = None) -> dict:
+    """코칭 문장 만들기. mode: claude / template / auto(ANTHROPIC_API_KEY가 있으면 AI 코치, 없으면 무료 템플릿).
+    past: 같은 선수·기술의 지난 기록 요약(사용자 기기에서 보냄). AI 코치가 성장·반복 과제를 말할 때 쓴다."""
+    if mode == "claude" or (mode == "auto" and os.environ.get("ANTHROPIC_API_KEY")):
         try:
             from .coach import coach_feedback
 
-            return coach_feedback(report, out_dir).model_dump() | {"source": "claude"}
+            return coach_feedback(report, out_dir, past=past).model_dump() | {"source": "claude"}
         except Exception:
             traceback.print_exc()   # AI 코치 실패 시 무료 템플릿으로 대신
     from .template_coach import template_feedback
 
     return template_feedback(report).model_dump() | {"source": "template"}
+
+
+def clean_past(past) -> list[dict]:
+    """사용자 기기에서 온 지난 기록 요약을 안전한 크기·형식으로 다듬는다(최대 3개)."""
+    out = []
+    for p in (past if isinstance(past, list) else [])[:3]:
+        if not isinstance(p, dict):
+            continue
+        metrics = []
+        for m in (p.get("metrics") or [])[:20]:
+            if not isinstance(m, dict):
+                continue
+            v = m.get("value")
+            metrics.append({"key": str(m.get("key", ""))[:40], "name": str(m.get("name", ""))[:40],
+                            "value": v if isinstance(v, (int, float)) and not isinstance(v, bool) else None,
+                            "unit": str(m.get("unit", ""))[:20], "status": str(m.get("status", ""))[:12]})
+        issues = [str(t)[:60] for t in (p.get("issues") or [])[:5]]
+        out.append({"date": str(p.get("date", ""))[:20], "metrics": metrics, "issues": issues})
+    return out
 
 
 class AccessGate:
@@ -347,11 +368,12 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
     @app.post("/api/uploads")
     def upload_start(request: Request, filename: str = Body(...), size: int = Body(...),
                      skill: str = Body(DEFAULT_SKILL), start_sec: float = Body(0.0),
-                     source_start: float = Body(0.0), number: str = Body("")):
+                     source_start: float = Body(0.0), number: str = Body(""), past: list = Body([])):
         gate.check(request)
         check_skill(skill)
         if not (0 <= start_sec <= 6 * 3600 and 0 <= source_start <= 6 * 3600):
             raise HTTPException(400, "구간 시작 시각이 올바르지 않습니다.")
+        past = clean_past(past)
         number = (number or "").strip()
         if not re.fullmatch(r"[0-9]{0,2}", number):
             raise HTTPException(400, "등번호는 숫자 1~2자리로 적어 주세요.")
@@ -365,7 +387,7 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
         (jobs.dir(job_id) / "upload.part").touch()
         jobs.write(job_id, state="uploading", size=size, ext=ext, skill=skill, created=time.time(),
                    start_sec=round(start_sec, 2), clip_start=round(start_sec or source_start, 2),
-                   target=(number.lstrip("0") or "0") if number else None)
+                   target=(number.lstrip("0") or "0") if number else None, past=past)
         return {"upload_id": job_id, "chunk_size": 4 * 1024 * 1024}   # Firebase Hosting 경유 시 요청당 60초 제한 → 작은 조각
 
     @app.put("/api/uploads/{job_id}")
@@ -551,6 +573,27 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
         return media_file(job_id, name)
 
     # --- 결과 공유 ---
+    @app.delete("/api/jobs/{job_id}")
+    def delete_job(request: Request, job_id: str):
+        """사용자가 고른 기록 지우기: 서버의 영상·결과·보관본·공유 링크를 모두 지운다."""
+        gate.check(request)
+        check_id(job_id)
+        st = jobs.read(job_id)
+        if st and st.get("state") in ("queued", "running"):
+            raise HTTPException(409, "분석 중인 영상은 끝난 뒤에 지울 수 있어요.")
+        found = False
+        for d in [jobs.dir(job_id), jobs.archive / job_id if jobs.archive else None]:
+            if d and d.exists():
+                shutil.rmtree(d, ignore_errors=True)
+                found = True
+        mine = shares / f"{job_id}.token"
+        if mine.exists():
+            (shares / f"{mine.read_text('utf-8').strip()}.json").unlink(missing_ok=True)
+            mine.unlink()
+        if not found:
+            raise HTTPException(404, "이미 지워졌거나 없는 기록이에요.")
+        return {"ok": True}
+
     @app.post("/api/jobs/{job_id}/share")
     def share(request: Request, job_id: str):
         gate.check(request)
@@ -604,7 +647,8 @@ def main():
     ap = argparse.ArgumentParser(description="newstep 배구 코치 웹 서버")
     ap.add_argument("--host", default="0.0.0.0", help="0.0.0.0이면 같은 Wi-Fi의 휴대폰에서도 접속 가능")
     ap.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8000")))
-    ap.add_argument("--coach", choices=["template", "claude"], default=os.environ.get("VOLLEYCOACH_COACH", "template"))
+    ap.add_argument("--coach", choices=["auto", "template", "claude"], default=os.environ.get("VOLLEYCOACH_COACH", "auto"),
+                    help="auto: ANTHROPIC_API_KEY가 있으면 AI 코치, 없으면 무료 템플릿")
     args = ap.parse_args()
     from .pose import ensure_model
 
