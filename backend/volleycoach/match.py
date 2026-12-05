@@ -219,6 +219,47 @@ def score_rallies(rallies: list[dict], our_side: str, overrides: dict | None = N
 
 # ---------------------------------------------------------------- 4) 장면·모음 영상
 
+def split_rally(result: dict, rally: dict, at: float, new_id: int) -> dict:
+    """랠리를 at초에서 둘로 나눈다. rally는 앞부분(끝을 줄임), 돌려주는 것은 뒷부분(새 랠리).
+
+    뒷부분의 서브는 at 근처에서 시작한 첫 공 비행으로 찾고, 서브 위치가 비슷한 다른 랠리들로 쪽(near/far)을 정한다.
+    공 비행 기록이 없으면 앞 랠리 쪽을 그대로 쓰고 '확인 필요'로 둔다."""
+    end = rally["end"]
+    fl = [f for f in result.get("flights_all") or [] if at - 1.0 <= f[0] < end]
+    before = [f for f in result.get("flights_all") or [] if rally["start"] <= f[0] and f[1] <= at]
+    second = {"id": new_id, "start": round(at, 2), "end": end, "serve_side": rally["serve_side"], "sure": False,
+              "flights": len(fl), "serve_x": None, "serve_y": None, "split": True}
+    if fl:
+        t0, _, x0, y0, _ = fl[0]
+        second.update(start=round(min(at, t0), 2), serve_x=x0, serve_y=y0)
+        known = sorted((abs(r["serve_y"] - y0), r["serve_side"]) for r in result["rallies"]
+                       if r.get("sure") and r.get("serve_y") is not None and r["id"] != rally["id"])[:5]
+        if known:
+            near = sum(1 for _, side in known if side == "near")
+            second["serve_side"] = "near" if near * 2 > len(known) else "far"
+    rally["end"] = round(max(rally["start"] + 0.5, max((f[1] for f in before), default=at - 0.5)), 2)
+    rally["flights"] = max(1, len(before)) if before else rally.get("flights", 1)
+    rally["sure"] = False
+    return second
+
+
+def thumb_at(video_path: str | Path, rally: dict, out_dir: Path) -> None:
+    """새로 생긴 랠리의 사진(rally_N.jpg)."""
+    cap = cv2.VideoCapture(str(video_path))
+    cap.set(cv2.CAP_PROP_POS_MSEC, max(0.0, rally["start"] + 0.3) * 1000)
+    ok, frame = cap.read()
+    cap.release()
+    if not ok:
+        return
+    h, w = frame.shape[:2]
+    sc = 320 / max(h, w)
+    frame = cv2.resize(frame, (int(w * sc), int(h * sc)), interpolation=cv2.INTER_AREA)
+    if rally.get("serve_x") is not None:
+        cv2.circle(frame, (int(rally["serve_x"] * frame.shape[1]), int(rally["serve_y"] * frame.shape[0])), 9, (0, 0, 255), 2)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    cv2.imwrite(str(out_dir / f"rally_{rally['id']}.jpg"), frame, [cv2.IMWRITE_JPEG_QUALITY, 80])
+
+
 def save_thumbs(video_path: str | Path, rallies: list[dict], out_dir: Path) -> None:
     """랠리마다 서브 순간 작은 사진(rally_N.jpg). 랠리 목록에서 고칠 때 보는 용도."""
     cap = cv2.VideoCapture(str(video_path))
@@ -449,6 +490,9 @@ def analyze_match(video_path: str | Path, out_dir: str | Path, settings: dict, o
                     {"serve_x": r["serve"]["x0"], "serve_y": r["serve"]["y0"]} for r in rallies],
         "overrides": {},
         "target": TARGET,
+        # 공 비행 전체(시작, 끝, x, y, 크기): 붙은 랠리를 나눌 때 뒤 랠리의 서브를 다시 찾는 데 쓴다
+        "flights_all": [[round(f["t0"], 2), round(f["t1"], 2), round(f["x0"], 4), round(f["y0"], 4),
+                         round(f["area0"], 6)] for f in scan["flights"]],
     }
     (out_dir / "match.json").write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
     return result

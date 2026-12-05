@@ -213,3 +213,37 @@ def test_big_server_upload_is_shrunk_first(tmp_path, monkeypatch):
     d = tmp_path / "d" / "jobs" / up
     assert calls and calls[0].endswith("input.mov")
     assert [f.name for f in d.glob("input.*")] == ["input.mp4"]
+
+
+def test_split_finds_second_serve_side():
+    res = {"rallies": [{"id": 0, "start": 0, "end": 5, "serve_side": "near", "sure": True, "serve_y": 0.8},
+                       {"id": 1, "start": 10, "end": 70, "serve_side": "near", "sure": True, "serve_y": 0.82},
+                       {"id": 2, "start": 80, "end": 85, "serve_side": "far", "sure": True, "serve_y": 0.3},
+                       {"id": 3, "start": 90, "end": 95, "serve_side": "far", "sure": True, "serve_y": 0.28}],
+           "flights_all": [[10, 11, 0.5, 0.82, 0.01], [12, 20, 0.5, 0.5, 0.01], [40.5, 41.5, 0.5, 0.31, 0.003],
+                           [42, 69, 0.5, 0.5, 0.003]]}
+    r = res["rallies"][1]
+    second = match.split_rally(res, r, 40, 9)
+    assert r["end"] == 20 and second["start"] == 40 and second["end"] == 70
+    assert second["serve_side"] == "far" and second["serve_y"] == 0.31 and not second["sure"]
+
+
+def test_split_and_merge_endpoint(tmp_path, monkeypatch):
+    monkeypatch.setattr(server, "analyze_match", fake_analyze_match)
+    monkeypatch.setattr(server, "match_rerender", fake_rerender)
+    monkeypatch.setattr(server, "thumb_at", lambda v, r, out: None)
+    c = TestClient(server.create_app(data_dir=tmp_path / "d"))
+    up = c.post("/api/uploads", json={"filename": "s.mp4", "size": 10, "kind": "match"}).json()["upload_id"]
+    c.put(f"/api/uploads/{up}?offset=0", content=b"x" * 10)
+    c.post(f"/api/uploads/{up}/complete", json={})
+    wait_done(c, up)                                    # 랠리 0(0~5) 1(10~15) 2(20~25)
+    assert c.post(f"/api/jobs/{up}/rallies", json={"op": "split", "rally": 1, "at": 10.5}).status_code == 400
+    r = c.post(f"/api/jobs/{up}/rallies", json={"op": "split", "rally": 1, "at": 12.5, "overrides": {"0": "them"}})
+    assert r.status_code == 200 and r.json()["rerender"]
+    b = wait_done(c, up)["match"]
+    assert [x["id"] for x in b["rallies"]] == [0, 1, 3, 2] and b["overrides"] == {"0": "them"}
+    assert b["rallies"][2]["start"] == 12.5 and b["rallies"][1]["end"] == 12.0
+    assert c.post(f"/api/jobs/{up}/rallies", json={"op": "merge", "rally": 3}).status_code == 200
+    b = wait_done(c, up)["match"]
+    assert [x["id"] for x in b["rallies"]] == [0, 1, 2] and b["rallies"][1]["end"] == 15
+    assert c.post(f"/api/jobs/{up}/rallies", json={"op": "merge", "rally": 0}).status_code == 400

@@ -29,7 +29,8 @@ from fastapi.staticfiles import StaticFiles
 from .knowledge import REASONS, Knowledge, catalog
 from .pose import cut_clip
 from . import gcs
-from .match import analyze_match, rerender as match_rerender, score_rallies, shrink_source
+from .match import (analyze_match, rerender as match_rerender, score_rallies, shrink_source, split_rally,
+                    thumb_at)
 from .report import analyze_player, find_players
 from .skills import DEFAULT as DEFAULT_SKILL, SKILLS
 
@@ -231,7 +232,45 @@ class Jobs:
         res = json.loads(path.read_text("utf-8"))
         return res if res.get("kind") == "match" else None
 
-    def update_match(self, job_id: str, settings: dict, overrides: dict) -> dict:
+    def edit_rallies(self, job_id: str, op: str, rid: int, at: float | None, settings: dict, overrides: dict) -> dict:
+        """붙은 랠리 나누기(split, at초에서) / 앞 랠리와 합치기(merge). 그다음은 점수 수정과 같다."""
+        st = self.read(job_id) or {}
+        if st.get("state") not in ("done", None):
+            raise HTTPException(409, "아직 분석 중이에요. 끝난 뒤에 고쳐 주세요.")
+        res = self.load_match(job_id)
+        if res is None:
+            raise HTTPException(404, "경기 분석 결과를 찾을 수 없습니다.")
+        rallies = res["rallies"]
+        idx = next((i for i, r in enumerate(rallies) if r["id"] == rid), None)
+        if idx is None:
+            raise HTTPException(404, "랠리를 찾을 수 없어요. 새로고침해 주세요.")
+        r = rallies[idx]
+        ov = dict(overrides)
+        if op == "split":
+            if at is None or not (r["start"] + 1.0 <= at <= r["end"] - 1.0):
+                raise HTTPException(400, "랠리 처음과 끝에서 1초 넘게 떨어진 곳에서 나눠 주세요. 다음 서브 장면에서 멈추고 눌러 주세요.")
+            new_id = max([res.get("next_id", 0)] + [x["id"] + 1 for x in rallies])
+            res["next_id"] = new_id + 1
+            second = split_rally(res, r, at, new_id)
+            rallies.insert(idx + 1, second)
+            ov.pop(str(rid), None)
+            video = next(self.dir(job_id).glob("input.*"), None)
+            if video is not None:
+                thumb_at(video, second, self.dir(job_id) / "out")
+        elif op == "merge":
+            if idx == 0:
+                raise HTTPException(400, "첫 랠리는 앞 랠리가 없어요.")
+            prev = rallies[idx - 1]
+            prev["end"] = max(prev["end"], r["end"])
+            prev["flights"] = prev.get("flights", 0) + r.get("flights", 0)
+            del rallies[idx]
+            ov.pop(str(rid), None)
+            ov.pop(str(prev["id"]), None)
+        else:
+            raise HTTPException(400, "알 수 없는 작업입니다.")
+        return self.update_match(job_id, settings, ov, res=res) | {"op": op}
+
+    def update_match(self, job_id: str, settings: dict, overrides: dict, res: dict | None = None) -> dict:
         """팀 이름·우리 코트·점수 수정을 저장하고, 원본이 남아 있으면 모음 영상을 다시 만든다."""
         st = self.read(job_id) or {}
         if st.get("kind") == "match" and st.get("state") in ("uploading", "queued", "running") \
@@ -241,7 +280,7 @@ class Jobs:
             return {"rerender": False, "pending": True}
         if st.get("state") not in ("done", None):
             raise HTTPException(409, "아직 분석 중이에요. 끝난 뒤에 고쳐 주세요.")
-        res = self.load_match(job_id)
+        res = res if res is not None else self.load_match(job_id)
         if res is None:
             raise HTTPException(404, "경기 분석 결과를 찾을 수 없습니다.")
         ids = {str(r["id"]) for r in res["rallies"]}
@@ -830,17 +869,28 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
         check_id(job_id)
         return media_file(job_id, name, download)
 
-    @app.post("/api/jobs/{job_id}/match")
-    def match_update(request: Request, job_id: str, settings: dict = Body({}), overrides: dict = Body({})):
-        """경기 분석 고치기: 팀 이름·우리 코트·랠리별 득점 팀(us/them) 또는 랠리 아님(skip)."""
-        gate.check(request)
-        check_id(job_id)
+    def clean_overrides(overrides) -> dict:
         clean = {}
         for k, v in (overrides if isinstance(overrides, dict) else {}).items():
             if not re.fullmatch(r"[0-9]{1,4}", str(k)) or v not in ("us", "them", "skip"):
                 raise HTTPException(400, "점수 수정 내용이 올바르지 않습니다.")
             clean[str(k)] = v
-        return jobs.update_match(job_id, clean_match_settings(settings), clean)
+        return clean
+
+    @app.post("/api/jobs/{job_id}/match")
+    def match_update(request: Request, job_id: str, settings: dict = Body({}), overrides: dict = Body({})):
+        """경기 분석 고치기: 팀 이름·우리 코트·랠리별 득점 팀(us/them) 또는 랠리 아님(skip)."""
+        gate.check(request)
+        check_id(job_id)
+        return jobs.update_match(job_id, clean_match_settings(settings), clean_overrides(overrides))
+
+    @app.post("/api/jobs/{job_id}/rallies")
+    def match_rallies(request: Request, job_id: str, op: str = Body(...), rally: int = Body(...),
+                      at: float | None = Body(None), settings: dict = Body({}), overrides: dict = Body({})):
+        """붙은 랠리 나누기(op=split, at=원본 영상 초) / 앞 랠리와 합치기(op=merge). 고치던 점수도 함께 저장."""
+        gate.check(request)
+        check_id(job_id)
+        return jobs.edit_rallies(job_id, op, rally, at, clean_match_settings(settings), clean_overrides(overrides))
 
     # --- 결과 공유 ---
     @app.delete("/api/jobs/{job_id}")

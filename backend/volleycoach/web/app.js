@@ -2098,11 +2098,26 @@ function renderMatch(id, body) {
     return out;
   })();
   const byRally = Object.fromEntries(rallies.map((r) => [r.id, r]));
+  // 랠리 → 모음 영상 속 구간(시간으로 찾는다: 나눈 랠리도 다시 만들기 전 영상에서 볼 수 있게)
   const clipOf = (rid) => {
-    if (!m.highlight) return null;
-    const p = parts.find((q) => q.ids.includes(rid)), r = byRally[rid];
-    if (!p || !r) return null;
-    return { t0: p.at + Math.max(0, r.start - 2.5 - p.a), t1: p.at + Math.min(p.b, r.end + 1.5) - p.a };
+    const r = byRally[rid];
+    if (!m.highlight || !r) return null;
+    const p = parts.find((q) => q.a <= r.start + 0.01 && r.start <= q.b) || parts.find((q) => q.a <= r.end && r.start <= q.b);
+    if (!p) return null;
+    return { t0: p.at + Math.max(0, Math.max(r.start - 2.5, p.a) - p.a), t1: p.at + Math.min(p.b, r.end + 1.5) - p.a };
+  };
+  const origAt = (vt) => {
+    const p = parts.find((q) => vt >= q.at - 0.05 && vt <= q.at + (q.b - q.a) + 0.05);
+    return p ? p.a + (vt - p.at) : null;
+  };
+  const editRallies = async (op, rid, at = null) => {
+    const { res, body: b } = await api(`api/jobs/${id}/rallies`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ op, rally: rid, at, settings, overrides }) });
+    if (!res.ok) return alert(b.error || "고치지 못했어요.");
+    player.close();
+    app.replaceChildren(fromTemplate("tpl-progress"));
+    showJob(id).catch(handleError);
   };
   // 랠리 영상 보기 창: 그 랠리만 재생하고, 보면서 바로 득점 팀을 고른다
   const pv = el("video", { src: m.highlight ? `api/jobs/${id}/media/${m.highlight.file || "highlight.mp4"}` : null,
@@ -2125,6 +2140,18 @@ function renderMatch(id, body) {
         el("button", { type: "button", class: !skip && s?.winner === "us" ? "on us" : "", onclick: () => setWinner(rid, "us") }, `${n.us.slice(0, 6)} 득점`),
         el("button", { type: "button", class: !skip && s?.winner === "them" ? "on them" : "", onclick: () => setWinner(rid, "them") }, `${n.them.slice(0, 6)} 득점`),
         el("button", { type: "button", class: skip ? "on" : "", onclick: () => setWinner(rid, "skip") }, "랠리 아님")),
+      el("div", { class: "pnav" },
+        el("button", { type: "button", class: "btn ghost small", onclick: () => {
+          const at = origAt(pv.currentTime), r = byRally[rid];
+          if (at === null || at < r.start + 1 || at > r.end - 1) {
+            return alert("나눌 곳에서 영상을 멈춰 주세요. 뒤 랠리의 서브를 넣는 순간이 좋아요(랠리 처음·끝 1초 안은 안 돼요).");
+          }
+          if (confirm(`원본 ${fmtClock(at)}에서 나눌까요? 이 장면부터 새 랠리가 돼요.`)) editRallies("split", rid, Math.round(at * 100) / 100);
+        } }, "✂️ 여기서 나누기"),
+        rallies[0]?.id !== rid ? el("button", { type: "button", class: "btn ghost small", onclick: () => {
+          if (confirm("이 랠리를 앞 랠리와 하나로 합칠까요?")) editRallies("merge", rid);
+        } }, "⤒ 앞 랠리와 합치기") : null),
+      el("p", { class: "muted small" }, "랠리 두 개가 붙어 있으면 뒤 랠리의 서브 장면에서 멈추고 '여기서 나누기'를 눌러 주세요. 하나가 둘로 잘렸으면 뒤쪽에서 '앞 랠리와 합치기'."),
       el("div", { class: "pnav" },
         el("button", { type: "button", class: "btn ghost small", disabled: i <= 0, onclick: () => playRally(ids[i - 1]) }, "◀ 이전"),
         el("button", { type: "button", class: "btn ghost small", onclick: () => playRally(rid) }, "↺ 다시"),

@@ -366,3 +366,4 @@ dialog.rally-player .pinfo p { margin: 0; }
 dialog.rally-player .seg button { font-size: .92rem; padding: .45rem .75rem; }
 dialog.rally-player .pnav { display: flex; gap: .4rem; }
 dialog.rally-player .pnav .btn { color: #fff; border-color: rgba(255,255,255,.5); flex: 1; }
+dialog.rally-player .pinfo .muted { color: #b8c0d0; }
