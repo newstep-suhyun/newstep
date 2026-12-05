@@ -48,3 +48,14 @@ def test_hi_frames_keep_full_resolution(tmp_path):
     assert len(hi) == len(lo) and hi.w == 1920 and abs(hi.scale - 2.0) < 1e-6
     assert hi.get(5).shape == (1080, 1920, 3)
     assert isinstance(hi.data[0], bytes) and len(hi.data[0]) < 1920 * 1080       # JPEG로 압축해 보관
+
+
+def test_guide_box_interpolates_and_picks_tapped_track():
+    from volleycoach.wide import guide_box, pick_guide
+
+    a = {0: [0, 0, 10, 20], 6: [6, 0, 10, 20]}
+    b = {0: [50, 0, 10, 20], 6: [50, 0, 10, 20]}
+    assert list(guide_box(a, 3, 2.0)) == [6, 0, 20, 40]
+    assert guide_box(a, 7, 1.0) is None
+    assert pick_guide([a, b], 3, (8, 10)) is a and pick_guide([a, b], 3, (55, 10)) is b
+    assert pick_guide([a, b], 3, (30, 10)) is None

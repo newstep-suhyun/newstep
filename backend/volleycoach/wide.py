@@ -247,13 +247,47 @@ def _hist(img, box):
     return cv2.normalize(hist, hist).flatten()
 
 
+def guide_box(guide: dict | None, i: int, scale: float, max_gap: int = 12):
+    """후보 찾기 때 이어 둔 사람 상자 경로(축소 좌표, 듬성듬성)에서 프레임 i의 상자(고해상도 좌표)를 보간."""
+    if not guide:
+        return None
+    fr = sorted(guide)
+    if i < fr[0] or i > fr[-1]:
+        return None
+    k = int(np.searchsorted(fr, i))
+    if fr[k] == i:
+        return np.array(guide[i][:4], float) * scale
+    a, b = fr[k - 1], fr[k]
+    if b - a > max_gap:
+        return None
+    t = (i - a) / (b - a)
+    return ((1 - t) * np.array(guide[a][:4], float) + t * np.array(guide[b][:4], float)) * scale
+
+
+def pick_guide(tracks: list[dict], frame: int, xy: tuple[float, float]) -> dict | None:
+    """누른 위치(축소 좌표)를 품은 사람 경로. 없으면 None."""
+    best = None
+    for tr in tracks:
+        g = guide_box(tr, frame, 1.0, max_gap=30)
+        if g is None:
+            continue
+        cx, cy = g[0] + g[2] / 2, g[1] + g[3] / 2
+        if abs(xy[0] - cx) <= 0.6 * g[2] and abs(xy[1] - cy) <= 0.6 * g[3]:
+            d = np.hypot(xy[0] - cx, xy[1] - cy) / g[3]
+            if best is None or d < best[0]:
+                best = (d, tr)
+    return best[1] if best else None
+
+
 def track_wide(hi: HiFrames, fps: float, start: int, xy: tuple[float, float], precise: bool = False,
-               on_progress=None, window: float = 3.0) -> dict:
+               on_progress=None, window: float = 3.0, guide: dict | None = None) -> dict:
     """누른 위치(축소 좌표)의 선수를 고해상도에서 앞뒤 window초 따라가며 자세(2D·3D)를 인식한다.
 
     프레임마다: 예상 위치 주변에서 사람 상자를 찾고(못 찾으면 예상 위치 그대로), 그 주변을 잘라 자세를 인식한다.
     위치는 자세(어깨·엉덩이 중심)로 갱신한다. 점프 중 팔을 들거나 흐려서 상자를 놓쳐도 자세로 이어 갈 수 있다.
     돌려주는 후보(dict)는 track_from_point와 같은 형식이고, 3D 좌표(world: 프레임→(33,3))가 더 붙는다.
+    guide: 후보 찾기 때 이어 둔 이 선수의 상자 경로(축소 좌표). 있으면 그 경로에서 옆으로 벗어난 사람은
+    고르지 않는다(같은 색 유니폼 선수와 겹쳤다 떨어질 때 다른 선수로 넘어가지 않게).
     """
     import mediapipe as mp
     from mediapipe.tasks.python import BaseOptions, vision
@@ -291,7 +325,11 @@ def track_wide(hi: HiFrames, fps: float, start: int, xy: tuple[float, float], pr
     total = hi_i - lo_i + 1
 
     with vision.PoseLandmarker.create_from_options(opts) as lm:
-        def pose_in(frame, c, side, expect, tall):
+        def off_guide(x, g, tall):
+            """몸 중심 x가 경로 상자에서 옆으로 벗어났나(겹쳐 있는 동안은 구분이 안 되니 가로만 본다)."""
+            return g is not None and abs(x - (g[0] + g[2] / 2)) > max(0.5 * g[2], 0.2 * tall)
+
+        def pose_in(frame, c, side, expect, tall, g=None):
             """c 중심 side 크기로 잘라 자세 인식 → 예상 몸 중심(expect)에 가장 가까운 사람."""
             side = int(np.clip(side, 64, min(hi.h, hi.w)))
             x0 = int(np.clip(c[0] - side / 2, 0, hi.w - side))
@@ -305,7 +343,10 @@ def track_wide(hi: HiFrames, fps: float, start: int, xy: tuple[float, float], pr
             best = None
             for L2, L3 in zip(r.pose_landmarks or [], r.pose_world_landmarks or []):
                 q = np.array([(p.x * side + x0, p.y * side + y0) for p in L2])
-                d = float(np.linalg.norm(q[core_ids].mean(0) - expect) / tall)
+                cq = q[core_ids].mean(0)
+                d = float(np.linalg.norm(cq - expect) / tall)
+                if off_guide(cq[0], g, tall):
+                    continue
                 if d < 0.5 and (best is None or d < best[0]):
                     best = (d, q, np.array([p.visibility or 0.0 for p in L2]), np.array([(p.x, p.y, p.z) for p in L3]))
             return best
@@ -318,6 +359,10 @@ def track_wide(hi: HiFrames, fps: float, start: int, xy: tuple[float, float], pr
             while lo_i <= i <= hi_i and hi.has(i) and misses <= int(0.5 * fps):
                 frame = hi.get(i)
                 pred = core + vel
+                g = guide_box(guide, i, hi.scale)
+                if g is not None and off_guide(pred[0], g, tall):     # 예상이 경로에서 벗어났으면 경로 쪽으로 되돌린다
+                    pred = np.array([g[0] + g[2] / 2, pred[1]])
+                    vel = np.zeros(2)
                 # 1) 예상 위치 주변 사람 상자
                 sd = int(np.clip(3.0 * tall, 0.2 * min(hi.h, hi.w), min(hi.h, hi.w)))
                 x0 = int(np.clip(pred[0] - sd / 2, 0, hi.w - sd))
@@ -325,6 +370,8 @@ def track_wide(hi: HiFrames, fps: float, start: int, xy: tuple[float, float], pr
                 bbest = None
                 for b in _detect(det, frame[y0:y0 + sd, x0:x0 + sd], x0, y0):
                     cb = np.array([b[0] + b[2] / 2, b[1] + b[3] * 0.45])
+                    if off_guide(cb[0], g, tall):
+                        continue
                     grow = abs(np.log(b[3] / tall))
                     hb = _hist(frame, b)
                     color = cv2.compareHist(ref, hb, cv2.HISTCMP_BHATTACHARYYA) if ref is not None and hb is not None else 0.3
@@ -341,7 +388,7 @@ def track_wide(hi: HiFrames, fps: float, start: int, xy: tuple[float, float], pr
                           (pred, 2.6 * tall)]
                 got = None
                 for c_try, side_try in tries:
-                    got = pose_in(frame, c_try, side_try, pred, tall)
+                    got = pose_in(frame, c_try, side_try, pred, tall, g)
                     if got:
                         break
                 if got:

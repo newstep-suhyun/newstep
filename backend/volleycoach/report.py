@@ -80,7 +80,7 @@ def find_players(video_path: str | Path, out_dir: str | Path, on_progress=None, 
         wcands, hi, touches = wide_candidates(video_path, frames, fps, on_progress=lambda r: progress(
             "풀샷 영상: 고해상도로 선수 찾는 중", 0.83 + 0.1 * r), target=target)
         wide = [{"frame": c["frame"], "x": (c["box"][0] + c["box"][2] / 2) / w,
-                 "y": (c["box"][1] + c["box"][3] / 2) / h} for c in wcands]
+                 "y": (c["box"][1] + c["box"][3] / 2) / h, "track": c.get("track")} for c in wcands]
         info = save_wide_candidates(frames, hi, wcands, fps, out_dir)
         del hi
     with (out_dir / "detections.pkl").open("wb") as f:
@@ -329,21 +329,25 @@ def _refine(video_path, cache: _Cache, who, seq30, fps: float, step: int, w: int
 
 def _wide_player(video_path, out_dir: Path, saved: dict, choice: int, point, skill: str, progress, cache=None) -> dict:
     """풀샷 영상: 고른 후보(또는 누른 위치)의 선수를 고해상도로 따라가 분석한다(항상 고정밀 모델)."""
-    from .wide import HiFrames, track_wide, world_for
+    from .wide import HiFrames, pick_guide, track_wide, world_for
 
     fps, (w, h) = saved["fps"], saved["size"]
+    guide = None
     if point is None:
         if not 0 <= choice < len(saved["wide"]):
             raise ValueError("선택한 선수를 찾을 수 없습니다. 다시 올려 주세요.")
         c = saved["wide"][choice]
-        point = (c["frame"], c["x"], c["y"])
+        point, guide = (c["frame"], c["x"], c["y"]), c.get("track")
+    else:                                      # 직접 누른 선수: 누른 곳을 품은 사람 경로가 있으면 그걸 길잡이로
+        guide = pick_guide([c.get("track") for c in saved["wide"] if c.get("track")], int(point[0]),
+                           (point[1] * w, point[2] * h))
     stage = "풀샷 영상: 고해상도로 선수 따라가는 중"
     progress(stage, 0.86)
     f, x, y = point
     span = int(3.2 * fps)                      # 따라가는 범위(앞뒤 3초)만 고해상도로 들고 있는다
     hi = HiFrames(video_path, (h, w), keep=lambda i: abs(i - int(f)) <= span)
-    who = ("wide", int(f), round(float(x), 4), round(float(y), 4))
-    make = lambda: track_wide(hi, fps, int(f), (x * w, y * h), precise=True,  # noqa: E731
+    who = ("wide2", int(f), round(float(x), 4), round(float(y), 4))
+    make = lambda: track_wide(hi, fps, int(f), (x * w, y * h), precise=True, guide=guide,  # noqa: E731
                               on_progress=lambda r: progress(stage, 0.86 + 0.08 * r))
     cand = cache.get(who, make) if cache is not None else make()
     seq = sequence_for(cand, fps, w, h, "풀샷 영상에서 고른 선수를 확대해 분석했습니다", skill=skill)
