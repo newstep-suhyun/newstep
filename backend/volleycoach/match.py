@@ -203,9 +203,13 @@ def find_rallies(flights: list[dict], gap: float = RALLY_GAP, whistles: list[dic
     keep = []
     for k, r in enumerate(rallies):
         nxt = rallies[k + 1] if k + 1 < len(rallies) else None
-        if nxt and r["end"] - r["start"] < 2.0 and r["flights"] <= 2 and nxt["start"] - r["end"] < 8.0 \
-                and not r["heard"]["serve"]:
-            continue
+        if nxt and r["end"] - r["start"] < 2.0 and r["flights"] <= 2 and nxt["start"] - r["end"] < 8.0:
+            if not r["heard"]["serve"]:
+                continue
+            # 서브 호루라기 직후 서버에게 공 건네기·튀기기: 다음 랠리가 같은 호루라기로 시작(사이에 호루라기 없음)
+            if not any(r["start"] < w <= nxt["start"] for w in serves) \
+                    and not any(r["start"] < e <= nxt["start"] for e in ends):
+                continue
         keep.append(r)
     for k, r in enumerate(keep):
         r["id"] = k

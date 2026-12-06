@@ -453,3 +453,18 @@ def test_serve_is_flight_from_endline_not_first_one():
     whistles = [{"t": 599.0, "kind": "serve"}]
     r = [x for x in match.find_rallies(flights, whistles=whistles) if x["start"] == 600][0]
     assert r["serve"]["t0"] == 603 and r["start"] == 600
+
+
+def test_ball_handed_to_server_after_whistle_is_not_a_rally():
+    """서브 호루라기 직후 서버에게 공을 건넨 1초짜리 비행은 랠리가 아니다(같은 호루라기로 진짜 서브가 몇 초 뒤에 나옴).
+    서브 에이스처럼 짧아도 끝 호루라기가 사이에 있으면 진짜 랠리다."""
+    f = lambda t0, t1, y0=0.45: {"t0": t0, "t1": t1, "x0": 0.5, "y0": y0, "x1": 0.5, "y1": 0.4,  # noqa: E731
+                                 "area0": 0.004, "n": 10}
+    flights = [f(42.5, 43.2), f(48.9, 49.6, 0.97), f(49.7, 50.3), f(50.4, 52.0), f(52.4, 53.5)]
+    whistles = [{"t": 42.4, "kind": "serve"}, {"t": 53.8, "kind": "end"}]
+    rs = match.find_rallies(flights, whistles=whistles)
+    assert [r["start"] for r in rs] == [48.9]
+    # 에이스: 짧은 랠리 뒤 끝 호루라기 → 남긴다
+    whistles = [{"t": 42.4, "kind": "serve"}, {"t": 44.0, "kind": "end"}, {"t": 53.8, "kind": "end"}]
+    rs = match.find_rallies(flights, whistles=whistles)
+    assert [r["start"] for r in rs] == [42.5, 48.9]
