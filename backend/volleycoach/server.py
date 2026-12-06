@@ -56,6 +56,7 @@ DIRECT_TTL = 6 * 3600          # 바로 올리기는 서버를 거치지 않아 
 MATCH_TTL = 6 * 3600    # 세트 영상 원본은 점수 고친 뒤 모음 영상을 다시 만들 수 있게 6시간 보관
 SHRINK_OVER_MB = int(os.environ.get("VOLLEYCOACH_SHRINK_OVER_MB", "700"))   # 이보다 큰 원본은 서버에서 먼저 줄인다
 MATCH_KEEP_INPUTS = 2   # 서버 메모리(임시 폴더)를 아끼려고 세트 영상 원본은 최근 2개만 남긴다
+MEDIA_CHUNK = 8 * 1024 * 1024   # 영상 한 번에 보내는 최대 크기(호스팅 응답 크기 제한보다 작게)
 COOKIE = "__session"   # Firebase Hosting을 거칠 때 전달되는 유일한 쿠키 이름
 log = logging.getLogger(__name__)
 RESULT_FILES = ("coach.json", "report.json")   # report.json을 마지막에 복사: 있으면 보관 완료
@@ -857,7 +858,7 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
             raise HTTPException(404)
         return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
 
-    def media_file(job_id: str, name: str, download: bool = False, v: str = ""):
+    def media_file(job_id: str, name: str, download: bool = False, v: str = "", rng: str | None = None):
         """슬로우 영상(mp4). 구간 요청(Range)을 지원해 원하는 장면으로 바로 이동할 수 있다."""
         if not MEDIA_NAME.match(name):
             raise HTTPException(404)
@@ -869,6 +870,25 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
                         (jobs.result_dir(job_id) / name).exists(),
                         bool(jobs.archive and (jobs.archive / job_id / name).exists()))
             raise HTTPException(404, "영상 파일을 찾지 못했어요.")
+        size = path.stat().st_size
+        # 구간 요청: 한 번에 MEDIA_CHUNK까지만 보낸다. Firebase Hosting·Cloud Run은 한 응답이 약 32MB를 넘으면
+        # 끊기므로, 큰 모음 영상도 영상 플레이어·저장하기가 여러 번에 나눠 받게 한다.
+        m_ = re.fullmatch(r"\s*bytes=(\d*)-(\d*)\s*", rng or "")
+        if m_ and (m_.group(1) or m_.group(2)):
+            if m_.group(1):
+                a = int(m_.group(1))
+                b = int(m_.group(2)) if m_.group(2) else size - 1
+            else:                                        # bytes=-N: 끝에서 N바이트
+                a, b = max(0, size - int(m_.group(2))), size - 1
+            if a >= size:
+                return Response(status_code=416, headers={"Content-Range": f"bytes */{size}"})
+            b = min(b, size - 1, a + MEDIA_CHUNK - 1)
+            with open(path, "rb") as f:
+                f.seek(a)
+                data = f.read(b - a + 1)
+            return Response(data, status_code=206, media_type="video/mp4", headers={
+                "Content-Range": f"bytes {a}-{b}/{size}", "Accept-Ranges": "bytes",
+                "Cache-Control": "private, max-age=86400" if v else "private, no-cache"})
         if download:                                     # 파일로 저장: 팀 이름으로 파일 이름
             m = jobs.load_match(job_id) or {}
             st_ = m.get("settings") or {}
@@ -890,7 +910,7 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
     def media(request: Request, job_id: str, name: str, download: bool = False, v: str = ""):
         gate.check(request)
         check_id(job_id)
-        return media_file(job_id, name, download, v)
+        return media_file(job_id, name, download, v, request.headers.get("range"))
 
     def clean_overrides(overrides) -> dict:
         clean = {}
@@ -973,8 +993,8 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
         return image_file(shared_job(token), name)
 
     @app.get("/api/shared/{token}/media/{name}")
-    def shared_media(token: str, name: str, v: str = ""):
-        return media_file(shared_job(token), name, v=v)
+    def shared_media(request: Request, token: str, name: str, v: str = ""):
+        return media_file(shared_job(token), name, v=v, rng=request.headers.get("range"))
 
     @app.exception_handler(HTTPException)
     async def http_error(_, exc: HTTPException):

@@ -2201,7 +2201,7 @@ function renderMatch(id, body) {
     videoCard.append(
       el("div", { class: "player" }, el("video", { src, controls: true, playsinline: true, preload: "metadata" })),
       el("p", { class: "muted small" }, `랠리 사이 쉬는 시간을 빼고 이어 붙였어요 · ${fmtClock(hl.duration || 0)} · 화면 위쪽에 점수판이 나와요.`),
-      el("a", { class: "btn", href: `${src}${src.includes("?") ? "&" : "?"}download=1`, download: "" }, "⬇️ 영상 저장하기"));
+      el("button", { class: "btn", type: "button", onclick: (e) => downloadVideo(src, matchFileName(settings), e.target) }, "⬇️ 영상 저장하기"));
   } else {
     videoCard.append(el("p", { class: "error" }, m.highlight_error ? `모음 영상을 볼 수 없어요. ${m.highlight_error}` : "모음 영상이 아직 없어요."));
     if (body.can_rerender) {
@@ -2325,6 +2325,44 @@ function renderMatch(id, body) {
       if (res.ok || res.status === 404) { forgetMatch(id); location.hash = "#/match"; }
     } }, "🗑 이 분석 지우기"));
   paint();
+}
+
+function matchFileName(st) {
+  const name = `${st.us || "우리팀"}_vs_${st.them || "상대팀"}${st.set_no ? `_${st.set_no}세트` : ""}`;
+  return `${name.replace(/[\\/:*?"<>|\s]+/g, "_")}.mp4`;
+}
+
+// 큰 영상은 한 번에 받을 수 없어서(호스팅 응답 크기 제한) 8MB씩 나눠 받아 합친 뒤 저장한다
+async function downloadVideo(src, filename, button) {
+  const label = button.textContent;
+  button.disabled = true;
+  try {
+    const parts = [];
+    let at = 0, total = null;
+    while (total === null || at < total) {
+      const res = await fetch(src, { headers: { Range: `bytes=${at}-` }, credentials: "same-origin" });
+      if (res.status === 200) { parts.push(await res.blob()); break; }       // 작은 영상: 한 번에 다 옴
+      if (res.status !== 206) throw new Error(`영상을 받지 못했어요 (${res.status})`);
+      const m = /\/(\d+)$/.exec(res.headers.get("Content-Range") || "");
+      total = m ? Number(m[1]) : 0;
+      const blob = await res.blob();
+      if (!blob.size) break;
+      parts.push(blob);
+      at += blob.size;
+      if (total) button.textContent = `⬇️ 받는 중… ${Math.round((at / total) * 100)}%`;
+    }
+    const url = URL.createObjectURL(new Blob(parts, { type: "video/mp4" }));
+    const a = el("a", { href: url, download: filename });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  } catch (e) {
+    alert(e.message || "영상을 저장하지 못했어요.");
+  } finally {
+    button.disabled = false;
+    button.textContent = label;
+  }
 }
 
 async function saveMatch(id, settings, overrides, button) {
