@@ -2132,7 +2132,9 @@ function renderMatch(id, body) {
   };
   // 랠리 영상 보기 창: 그 랠리만 재생하고, 보면서 바로 득점 팀을 고른다
   // 모음 영상 주소: 다시 만들 때마다 v가 바뀌어 폰이 옛 영상 조각을 섞어 쓰지 않는다
-  const hlSrc = m.highlight ? `api/jobs/${id}/media/${m.highlight.file || "highlight.mp4"}?v=${m.highlight.v || Date.now()}` : null;
+  // 영상은 서버에서 직접 받는 주소(body.highlight_url)로: 앱 주소(Firebase)를 거치면 구간 응답이 막혀 안 나왔다
+  const hlPath = m.highlight ? `api/jobs/${id}/media/${m.highlight.file || "highlight.mp4"}` : null;
+  const hlSrc = m.highlight ? (body.highlight_url || `${hlPath}?v=${m.highlight.v || Date.now()}`) : null;
   const pv = el("video", { src: hlSrc, controls: true, playsinline: true, preload: "none" });
   const pErr = el("p", { class: "note-warn small", hidden: true }, "영상을 불러오지 못했어요. ",
     el("button", { type: "button", class: "btn ghost small", onclick: () => {
@@ -2142,11 +2144,18 @@ function renderMatch(id, body) {
     } }, "↻ 다시 불러오기"));
   const pDiag = el("p", { class: "muted small diag" });
   pv.addEventListener("error", async () => {
+    if (body.highlight_url && !pv.dataset.fallback) {      // 직접 주소가 안 되면 한 번은 앱 주소로
+      pv.dataset.fallback = "1";
+      pv.src = `${hlPath}?v=${Date.now()}`;
+      if (player.rid != null) playRally(player.rid);
+      return;
+    }
     pErr.hidden = false;
     // 원인 찾기용: 재생 오류 종류, 서버 파일 상태, 구간 요청이 서버까지 가는지, 실제 응답
     const kinds = { 1: "중단됨", 2: "네트워크", 3: "디코딩 실패(파일 손상)", 4: "열 수 없음(주소·형식)" };
     const info = [`오류 ${pv.error?.code || "?"}: ${kinds[pv.error?.code] || "알 수 없음"}`];
-    const base = hlSrc.split("?")[0];
+    const base = hlPath;
+    info.push(pv.currentSrc.startsWith("http") && !pv.currentSrc.startsWith(location.origin) ? "직접 주소" : "앱 주소");
     try {
       const c = await (await fetch(`${base}/check`, { headers: { Range: "bytes=0-0" }, cache: "no-store" })).json();
       if (!c.where) info.push("서버 파일: 없음");
@@ -2216,9 +2225,10 @@ function renderMatch(id, body) {
   videoCard.append(el("h2", {}, "🎬 랠리 모음 영상"));
   if (hl) {
     videoCard.append(
-      el("div", { class: "player" }, el("video", { src, controls: true, playsinline: true, preload: "metadata" })),
+      el("div", { class: "player" }, el("video", { src, controls: true, playsinline: true, preload: "metadata",
+        onerror: (e) => { if (body.highlight_url && !e.target.dataset.fallback) { e.target.dataset.fallback = "1"; e.target.src = `${hlPath}?v=${Date.now()}`; } } })),
       el("p", { class: "muted small" }, `랠리 사이 쉬는 시간을 빼고 이어 붙였어요 · ${fmtClock(hl.duration || 0)} · 화면 위쪽에 점수판이 나와요.`),
-      el("button", { class: "btn", type: "button", onclick: (e) => downloadVideo(src, matchFileName(settings), e.target) }, "⬇️ 영상 저장하기"));
+      el("button", { class: "btn", type: "button", onclick: (e) => downloadVideo(src, matchFileName(settings), e.target, body.highlight_url && hlPath) }, "⬇️ 영상 저장하기"));
   } else {
     videoCard.append(el("p", { class: "error" }, m.highlight_error ? `모음 영상을 볼 수 없어요. ${m.highlight_error}` : "모음 영상이 아직 없어요."));
     if (body.can_rerender) {
@@ -2350,24 +2360,13 @@ function matchFileName(st) {
 }
 
 // 큰 영상은 한 번에 받을 수 없어서(호스팅 응답 크기 제한) 8MB씩 나눠 받아 합친 뒤 저장한다
-async function downloadVideo(src, filename, button) {
+async function downloadVideo(src, filename, button, fallback) {
   const label = button.textContent;
   button.disabled = true;
   try {
-    const parts = [];
-    let at = 0, total = null;
-    while (total === null || at < total) {
-      const res = await fetch(src, { headers: { Range: `bytes=${at}-` }, credentials: "same-origin" });
-      if (res.status === 200) { parts.push(await res.blob()); break; }       // 작은 영상: 한 번에 다 옴
-      if (res.status !== 206) throw new Error(`영상을 받지 못했어요 (${res.status})`);
-      const m = /\/(\d+)$/.exec(res.headers.get("Content-Range") || "");
-      total = m ? Number(m[1]) : 0;
-      const blob = await res.blob();
-      if (!blob.size) break;
-      parts.push(blob);
-      at += blob.size;
-      if (total) button.textContent = `⬇️ 받는 중… ${Math.round((at / total) * 100)}%`;
-    }
+    let parts;
+    try { parts = await fetchParts(src, button); }
+    catch (e) { if (!fallback) throw e; parts = await fetchParts(fallback, button); }   // 직접 주소가 안 되면 앱 주소로
     const url = URL.createObjectURL(new Blob(parts, { type: "video/mp4" }));
     const a = el("a", { href: url, download: filename });
     document.body.append(a);
@@ -2380,6 +2379,25 @@ async function downloadVideo(src, filename, button) {
     button.disabled = false;
     button.textContent = label;
   }
+}
+
+// 큰 영상을 8MB씩 나눠 받는다(한 번에 받으면 중간에서 끊김)
+async function fetchParts(src, button) {
+  const parts = [];
+  let at = 0, total = null;
+  while (total === null || at < total) {
+    const res = await fetch(src, { headers: { Range: `bytes=${at}-` }, credentials: "same-origin" });
+    if (res.status === 200) { parts.push(await res.blob()); break; }       // 작은 영상: 한 번에 다 옴
+    if (res.status !== 206) throw new Error(`영상을 받지 못했어요 (${res.status})`);
+    const m = /\/(\d+)$/.exec(res.headers.get("Content-Range") || "");
+    total = m ? Number(m[1]) : 0;
+    const blob = await res.blob();
+    if (!blob.size) break;
+    parts.push(blob);
+    at += blob.size;
+    if (total) button.textContent = `⬇️ 받는 중… ${Math.round((at / total) * 100)}%`;
+  }
+  return parts;
 }
 
 async function saveMatch(id, settings, overrides, button) {

@@ -455,6 +455,32 @@ def clean_past(past) -> list[dict]:
     return out
 
 
+_DIRECT: list[str] = []
+
+
+def direct_base() -> str:
+    """서버(Cloud Run) 자체 주소. 큰 영상은 Firebase 호스팅을 거치면 구간 응답이 500으로 막혀서
+    이 주소로 직접 받는다. VOLLEYCOACH_DIRECT_URL로 정하거나, Cloud Run이면 메타데이터로 알아낸다."""
+    if _DIRECT:
+        return _DIRECT[0]
+    url = os.environ.get("VOLLEYCOACH_DIRECT_URL", "").strip().rstrip("/")
+    service = os.environ.get("K_SERVICE")
+    if not url and service:
+        try:
+            import urllib.request
+            req = urllib.request.Request("http://metadata.google.internal/computeMetadata/v1/instance/region",
+                                         headers={"Metadata-Flavor": "Google"})
+            with urllib.request.urlopen(req, timeout=2) as r:
+                m = re.fullmatch(r"projects/(\d+)/regions/([a-z0-9-]+)", r.read().decode().strip())
+            if m:
+                url = f"https://{service}-{m.group(1)}.{m.group(2)}.run.app"
+        except Exception as e:                      # 못 알아내면 지금처럼 같은 주소로
+            log.warning("direct url unknown: %s", e)
+            return ""
+    _DIRECT.append(url)
+    return url
+
+
 class AccessGate:
     """접속 코드. 코드를 맞히면 30일짜리 쿠키를 준다. 코드가 바뀌면 기존 쿠키는 무효."""
 
@@ -471,6 +497,11 @@ class AccessGate:
         if not self.enabled:
             return True
         return hmac.compare_digest(request.cookies.get(COOKIE, ""), self.token)
+
+    def sign(self, job_id: str, name: str, exp: int) -> str:
+        """영상 직접 주소용 서명(쿠키 없이도 그 영상 하나만 기한까지 볼 수 있게)."""
+        key = (self.token or "open").encode()
+        return hmac.new(key, f"{job_id}/{name}/{exp}".encode(), hashlib.sha256).hexdigest()[:32]
 
     def check(self, request: Request):
         if not self.allowed(request):
@@ -767,6 +798,8 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
                 if res.get("highlight") and not any(
                         (d / hl).exists() for d in (jobs.result_dir(job_id), jobs.archive / job_id if jobs.archive else None) if d):
                     body["highlight_missing"] = True    # 결과에는 있는데 파일이 없다(서버에서 지워짐 등)
+                elif res.get("highlight"):
+                    body["highlight_url"] = media_link(job_id, hl, (res.get("highlight") or {}).get("v"))
             return body
         if st["state"] == "done":
             video = next(jobs.dir(job_id).glob("input.*"), None)
@@ -933,6 +966,23 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
         except Exception as e:                       # 진단은 실패해도 알려 준다
             out["probe_error"] = str(e)[:200]
         return out
+
+    def media_link(job_id: str, name: str, v=None) -> str:
+        """큰 영상을 서버에서 직접 받는 서명된 주소(이틀 동안 유효, 하루 단위로 같아 캐시가 된다)."""
+        exp = (int(time.time()) // 86400 + 2) * 86400
+        q = urllib.parse.urlencode({"exp": exp, "sig": gate.sign(job_id, name, exp), "v": v or int(time.time())})
+        return f"{direct_base()}/api/m/{job_id}/{name}?{q}" if direct_base() else f"api/m/{job_id}/{name}?{q}"
+
+    @app.get("/api/m/{job_id}/{name}")
+    def direct_media(request: Request, job_id: str, name: str, exp: int = 0, sig: str = "", v: str = "",
+                     download: bool = False):
+        check_id(job_id)
+        if exp < time.time() or not hmac.compare_digest(sig, gate.sign(job_id, name, exp)):
+            raise HTTPException(403, "영상 주소가 만료됐어요. 화면을 새로고침해 주세요.")
+        res = media_file(job_id, name, download, v, request.headers.get("range"))
+        res.headers["Access-Control-Allow-Origin"] = "*"            # 앱 화면(다른 주소)에서 나눠 받기
+        res.headers["Access-Control-Expose-Headers"] = "Content-Range, Content-Length"
+        return res
 
     @app.get("/api/jobs/{job_id}/media/{name}")
     def media(request: Request, job_id: str, name: str, download: bool = False, v: str = ""):
