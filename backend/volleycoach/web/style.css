@@ -376,3 +376,12 @@ dialog.rally-player .note-warn { margin: .5rem .9rem 0; }
 dialog.rally-player .note-warn .btn { color: #4a3200; border-color: #4a3200; }
 .rally .pt { color: #c2410c; font-size: .8rem; }
 dialog.rally-player .diag { margin: .3rem .9rem 0; color: #b8c0d0; word-break: break-all; }
+
+.cam-map { width: 100%; max-width: 360px; display: block; margin: .2rem auto .8rem; }
+.cam-map .court { fill: #f3e2c3; stroke: var(--ink, #1e293b); stroke-width: 1.5; }
+.cam-map .net { stroke: var(--ink, #1e293b); stroke-width: 3; }
+.cam-map .view { fill: rgba(37, 99, 235, .14); stroke: rgba(37, 99, 235, .5); }
+.cam-map .cam { fill: #2563eb; }
+.cam-map .bad { fill: none; stroke: #b91c1c; stroke-width: 2; }
+.cam-map .lbl { font-size: 10px; fill: var(--muted, #64748b); }
+.cam-map .lbl.strong { fill: #1d4ed8; font-weight: 700; }
