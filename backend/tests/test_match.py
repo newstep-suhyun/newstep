@@ -401,3 +401,30 @@ def test_shrink_source_cuts_range(tmp_path):
     out = tmp_path / "out.mp4"
     match.shrink_source(str(src), out, start=2.0, end=6.0)
     assert 3.8 <= match._probe_duration(str(out), None) <= 4.3
+
+
+def test_no_game_scan_runs_after_scores(tmp_path, monkeypatch):
+    """노게임 신호 찾기는 점수를 먼저 보여 준 뒤(모음 영상 만들 때) 하고, 찾은 표시를 결과에 붙인다."""
+    from volleycoach import referee
+
+    def analyze(video, out, settings, on_progress=None):
+        res = fake_analyze_match(video, out, settings, on_progress)
+        res["referee"] = {"signals": 5, "pos": [0.9, 0.4]}
+        return res
+
+    def fake_find(video, rallies, pos):
+        assert pos == [0.9, 0.4]
+        rallies[1]["no_game"] = 14.0
+        return [rallies[1]["id"]]
+    monkeypatch.setattr(server, "analyze_match", analyze)
+    monkeypatch.setattr(server, "match_rerender", fake_rerender)
+    monkeypatch.setattr(server, "find_no_games", fake_find)
+    c = TestClient(server.create_app(data_dir=tmp_path / "d"))
+    up = c.post("/api/uploads", json={"filename": "s.mp4", "size": 10, "kind": "match"}).json()["upload_id"]
+    c.put(f"/api/uploads/{up}?offset=0", content=b"x" * 10)
+    c.post(f"/api/uploads/{up}/complete", json={})
+    b = wait_done(c, up)
+    assert b["state"] == "done"
+    assert b["match"]["referee"]["no_games"] == [1] and b["match"]["rallies"][1]["no_game"] == 14.0
+    assert referee.find_no_games("/nonexistent.mp4", [{"id": 0, "start": 0, "end": 5}], [0.5, 0.5]) == []
+    assert referee.gaps_of([{"start": 0, "end": 5}, {"start": 12, "end": 20}]) == [(5.5, 11.5), (20.5, 79.5)]

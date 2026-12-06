@@ -535,7 +535,9 @@ def analyze_match(video_path: str | Path, out_dir: str | Path, settings: dict, o
         progress("주심 팔 신호로 서브 팀 확인 중", 0.72)
         from .referee import check_serves
 
-        referee = check_serves(video_path, rallies, whistles)
+        # 노게임 신호(표시만)는 오래 걸려서 점수를 먼저 보여 준 뒤 따로 찾는다(find_no_games)
+        referee = check_serves(video_path, rallies, whistles,
+                               lambda r: progress("주심 팔 신호로 서브 팀 확인 중", 0.72 + 0.04 * r), no_games=False)
     progress("랠리 장면 저장 중", 0.76)
     save_thumbs(video_path, rallies, out_dir)
     quiet = mark_quiet(rallies, whistles)

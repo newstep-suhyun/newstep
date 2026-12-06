@@ -32,6 +32,7 @@ from .pose import cut_clip
 from . import gcs
 from .match import (analyze_match, rerender as match_rerender, score_rallies, set_target, shrink_source, split_rally,
                     thumb_at)
+from .referee import find_no_games
 from .report import analyze_player, find_players
 from .skills import DEFAULT as DEFAULT_SKILL, SKILLS
 
@@ -218,7 +219,24 @@ class Jobs:
             pre["final"] = pre["score"][-1]["after"] if pre["score"] else [0, 0]
             self.save_match(job_id, pre)
             self.write(job_id, stage="랠리 모음 영상 만드는 중", progress=lo + span * 0.7)
+            # 노게임 신호 찾기(표시만)는 모음 영상을 만드는 동안 함께 한다
+            ng = None
+            pos = (res.get("referee") or {}).get("pos")
+            if pos:
+                ng = ThreadPoolExecutor(max_workers=1)
+                ng_rallies = [dict(r) for r in res["rallies"]]
+                ng_job = ng.submit(find_no_games, video, ng_rallies, pos)
             res = match_rerender(video, out, res, lambda r: prog("랠리 모음 영상 만드는 중", lo + span * (0.7 + 0.29 * r)))
+            if ng is not None:
+                self.write(job_id, stage="노게임 신호 확인 중")
+                found = ng_job.result()
+                ng.shutdown()
+                marks = {r["id"]: r["no_game"] for r in ng_rallies if r.get("no_game") is not None}
+                for r in res["rallies"]:
+                    if r["id"] in marks:
+                        r["no_game"] = marks[r["id"]]
+                if found:
+                    res["referee"] = {**res["referee"], "no_games": found}
             self.save_match(job_id, res)
             self.write(job_id, state="done", stage="완료", progress=1.0, finished=time.time())
             self.trim_match_inputs(keep=job_id)

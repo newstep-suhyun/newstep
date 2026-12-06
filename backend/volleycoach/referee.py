@@ -119,11 +119,13 @@ def _frames(cap, t0: float, t1: float, step: float):
     cap.set(cv2.CAP_PROP_POS_MSEC, max(0.0, t0) * 1000)
     want = max(0.0, t0)
     while want <= t1:
-        ok, img = cap.read()
-        if not ok:
+        if not cap.grab():                            # 건너뛸 장면은 꺼내지 않는다(빠름)
             return
         now = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000
         if now + 1e-3 >= want:
+            ok, img = cap.retrieve()
+            if not ok:
+                return
             yield now, img
             want += step
 
@@ -225,32 +227,69 @@ def no_game_in(models: _Models, cap, t0: float, t1: float, pos: tuple[float, flo
     return None
 
 
-def arm_signals(video_path: str | Path, serve_times: list[float], gaps: list[tuple[float, float]] | None = None):
+def arm_signals(video_path: str | Path, serve_times: list[float], gaps: list[tuple[float, float]] | None = None,
+                on_progress=None, want_pos: bool = False):
     """({서브 호루라기 시각: "L"|"R"}, {gaps 번호: 노게임 신호 시각}). 주심을 못 찾으면 ({}, {}).
 
     gaps: 랠리가 끝난 뒤 ~ 다음 서브 전 구간들. 노게임 신호는 주장들을 불러 설명하기 전이나 뒤에 나와서
     구간 전체를 본다."""
     if len(serve_times) < 3:
-        return {}, {}
+        return ({}, {}, None) if want_pos else ({}, {})
     cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
-        return {}, {}
+        return ({}, {}, None) if want_pos else ({}, {})
     models = _Models()
     try:
         pos = locate(models, cap, serve_times)
         if pos is None:
-            return {}, {}
+            return ({}, {}, None) if want_pos else ({}, {})
         out = {}
-        for t in serve_times:
+        for i, t in enumerate(serve_times):
             arm, pos = signal_at(models, cap, t, pos)
             if arm:
                 out[t] = arm
-        replays = {}
-        for k, (a, b) in enumerate(gaps or []):
-            t = no_game_in(models, cap, a, b, pos)
-            if t is not None:
-                replays[k] = t
-        return out, replays
+            if on_progress:
+                on_progress((i + 1) / len(serve_times))
+        replays = _scan_no_games(models, cap, gaps or [], pos)
+        return (out, replays, pos) if want_pos else (out, replays)
+    finally:
+        models.close()
+        cap.release()
+
+
+def _scan_no_games(models: _Models, cap, gaps, pos, on_progress=None) -> dict[int, float]:
+    replays = {}
+    for k, (a, b) in enumerate(gaps):
+        t = no_game_in(models, cap, a, b, pos)
+        if t is not None:
+            replays[k] = t
+        if on_progress:
+            on_progress((k + 1) / max(1, len(gaps)))
+    return replays
+
+
+def gaps_of(rallies: list[dict]) -> list[tuple[float, float]]:
+    """랠리가 끝난 뒤 ~ 다음 서브 전 구간들(노게임 신호를 찾는 곳)."""
+    def serve_t(r):
+        return r["serve"]["t0"] if "serve" in r else r.get("serve_t", r["start"])
+    return [(r["end"] + 0.5, (serve_t(rallies[k + 1]) if k + 1 < len(rallies) else r["end"] + 60) - 0.5)
+            for k, r in enumerate(rallies)]
+
+
+def find_no_games(video_path: str | Path, rallies: list[dict], pos, on_progress=None) -> list[int]:
+    """노게임 신호 찾기(점수는 안 바꾸고 표시만): 랠리 사이를 모두 훑어 오래 걸려서, 점수를 먼저 보여 준 뒤 따로 한다.
+    rallies에 no_game을 붙이고, 붙인 랠리 id들을 돌려준다."""
+    if not pos or not rallies:
+        return []
+    cap = cv2.VideoCapture(str(video_path))
+    if not cap.isOpened():
+        return []
+    models = _Models()
+    try:
+        return mark_no_games(rallies, _scan_no_games(models, cap, gaps_of(rallies), tuple(pos), on_progress))
+    except Exception:                                 # 실패해도 경기 분석 결과는 그대로
+        log.exception("no-game scan failed")
+        return []
     finally:
         models.close()
         cap.release()
@@ -298,16 +337,19 @@ def mark_no_games(rallies: list[dict], replays: dict[int, float]) -> list[int]:
     return out
 
 
-def check_serves(video_path: str | Path, rallies: list[dict], whistles: list[dict]) -> dict | None:
+def check_serves(video_path: str | Path, rallies: list[dict], whistles: list[dict], on_progress=None,
+                 no_games: bool = True) -> dict | None:
+    """no_games=False면 노게임 신호는 찾지 않고 주심 자리(pos)만 돌려준다(나중에 find_no_games로)."""
     try:
         serves = sorted(w["t"] for w in whistles if w["kind"] == "serve")
-        gaps = [(r["end"] + 0.5, (rallies[k + 1]["serve"]["t0"] if k + 1 < len(rallies) else r["end"] + 60) - 0.5)
-                for k, r in enumerate(rallies)]
-        signals, replays = arm_signals(video_path, serves, gaps)
+        signals, replays, pos = arm_signals(video_path, serves, gaps_of(rallies) if no_games else [],
+                                            on_progress, want_pos=True)
         info = apply_signals(rallies, whistles, signals)
-        no_games = mark_no_games(rallies, replays)
-        if no_games:
-            info = {**(info or {}), "no_games": no_games}
+        found = mark_no_games(rallies, replays)
+        if found:
+            info = {**(info or {}), "no_games": found}
+        if pos is not None and not no_games:
+            info = {**(info or {}), "pos": [round(float(pos[0]), 4), round(float(pos[1]), 4)]}
         return info
     except Exception:                                 # 신호 확인이 실패해도 경기 분석은 계속
         log.exception("referee signal check failed")
