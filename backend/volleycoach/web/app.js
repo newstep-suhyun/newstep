@@ -2069,6 +2069,8 @@ function scoreFlow(score, names) {
 
 function renderMatch(id, body) {
   const m = body.match;
+  // 결과에는 영상이 있는데 서버에 파일이 없으면(지워짐) 없는 것으로 보고 다시 만들기를 권한다
+  if (body.highlight_missing) { m.highlight = null; m.highlight_error = m.highlight_error || "서버에서 영상 파일을 찾지 못했어요."; }
   const settings = { ...m.settings };
   let overrides = { ...(m.overrides || {}) };
   const saved = { settings: JSON.stringify(m.settings), overrides: JSON.stringify(m.overrides || {}) };
@@ -2138,7 +2140,13 @@ function renderMatch(id, body) {
       pv.src = hlSrc.replace(/v=[^&]*/, `v=${Date.now()}`);
       if (player.rid != null) playRally(player.rid);
     } }, "↻ 다시 불러오기"));
-  pv.addEventListener("error", () => { pErr.hidden = false; });
+  pv.addEventListener("error", async () => {
+    pErr.hidden = false;
+    try {   // 파일이 아예 없는지(404) 알려 준다
+      const r = await fetch(pv.currentSrc || hlSrc, { headers: { Range: "bytes=0-0" }, cache: "no-store" });
+      if (r.status === 404) pErr.firstChild.textContent = "서버에서 영상 파일을 찾지 못했어요. 창을 닫고 '영상 다시 만들기'를 눌러 주세요. ";
+    } catch { /* 연결 문제: 다시 불러오기로 */ }
+  });
   const pInfo = el("div", { class: "pinfo" });
   const player = el("dialog", { class: "rally-player" },
     el("form", { method: "dialog" }, el("button", { class: "close", "aria-label": "닫기" }, "✕")), pv, pErr, pInfo);
@@ -2195,7 +2203,12 @@ function renderMatch(id, body) {
       el("p", { class: "muted small" }, `랠리 사이 쉬는 시간을 빼고 이어 붙였어요 · ${fmtClock(hl.duration || 0)} · 화면 위쪽에 점수판이 나와요.`),
       el("a", { class: "btn", href: `${src}${src.includes("?") ? "&" : "?"}download=1`, download: "" }, "⬇️ 영상 저장하기"));
   } else {
-    videoCard.append(el("p", { class: "error" }, m.highlight_error ? `모음 영상을 만들지 못했어요. ${m.highlight_error}` : "모음 영상이 아직 없어요."));
+    videoCard.append(el("p", { class: "error" }, m.highlight_error ? `모음 영상을 볼 수 없어요. ${m.highlight_error}` : "모음 영상이 아직 없어요."));
+    if (body.can_rerender) {
+      videoCard.append(el("button", { class: "btn", type: "button", onclick: (e) => saveMatch(id, settings, overrides, e.target) }, "🎬 영상 다시 만들기"));
+    } else if (body.highlight_missing) {
+      videoCard.append(el("p", { class: "muted small" }, "원본 영상도 서버에 남아 있지 않아 다시 만들 수 없어요. 점수 기록은 그대로 볼 수 있어요. 영상이 필요하면 경기 영상을 다시 올려 주세요."));
+    }
   }
   if (m.highlight_stale) videoCard.append(el("p", { class: "muted small" }, "⚠️ 점수를 고친 내용이 영상에는 아직 반영되지 않았어요."));
 

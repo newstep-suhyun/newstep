@@ -17,6 +17,7 @@ import shutil
 import threading
 import time
 import traceback
+import logging
 import urllib.parse
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -56,6 +57,7 @@ MATCH_TTL = 6 * 3600    # 세트 영상 원본은 점수 고친 뒤 모음 영�
 SHRINK_OVER_MB = int(os.environ.get("VOLLEYCOACH_SHRINK_OVER_MB", "700"))   # 이보다 큰 원본은 서버에서 먼저 줄인다
 MATCH_KEEP_INPUTS = 2   # 서버 메모리(임시 폴더)를 아끼려고 세트 영상 원본은 최근 2개만 남긴다
 COOKIE = "__session"   # Firebase Hosting을 거칠 때 전달되는 유일한 쿠키 이름
+log = logging.getLogger(__name__)
 RESULT_FILES = ("coach.json", "report.json")   # report.json을 마지막에 복사: 있으면 보관 완료
 
 
@@ -222,8 +224,12 @@ class Jobs:
         tmp.replace(out / "report.json")
         (out / "coach.json").write_text(json.dumps({"kind": "match"}), encoding="utf-8")
         self.save_to_archive(job_id, out)
-        if self.archive and (self.archive / job_id / "highlight.mp4").exists():
-            (out / "highlight.mp4").unlink(missing_ok=True)     # 큰 영상은 보관 폴더에서 내려준다(메모리 절약)
+        local, kept = out / "highlight.mp4", (self.archive / job_id / "highlight.mp4") if self.archive else None
+        try:                                                    # 큰 영상은 보관 폴더에서 내려준다(메모리 절약)
+            if kept and local.exists() and kept.exists() and kept.stat().st_size == local.stat().st_size:
+                local.unlink(missing_ok=True)                   # 보관본이 온전할 때만 지운다
+        except OSError:
+            traceback.print_exc()
 
     def load_match(self, job_id: str) -> dict | None:
         path = self.result_dir(job_id) / "report.json"
@@ -378,7 +384,15 @@ class Jobs:
             dest = self.archive / job_id
             dest.mkdir(parents=True, exist_ok=True)
             for f in sorted([*out.glob("*.jpg"), *out.glob("*.mp4")]):
-                shutil.copyfile(f, dest / f.name)
+                if f.name.endswith(".part.mp4"):
+                    continue
+                # 다른 이름으로 다 쓴 뒤 바꾼다: 복사가 중간에 끊겨도 반쯤 쓴 영상이 보관본이 되지 않게
+                tmp = dest / f"{f.stem}.copying{f.suffix}"
+                shutil.copyfile(f, tmp)
+                if tmp.stat().st_size != f.stat().st_size:
+                    tmp.unlink(missing_ok=True)
+                    raise OSError(f"보관 복사 크기가 달라요: {f.name}")
+                tmp.replace(dest / f.name)
             for name in RESULT_FILES:
                 shutil.copyfile(out / name, dest / name)
         except Exception:
@@ -748,6 +762,10 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
             if res is not None:
                 body["match"] = res
                 body["can_rerender"] = next(jobs.dir(job_id).glob("input.*"), None) is not None
+                hl = (res.get("highlight") or {}).get("file") or "highlight.mp4"
+                if res.get("highlight") and not any(
+                        (d / hl).exists() for d in (jobs.result_dir(job_id), jobs.archive / job_id if jobs.archive else None) if d):
+                    body["highlight_missing"] = True    # 결과에는 있는데 파일이 없다(서버에서 지워짐 등)
             return body
         if st["state"] == "done":
             video = next(jobs.dir(job_id).glob("input.*"), None)
@@ -846,8 +864,11 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
         path = jobs.result_dir(job_id) / name
         if not path.exists() and jobs.archive:          # 큰 영상은 보관 폴더에만 있다
             path = jobs.archive / job_id / name
-        if not path.exists():
-            raise HTTPException(404)
+        if not path.exists() or path.stat().st_size == 0:
+            log.warning("media missing: job=%s name=%s local=%s archive=%s", job_id, name,
+                        (jobs.result_dir(job_id) / name).exists(),
+                        bool(jobs.archive and (jobs.archive / job_id / name).exists()))
+            raise HTTPException(404, "영상 파일을 찾지 못했어요.")
         if download:                                     # 파일로 저장: 팀 이름으로 파일 이름
             m = jobs.load_match(job_id) or {}
             st_ = m.get("settings") or {}
