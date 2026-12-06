@@ -132,6 +132,39 @@ def scan_flights(video_path: str | Path, on_progress=None) -> dict:
 
 # ---------------------------------------------------------------- 2) 랠리 나누기
 
+SERVE_EDGE = 0.1         # 서브 공으로 보는 출발점: 이 영상 공 비행 중 가장 끝(앞·뒤 엔드라인 쪽) 10%
+SERVE_LOOK = 11.0        # 랠리 시작에서 이만큼 안에서 서브 공을 찾는다(초)
+
+
+def _edge_score(f: dict, my: float, sy: float, ma: float, sa: float) -> float:
+    """화면 아래(가까운 엔드라인)·큰 공일수록 크고, 위(먼 엔드라인)·작은 공일수록 작은 값(serve_sides와 같은 기준)."""
+    return (f["y0"] - my) / sy + 0.5 * (np.log(max(f["area0"], 1e-5)) - ma) / sa
+
+
+def _serve_picker(flights: list[dict]):
+    """랠리의 서브 공 고르기. 첫 비행이 늘 서브는 아니다: 먼 쪽 서브 공은 작아서 놓치기 쉬워 그다음 리시브가
+    첫 비행이 되고, 득점한 팀 쪽으로 굴려 주는 공·서버가 바닥에 튀기는 공도 잡힌다. 서브는 엔드라인 뒤에서
+    출발하니, 이 영상의 공 비행 중 출발점이 가장 끝(앞·뒤)에 있는 무리에 드는 첫 비행을 서브로 본다.
+    그런 비행이 없으면 첫 비행."""
+    if len(flights) < 20:
+        return lambda g: g[0]
+    ys = np.array([f["y0"] for f in flights])
+    la = np.log(np.maximum([f["area0"] for f in flights], 1e-5))
+    stats = (float(ys.mean()), float(ys.std()) or 1.0, float(la.mean()), float(la.std()) or 1.0)
+    z = np.array([_edge_score(f, *stats) for f in flights])
+    lo, hi = np.quantile(z, SERVE_EDGE), np.quantile(z, 1 - SERVE_EDGE)
+
+    def pick(g: list[dict]) -> dict:
+        for f in g:
+            if f["t0"] > g[0]["t0"] + SERVE_LOOK:
+                break
+            e = _edge_score(f, *stats)
+            if e >= hi or e <= lo:
+                return f
+        return g[0]
+    return pick
+
+
 def find_rallies(flights: list[dict], gap: float = RALLY_GAP, whistles: list[dict] | None = None) -> list[dict]:
     """공 비행이 이어지는 동안을 랠리로 묶는다. 각 랠리: id, start, end, serve(첫 비행).
 
@@ -148,6 +181,7 @@ def find_rallies(flights: list[dict], gap: float = RALLY_GAP, whistles: list[dic
             groups[-1].append(f)
         else:
             groups.append([f])
+    pick_serve = _serve_picker(flights)
     rallies = []
     for g in groups:
         heard = {"serve": any(0 <= g[0]["t0"] - w <= 10 for w in serves), "end": False}
@@ -163,7 +197,7 @@ def find_rallies(flights: list[dict], gap: float = RALLY_GAP, whistles: list[dic
             continue
         if serves and not heard["serve"] and any(0 < w - end <= 6 for w in serves) and end - start < 3.0:
             continue                           # 서브 호루라기 직전의 짧은 비행: 서버에게 공 던져 주기
-        rallies.append({"start": round(start, 2), "end": round(end, 2), "serve": g[0], "flights": len(g),
+        rallies.append({"start": round(start, 2), "end": round(end, 2), "serve": pick_serve(g), "flights": len(g),
                         "seen": round(seen, 2), "heard": heard})
     # 서브 직전에 서버에게 공을 던져 주는 것: 짧고, 곧바로 다음 랠리가 시작된다
     keep = []

@@ -428,3 +428,28 @@ def test_no_game_scan_runs_after_scores(tmp_path, monkeypatch):
     assert b["match"]["referee"]["no_games"] == [1] and b["match"]["rallies"][1]["no_game"] == 14.0
     assert referee.find_no_games("/nonexistent.mp4", [{"id": 0, "start": 0, "end": 5}], [0.5, 0.5]) == []
     assert referee.gaps_of([{"start": 0, "end": 5}, {"start": 12, "end": 20}]) == [(5.5, 11.5), (20.5, 79.5)]
+
+
+def test_serve_is_flight_from_endline_not_first_one():
+    """먼 쪽 서브를 놓쳐 리시브가 첫 비행이거나, 굴려 준 공이 먼저 잡혀도 엔드라인 쪽에서 출발한 공을 서브로 본다."""
+    import random
+    rnd = random.Random(0)
+    flights = []
+    for k in range(30):                               # 코트 가운데 비행들(리시브·토스·공격)
+        t = 100 + k * 3
+        flights.append({"t0": t, "t1": t + 0.5, "x0": 0.5, "y0": rnd.uniform(0.3, 0.6), "x1": 0.5, "y1": 0.4,
+                        "area0": 0.004, "n": 10})
+    # 서브들: 가까운 쪽(화면 아래·큰 공), 먼 쪽(화면 위·작은 공)
+    for k in range(4):
+        flights.append({"t0": 300 + k * 20, "t1": 300.8 + k * 20, "x0": 0.6, "y0": 0.97, "x1": 0.6, "y1": 0.5,
+                        "area0": 0.05, "n": 20})
+        flights.append({"t0": 400 + k * 20, "t1": 400.8 + k * 20, "x0": 0.4, "y0": 0.06, "x1": 0.4, "y1": 0.3,
+                        "area0": 0.002, "n": 20})
+    # 굴려 준 공(가운데에서 옆으로) 뒤에 가까운 쪽 서브
+    flights += [{"t0": 600, "t1": 601, "x0": 0.5, "y0": 0.45, "x1": 0.8, "y1": 0.45, "area0": 0.004, "n": 20},
+                {"t0": 603, "t1": 603.8, "x0": 0.6, "y0": 0.96, "x1": 0.6, "y1": 0.5, "area0": 0.05, "n": 20},
+                {"t0": 605, "t1": 606, "x0": 0.5, "y0": 0.3, "x1": 0.5, "y1": 0.2, "area0": 0.004, "n": 10}]
+    flights.sort(key=lambda f: f["t0"])
+    whistles = [{"t": 599.0, "kind": "serve"}]
+    r = [x for x in match.find_rallies(flights, whistles=whistles) if x["start"] == 600][0]
+    assert r["serve"]["t0"] == 603 and r["start"] == 600
