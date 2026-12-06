@@ -388,3 +388,11 @@ dialog.rally-player .diag { margin: .3rem .9rem 0; color: #b8c0d0; word-break: b
 .cam-map .bad { fill: none; stroke: #b91c1c; stroke-width: 2; }
 .cam-map .lbl { font-size: 10px; fill: var(--muted, #64748b); }
 .cam-map .lbl.strong { fill: #1d4ed8; font-weight: 700; }
+
+.fit-box { border: 1px solid var(--line, #e3e3e3); border-radius: 10px; padding: .5rem .7rem; margin: .6rem 0; }
+.fit-box summary { cursor: pointer; font-weight: 600; }
+.fit-row { display: flex; align-items: center; gap: .4rem; margin: .35rem 0; flex-wrap: wrap; }
+.fit-row > span:first-child { min-width: 3.2em; font-weight: 600; }
+.score-in { width: 3.6em; padding: .35rem; font-size: 1rem; text-align: center; border: 1px solid #ccc; border-radius: 8px; }
+.review-box { margin: .6rem 0; text-align: center; }
+.review-head { margin: .2rem 0; }

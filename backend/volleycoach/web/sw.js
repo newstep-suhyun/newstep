@@ -1,5 +1,5 @@
 // 앱 화면(HTML/CSS/JS)만 캐시해 빠르게 열리게 한다. 분석 API는 항상 서버에서 받는다.
-const CACHE = "spikecoach-v56";
+const CACHE = "spikecoach-v57";
 const SHELL = ["./", "index.html", "style.css", "app.js", "icon.svg", "manifest.webmanifest"];
 
 self.addEventListener("install", (e) => {

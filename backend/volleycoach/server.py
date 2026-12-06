@@ -30,7 +30,7 @@ from fastapi.staticfiles import StaticFiles
 from .knowledge import REASONS, Knowledge, catalog
 from .pose import cut_clip
 from . import gcs
-from .match import (analyze_match, rerender as match_rerender, score_match, score_rallies, set_target, shrink_source, split_rally,
+from .match import (analyze_match, fit_finals, rerender as match_rerender, score_match, score_rallies, set_target, shrink_source, split_rally,
                     thumb_at)
 from .referee import find_no_games
 from .report import analyze_player, find_players
@@ -652,6 +652,20 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
                    target=(number.lstrip("0") or "0") if number else None, past=past)
         return {"upload_id": job_id, "chunk_size": 4 * 1024 * 1024}   # Firebase Hosting 경유 시 요청당 60초 제한 → 작은 조각
 
+    def clean_finals(v) -> list:
+        """세트별 실제 점수: [[우리, 상대] 또는 None, ...](최대 5세트, 0~60점)."""
+        if not isinstance(v, list) or not 1 <= len(v) <= 5:
+            raise HTTPException(400, "세트 점수가 올바르지 않습니다.")
+        out = []
+        for f in v:
+            if f is None:
+                out.append(None)
+            elif isinstance(f, list) and len(f) == 2 and all(isinstance(x, int) and 0 <= x <= 60 for x in f):
+                out.append(list(f))
+            else:
+                raise HTTPException(400, "세트 점수는 0~60 사이 숫자 두 개입니다.")
+        return out
+
     def clean_match_settings(m: dict) -> dict:
         m = m if isinstance(m, dict) else {}
         out = {}
@@ -687,6 +701,13 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
             if pts is not None and (len(pts) != 4 or not all(-0.5 <= a <= 1.5 for p in pts for a in p)):
                 raise HTTPException(400, "코트 모서리는 화면 안의 네 점이어야 합니다.")
             out["court"] = [[round(x, 4), round(y, 4)] for x, y in pts] if pts else None
+        if "fit" in m:                                  # 실제 점수 맞추기: {finals: [[우리, 상대] | None], changed: {랠리 id: us/them/skip}}
+            v = m.get("fit")
+            out["fit"] = None
+            if v:
+                finals = clean_finals((v or {}).get("finals") if isinstance(v, dict) else None)
+                changed = clean_overrides((v or {}).get("changed") or {})
+                out["fit"] = {"finals": finals, "changed": changed}
         if "trim" in m:                                 # 올릴 구간(원본 영상 초). 정보 표시·서버에서 자르기용
             t = m.get("trim")
             try:
@@ -1071,6 +1092,18 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
         gate.check(request)
         check_id(job_id)
         return jobs.update_match(job_id, clean_match_settings(settings), clean_overrides(overrides))
+
+    @app.post("/api/jobs/{job_id}/fit")
+    def match_fit(request: Request, job_id: str, finals: list = Body(...), settings: dict = Body({}),
+                  overrides: dict = Body({})):
+        """세트별 실제 점수에 맞게 고칠 랠리를 찾아 돌려준다(저장하지 않음: 화면에서 확인한 뒤 저장)."""
+        gate.check(request)
+        check_id(job_id)
+        res = jobs.load_match(job_id)
+        if res is None:
+            raise HTTPException(404, "경기 분석 결과를 찾을 수 없습니다.")
+        res = {**res, "settings": {**res["settings"], **clean_match_settings(settings)}}
+        return fit_finals(res, clean_finals(finals), clean_overrides(overrides))
 
     @app.post("/api/jobs/{job_id}/rallies")
     def match_rallies(request: Request, job_id: str, op: str = Body(...), rally: int = Body(...),

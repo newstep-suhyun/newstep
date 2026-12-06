@@ -2282,7 +2282,9 @@ function renderMatch(id, body) {
   const cur = { byId: {}, names: {} }, tags = {};
   const setWinner = (rid, v) => {
     const key = String(rid), s = cur.byId[rid], ov = overrides[key];
-    if (ov === v || (v !== "skip" && !ov && s?.auto === v)) delete overrides[key]; else overrides[key] = v;
+    const same = ov === v || (v !== "skip" && !ov && s?.auto === v);
+    if (player.queue && same) { checked.add(rid); paintPlayer(); return; }   // 확인 중: 이미 골라진 걸 누르면 '맞아요'
+    if (same) delete overrides[key]; else overrides[key] = v;
     paint();
     if (player.open && player.rid === rid) paintPlayer();
   };
@@ -2375,20 +2377,41 @@ function renderMatch(id, body) {
     el("form", { method: "dialog" }, el("button", { class: "close", "aria-label": "닫기" }, "✕")), pv, pErr, pDiag, pInfo);
   player.addEventListener("close", () => pv.pause());
   pv.addEventListener("timeupdate", () => {
-    if (player.stopAt && pv.currentTime >= player.stopAt) { pv.pause(); player.stopAt = null; }
+    if (!player.stopAt || pv.currentTime < player.stopAt) return;
+    if (player.loopFrom != null) { pv.currentTime = player.loopFrom; return; }    // 확인 모드: 랠리 끝 몇 초를 반복
+    pv.pause(); player.stopAt = null;
   });
-  const order = () => rallies.map((r) => r.id).filter((rid) => clipOf(rid));
+  const order = () => player.queue || rallies.map((r) => r.id).filter((rid) => clipOf(rid));
+  // 확인이 필요한 랠리: 실제 점수에 맞추려고 바꾼 것, 서브 쪽 판정이 애매한 것, 주심 신호와 다른 것, 노게임 같은 것
+  const checked = new Set();
+  const fitChanged = (rid) => { const c = settings.fit?.changed || {}; return c[rid] != null && overrides[String(rid)] === c[rid]; };
+  const doubtful = () => rallies.filter((r) => clipOf(r.id) && !checked.has(r.id) && (fitChanged(r.id)
+    || (!overrides[String(r.id)] && !cur.byId[r.id]?.after_end && (r.sure === false || (r.ref && !r.ref.agree) || r.no_game != null))))
+    .map((r) => r.id);
+  const startReview = () => {
+    const q = doubtful();
+    if (!q.length) return alert("확인할 랠리가 없어요.");
+    player.queue = q;
+    playRally(q[0], true);
+  };
+  player.addEventListener("close", () => { player.queue = null; player.loopFrom = null; paint(); });
   const paintPlayer = () => {
     const rid = player.rid, s = cur.byId[rid], n = cur.names, ov = overrides[String(rid)], skip = ov === "skip";
-    const ids = order(), i = ids.indexOf(rid);
-    pInfo.replaceChildren(
+    const ids = order(), i = ids.indexOf(rid), review = !!player.queue;
+    const fitV = fitChanged(rid) ? settings.fit.changed[rid] : null;
+    pInfo.replaceChildren(...[
+      review ? el("p", { class: "review-head" }, el("b", {}, `🔎 확인 ${i + 1} / ${ids.length}`),
+        player.loopFrom != null ? " · 랠리 끝 몇 초를 반복해서 보여 줘요" : " · 랠리 전체") : null,
+      review && fitV ? el("p", { class: "note-warn small" }, fitV === "skip"
+        ? "실제 점수에 맞추려고 '랠리 아님'으로 뺐어요. 진짜 랠리였나요?"
+        : `실제 점수에 맞추려고 ${fitV === "us" ? n.us : n.them} 득점으로 바꿨어요. 맞나요?`) : null,
       el("p", {}, el("b", {}, tags[rid] || "랠리"), ` · 원본 ${clock(byRally[rid].start)}`,
         skip || !s ? "" : ` · 서브 ${s.server === "us" ? n.us : n.them}${s.winner ? ` → ${s.after[0]}:${s.after[1]}` : ""}`),
       el("div", { class: "seg" },
         el("button", { type: "button", class: !skip && s?.winner === "us" ? "on us" : "", onclick: () => setWinner(rid, "us") }, `${n.us.slice(0, 6)} 득점`),
         el("button", { type: "button", class: !skip && s?.winner === "them" ? "on them" : "", onclick: () => setWinner(rid, "them") }, `${n.them.slice(0, 6)} 득점`),
         el("button", { type: "button", class: skip ? "on" : "", onclick: () => setWinner(rid, "skip") }, "랠리 아님")),
-      el("div", { class: "pnav" },
+      review ? null : el("div", { class: "pnav" },
         el("button", { type: "button", class: "btn ghost small", onclick: () => {
           const at = origAt(pv.currentTime), r = byRally[rid];
           if (at === null || at < r.start + 1 || at > r.end - 1) {
@@ -2399,19 +2422,28 @@ function renderMatch(id, body) {
         rallies[0]?.id !== rid ? el("button", { type: "button", class: "btn ghost small", onclick: () => {
           if (confirm("이 랠리를 앞 랠리와 하나로 합칠까요?")) editRallies("merge", rid);
         } }, "⤒ 앞 랠리와 합치기") : null),
-      el("p", { class: "muted small" }, "랠리 두 개가 붙어 있으면 뒤 랠리의 서브 장면에서 멈추고 '여기서 나누기'를 눌러 주세요. 하나가 둘로 잘렸으면 뒤쪽에서 '앞 랠리와 합치기'."),
+      review ? el("div", { class: "pnav" },
+        el("button", { type: "button", class: "btn small", onclick: () => {
+          checked.add(rid);
+          if (i < ids.length - 1) playRally(ids[i + 1], true); else { player.close(); alert("다 확인했어요. 고친 게 있으면 '저장'을 눌러 주세요."); }
+        } }, i < ids.length - 1 ? "✓ 맞아요 · 다음" : "✓ 맞아요 · 끝"),
+        el("button", { type: "button", class: "btn ghost small", onclick: () => playRally(rid, player.loopFrom == null) },
+          player.loopFrom != null ? "▶ 랠리 처음부터" : "🔁 끝부분만")) : null,
+      review ? null : el("p", { class: "muted small" }, "랠리 두 개가 붙어 있으면 뒤 랠리의 서브 장면에서 멈추고 '여기서 나누기'를 눌러 주세요. 하나가 둘로 잘렸으면 뒤쪽에서 '앞 랠리와 합치기'."),
       el("div", { class: "pnav" },
-        el("button", { type: "button", class: "btn ghost small", disabled: i <= 0, onclick: () => playRally(ids[i - 1]) }, "◀ 이전"),
-        el("button", { type: "button", class: "btn ghost small", onclick: () => playRally(rid) }, "↺ 다시"),
-        el("button", { type: "button", class: "btn ghost small", disabled: i < 0 || i >= ids.length - 1, onclick: () => playRally(ids[i + 1]) }, "다음 ▶")));
+        el("button", { type: "button", class: "btn ghost small", disabled: i <= 0, onclick: () => playRally(ids[i - 1], review) }, "◀ 이전"),
+        review ? null : el("button", { type: "button", class: "btn ghost small", onclick: () => playRally(rid) }, "↺ 다시"),
+        el("button", { type: "button", class: "btn ghost small", disabled: i < 0 || i >= ids.length - 1, onclick: () => playRally(ids[i + 1], review) }, "다음 ▶"))].filter(Boolean));
   };
-  const playRally = (rid) => {
+  const playRally = (rid, tail = false) => {
     const c = clipOf(rid);
     if (!c) return;
     player.rid = rid;
+    // 확인 모드: 득점은 랠리 끝에 정해지니 끝 5초쯤만 반복(공이 떨어지는 장면)
+    player.loopFrom = tail ? Math.max(c.t0, c.t1 - 5.5) : null;
     paintPlayer();
     if (!player.open) player.showModal();
-    const go = () => { pv.currentTime = c.t0; player.stopAt = c.t1; pv.play().catch(() => {}); };
+    const go = () => { pv.currentTime = player.loopFrom ?? c.t0; player.stopAt = c.t1; pv.play().catch(() => {}); };
     if (pv.readyState >= 1) go(); else { pv.preload = "auto"; pv.addEventListener("loadedmetadata", go, { once: true }); pv.load(); }
   };
   app.append(player);
@@ -2457,10 +2489,58 @@ function renderMatch(id, body) {
   }
   if (m.highlight_stale) videoCard.append(el("p", { class: "muted small" }, "⚠️ 점수를 고친 내용이 영상에는 아직 반영되지 않았어요."));
 
+  // 실제 점수 알려 주기: 세트별 최종 점수를 적으면 가장 의심스러운 랠리부터 고쳐 그 점수에 맞춘다(서버가 계산)
+  let fitMsg = null;
+  const fitBox = (sets, n) => {
+    const finals = settings.fit?.finals || [];
+    const rows = sets.map((x, i) => {
+      const f = finals[i] || [];
+      const inp = (j) => el("input", { type: "number", min: 0, max: 60, inputmode: "numeric", class: "score-in",
+        value: f[j] ?? "", "aria-label": `${x.no}세트 ${j ? n.them : n.us} 점수` });
+      return { x, a: inp(0), b: inp(1) };
+    });
+    const go = async (e) => {
+      const want = rows.map(({ a, b }) => (a.value === "" || b.value === "" ? null : [Number(a.value), Number(b.value)]));
+      if (!want.some(Boolean)) return alert("한 세트라도 점수를 적어 주세요.");
+      if (want.some((w) => w && (w.some((v) => !Number.isInteger(v) || v < 0 || v > 60)))) return alert("점수는 0~60 사이 숫자로 적어 주세요.");
+      // 지난번에 자동으로 바꾼 것은 되돌리고 다시 맞춘다(사용자가 직접 고친 것은 그대로)
+      const base = { ...overrides };
+      for (const [k, v] of Object.entries(settings.fit?.changed || {})) if (base[k] === v) delete base[k];
+      e.target.disabled = true;
+      try {
+        const { res, body: b } = await api(`api/jobs/${id}/fit`, { method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ finals: want, settings: { ...settings, fit: null }, overrides: base }) });
+        if (!res.ok) return alert(b.error || b.detail || "점수를 맞추지 못했어요.");
+        overrides = b.overrides;
+        settings.fit = { finals: want, changed: b.changed };
+        const nc = Object.keys(b.changed).length;
+        fitMsg = b.matched
+          ? (nc ? `✅ 랠리 ${nc}개를 고쳐 실제 점수에 맞췄어요. 아래 '헷갈리는 랠리 확인하기'로 고친 랠리를 영상으로 확인하고 저장해 주세요.` : "✅ 이미 실제 점수와 같아요.")
+          : `⚠️ 다 맞추지는 못했어요(${b.error}점 차이). 세트가 잘못 나뉘었을 수 있어요. 세트 수·'여기부터 새 세트'를 확인해 주세요.`;
+        paint();
+      } finally { e.target.disabled = false; }
+    };
+    return el("details", { class: "fit-box", open: !!settings.fit || null },
+      el("summary", {}, "📝 실제 점수 알려 주기 (자동으로 맞춰요)"),
+      el("p", { class: "muted small" }, "점수판에서 본 세트별 최종 점수를 적으면, 가장 헷갈리는 랠리부터 고쳐 그 점수에 맞춰요. 모르는 세트는 비워 두세요."),
+      ...rows.map(({ x, a, b }) => el("div", { class: "fit-row" }, el("span", {}, `${x.no}세트`),
+        el("span", { class: "small" }, n.us.slice(0, 6)), a, el("span", {}, ":"), b, el("span", { class: "small" }, n.them.slice(0, 6)))),
+      el("button", { class: "btn small", type: "button", onclick: go }, "이 점수에 맞추기"),
+      fitMsg ? el("p", { class: fitMsg.startsWith("⚠️") ? "note-warn small" : "small" }, fitMsg) : null);
+  };
+  const reviewBox = () => {
+    const q = doubtful();
+    if (!q.length) return null;
+    return el("div", { class: "review-box" },
+      el("button", { class: "btn", type: "button", onclick: startReview }, `🔎 헷갈리는 랠리 확인하기 (${q.length}개)`),
+      el("p", { class: "muted small" }, "랠리 끝 몇 초를 반복해서 보여 줘요. 누가 득점했는지만 보고 고르면 돼요."));
+  };
+
   const paint = () => {
     const n = names();
     const score = scoreRallies(rallies, settings.our_side, overrides, setTarget(settings.set_no), settings.set_no, settings.set_starts, settings.sets_total);
     const sets = setsOf(score), multi = sets.length > 1;
+    cur.byId = Object.fromEntries(score.map((x) => [x.id, x]));
     const lastSet = sets[sets.length - 1] || { no: settings.set_no || 1, target: setTarget(settings.set_no) };
     const rows = score.filter((s) => !s.after_end && (s.set || 1) === lastSet.no);
     const fin = rows.length ? rows[rows.length - 1].after : [0, 0];
@@ -2489,6 +2569,8 @@ function renderMatch(id, body) {
         unknown ? ` · 득점 팀 모름 ${unknown}개` : ""),
       el("p", { class: "muted small" }, "한 영상에 여러 세트를 이어 찍어도 돼요. 쉬는 시간으로 세트를 나누고 세트마다 코트를 바꿔서 세요(3세트는 8점에서도 교대). 세트가 잘못 나뉘었으면 새 세트 첫 랠리에서 '🏁 여기부터 새 세트'를 눌러 주세요(첫 랠리에 누르면 그 앞은 경기 전 몸풀기로 빠져요)."),
       el("p", { class: "muted small" }, "서브하는 쪽으로 득점 팀을 자동으로 알아낸 결과예요. 틀린 랠리는 아래 목록에서 눌러 고쳐 주세요."),
+      fitBox(sets, n),
+      reviewBox(),
       after.length ? el("p", { class: "note-warn small" }, `⚠️ 세트가 끝나는 점수(${after[0].target}점 이상·2점 차)가 됐는데 쉬는 시간 없이 랠리가 ${after.length}개 더 있어요(목록의 '세트 끝난 뒤'). `
         + "앞쪽에 득점 팀이 틀린 랠리가 있는지 확인해 주세요.") : null,
       !done && rows.length >= 10 ? el("p", { class: "note-warn small" }, `⚠️ 영상 끝까지 세트가 끝나는 점수(${tgtNow}점 이상·2점 차)가 안 됐어요. `
@@ -2556,7 +2638,8 @@ function renderMatch(id, body) {
           el("div", { class: "rally-body" },
             el("div", {}, el("b", {}, tag), el("span", { class: "muted small" }, ` ${clock(r.start)} · ${Math.round(r.end - r.start)}초`,
               r.heard?.serve || r.heard?.end ? " · 🔊" : "", r.ref?.agree ? " · 🧑‍⚖️" : ""),
-              r.no_game != null && !ov ? el("span", { class: "flag" }, "노게임? · 확인 필요")
+              fitChanged(r.id) ? el("span", { class: "flag" }, "실제 점수에 맞추려고 바꿈 · 확인 필요")
+                : r.no_game != null && !ov ? el("span", { class: "flag" }, "노게임? · 확인 필요")
                 : r.ref && !r.ref.agree && !ov ? el("span", { class: "flag" }, "주심 신호로 서브 쪽 고침 · 확인 필요")
                 : r.sure === false && !ov ? el("span", { class: "flag" }, "확인 필요") : null),
             r.no_game != null && !ov ? el("div", { class: "muted small" }, `🧑‍⚖️ 랠리 뒤 ${clock(r.no_game)}에 주심이 두 팔을 앞으로 내밀었어요. 노게임(재경기)이었다면 '랠리 아님'을 눌러 주세요(공을 받은 것일 수도 있어요).`) : null,

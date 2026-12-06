@@ -511,6 +511,84 @@ def sets_of(score: list[dict]) -> list[dict]:
     return list(sets.values())
 
 
+FIT_MAX_CHANGES = 12      # 실제 점수에 맞출 때 많아야 이만큼만 고친다(그보다 많이 틀리면 세트 나누기부터 틀린 것)
+
+
+def _serve_doubt(rallies: list[dict]) -> dict[int, float]:
+    """랠리 id → 서브 쪽 판정이 틀렸을 법한 정도(0 확실 ~ 1 모름). 득점 팀을 바꾸는 비용으로 쓴다."""
+    split = split_formations([r.get("receive") for r in rallies])
+    out = {}
+    for r in rallies:
+        if split and r.get("receive") is not None:
+            lo, hi = split
+            cut = lo + 0.3 * (hi - lo)
+            d = 1.0 - min(1.0, abs(r["receive"] - cut) / max(0.5 * (hi - lo), 1e-6))
+        else:
+            d = 0.35 if r.get("sure") else 0.7
+        if (r.get("ref") or {}).get("agree") is False:
+            d = min(1.0, d + 0.3)              # 주심 팔 신호와 다르면 더 의심
+        out[r["id"]] = round(d, 3)
+    return out
+
+
+def fit_finals(res: dict, finals: list, overrides: dict | None = None) -> dict:
+    """사용자가 알려 준 세트별 실제 점수([[우리, 상대], ...], 모르는 세트는 None)에 맞게 고칠 것을 찾는다.
+    가장 의심스러운 랠리부터: 득점 팀 바꾸기(다음 랠리 서브 쪽이 틀렸을 때) 또는 랠리 빼기(호루라기만 있고 랠리가
+    아니었을 때). 사용자가 직접 고친 것은 건드리지 않는다. 돌려주는 것: {overrides, changed, matched, sets}."""
+    st = res["settings"]
+    base = {str(k): v for k, v in (overrides if overrides is not None else res.get("overrides") or {}).items()}
+    want = [list(f) if f else None for f in finals]
+    n_sets = st.get("sets_total") or (len(want) if len(want) > 1 else None)
+    rallies = res["rallies"]
+    doubt = _serve_doubt(rallies)
+    order = {r["id"]: k for k, r in enumerate(rallies)}
+
+    def run(ov):
+        sc = score_rallies(rallies, st["our_side"], ov, set_target(st), st.get("set_no"), st.get("set_starts"), n_sets)
+        sets = sets_of(sc)
+        err = 0
+        for k, w in enumerate(want):
+            if w is None:
+                continue
+            got = sets[k]["final"] if k < len(sets) else [0, 0]
+            err += abs(got[0] - w[0]) + abs(got[1] - w[1])
+        return err, sc, sets
+
+    ov = dict(base)
+    err, sc, sets = run(ov)
+    changed: dict[str, str] = {}
+    cost_total = 0.0
+    while err and len(changed) < FIT_MAX_CHANGES:
+        best = None
+        rows = [x for x in sc if not x.get("warmup")]
+        for k, row in enumerate(rows):
+            rid = str(row["id"])
+            if rid in base or rid in changed or row.get("after_end"):
+                continue
+            nxt = rows[k + 1]["id"] if k + 1 < len(rows) else None
+            r = rallies[order[row["id"]]]
+            flip_cost = 1.2 - (doubt.get(nxt, 0.7) if nxt is not None else 0.7)
+            short = (r.get("end", 0) - r.get("start", 0)) < 5 or r.get("flights", 99) <= 5
+            skip_cost = (0.4 if short else 1.1) + (0.4 if (r.get("heard") or {}).get("serve") else 0.0)
+            for v, cost in ((("them" if row["winner"] == "us" else "us"), flip_cost), ("skip", skip_cost)):
+                if row["winner"] is None and v != "skip":
+                    continue
+                e, s2, se2 = run({**ov, rid: v})
+                if e >= err:
+                    continue
+                key = (cost / (err - e), cost)
+                if best is None or key < best[0]:
+                    best = (key, rid, v, e, s2, se2, cost)
+        if best is None:
+            break
+        _, rid, v, err, sc, sets, cost = best
+        ov[rid] = v
+        changed[rid] = v
+        cost_total += cost
+    return {"overrides": ov, "changed": changed, "matched": err == 0, "error": err,
+            "sets": [s["final"] for s in sets]}
+
+
 def score_match(res: dict) -> dict:
     """결과(res)의 점수·세트·최종 점수를 다시 센다."""
     st = res["settings"]

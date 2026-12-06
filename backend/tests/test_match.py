@@ -675,3 +675,65 @@ def test_court_setting_validated(tmp_path):
     r = c.post("/api/uploads", json={"filename": "a.mp4", "size": 10, "kind": "match",
                                      "match": {"court": [[0, 0], [1, 1]]}})
     assert r.status_code in (400, 404, 405, 422)
+
+
+def _set_of(sides, start=0.0, gap=20.0, sure=None):
+    out = []
+    for k, sd in enumerate(sides):
+        out.append({"id": k, "start": start + k * gap, "end": start + k * gap + 8, "serve_side": sd, "flights": 10,
+                    "sure": True if sure is None else sure[k], "heard": {"serve": True}})
+    return out
+
+
+def test_fit_finals_fixes_least_sure_rally():
+    """실제 점수를 알면 가장 의심스러운 랠리의 서브 쪽(=앞 랠리 득점 팀)을 고쳐 맞춘다."""
+    # 우리=near. near가 21점, far가 19점이 되도록: 서브 쪽 순서를 만든 뒤 하나를 틀리게 한다
+    truth = ["near"] + ["near", "far"] * 19 + ["near", "near"]
+    sides = list(truth)
+    sides[10] = "far" if sides[10] == "near" else "near"          # 판정 하나가 틀림(확신 낮음)
+    sure = [True] * len(sides)
+    sure[10] = False
+    res = {"settings": {"our_side": "near", "set_no": 1}, "rallies": _set_of(sides, sure=sure), "overrides": {}}
+    good = match.sets_of(match.score_rallies(_set_of(truth), "near"))[0]["final"]
+    bad = match.sets_of(match.score_rallies(res["rallies"], "near"))[0]["final"]
+    assert good != bad
+    f = match.fit_finals(res, [good])
+    assert f["matched"] and f["sets"] == [good]
+    assert list(f["changed"]) == ["9"]                     # 틀린 서브 쪽(10) 바로 앞 랠리의 득점 팀
+    # 사용자가 직접 고친 것은 건드리지 않는다
+    f2 = match.fit_finals(res, [good], {"9": f["changed"]["9"]})
+    assert f2["changed"] == {} and f2["matched"]
+
+
+def test_fit_finals_drops_fake_short_rally():
+    """서브 아닌 호루라기로 생긴 짧은 가짜 랠리는 빼서 맞춘다."""
+    truth = ["near", "near", "far", "far", "near"] * 8
+    rallies = _set_of(truth)
+    fake = {"id": 99, "start": rallies[5]["start"] + 9, "end": rallies[5]["start"] + 11, "serve_side": "far",
+            "flights": 2, "sure": False, "heard": {"serve": False}}
+    rallies = rallies[:6] + [fake] + rallies[6:]
+    good = match.sets_of(match.score_rallies(_set_of(truth), "near"))[0]["final"]
+    res = {"settings": {"our_side": "near", "set_no": 1}, "rallies": rallies, "overrides": {}}
+    f = match.fit_finals(res, [good])
+    assert f["matched"] and f["changed"].get("99") == "skip"
+
+
+def test_fit_endpoint(tmp_path, monkeypatch):
+    monkeypatch.setattr(server, "analyze_match", fake_analyze_match)
+    monkeypatch.setattr(server, "match_rerender", fake_rerender)
+    c = TestClient(server.create_app(data_dir=tmp_path / "d", archive_dir=tmp_path / "a"))
+    up = c.post("/api/uploads", json={"filename": "s.mp4", "size": 0, "stream": True, "kind": "match",
+                                      "match": {"our_side": "near"}}).json()["upload_id"]
+    c.put(f"/api/uploads/{up}?offset=0", content=b"x" * 10)
+    c.post(f"/api/uploads/{up}/complete", json={"size": 10})
+    wait_done(c, up)
+    r = c.post(f"/api/jobs/{up}/fit", json={"finals": [[2, 0]], "overrides": {}})
+    assert r.status_code == 200
+    b = r.json()
+    assert set(b) >= {"overrides", "changed", "matched", "sets"}
+    assert c.post(f"/api/jobs/{up}/fit", json={"finals": [[2, "x"]]}).status_code == 400
+    # 맞춘 내용(fit)은 설정으로 저장된다
+    r = c.post(f"/api/jobs/{up}/match", json={"settings": {"fit": {"finals": [[2, 0]], "changed": b["changed"]}},
+                                              "overrides": b["overrides"]})
+    assert r.status_code == 200
+    assert wait_done(c, up)["match"]["settings"]["fit"]["finals"] == [[2, 0]]
