@@ -1705,14 +1705,16 @@ function pointLabel([a, b], target = 21) {
   return "";
 }
 
-// 여러 세트 영상: 세트 끝 점수 뒤 오래 쉬면 다음 세트(0:0, 코트 교대), 마지막 세트(15점)는 8점에서 코트 교대
-const SET_BREAK = 100, SET_BREAK_FORCE = 180, SWITCH_AT = 8, SWITCH_PAUSE = 40;
-function scoreRallies(rallies, ourSide, overrides = {}, target = 21, firstSet = null) {
+// 서버 score_rallies와 같은 규칙. 여러 세트 영상: 쉬는 시간으로 세트를 나누고(세트 끝 점수 뒤 75초 / 끝 가까운 점수에서 100초,
+// 사용자가 고른 '여기부터 새 세트'), 세트마다 코트 교대, 마지막 세트(15점)는 8점에서 교대. 첫 세트 전 몸풀기는 뺀다
+const SET_BREAK = 75, SET_BREAK_LOOSE = 100, SWITCH_AT = 8, SWITCH_PAUSE = 40;
+function scoreRallies(rallies, ourSide, overrides = {}, target = 21, firstSet = null, starts = []) {
   const flip = { near: "far", far: "near" };
+  const startSet = new Set((starts || []).map(Number));
   const act = rallies.filter((r) => overrides[String(r.id)] !== "skip");
   const n0 = Number.isInteger(firstSet) ? firstSet : 1;
   let n = n0, tgt = Number.isInteger(firstSet) ? setTarget(n) : target;
-  let side = ourSide, swapped = false, us = 0, them = 0, over = false, fresh = true;
+  let side = ourSide, swapped = false, us = 0, them = 0, over = false, fresh = true, seg0 = 0, endedAny = false;
   const out = [];
   act.forEach((r, k) => {
     const team = (sd) => (sd === side ? "us" : "them");
@@ -1722,15 +1724,22 @@ function scoreRallies(rallies, ourSide, overrides = {}, target = 21, firstSet = 
     const gap = nxt ? (nxt.start != null && r.end != null ? nxt.start - r.end : 0) : null;
     const finishing = setOver(us + 1, them, tgt) ? "us" : setOver(us, them + 1, tgt) ? "them" : null;
     const deciding = tgt === 15;
+    const lead = Math.max(us, them);
+    let brk = null;
+    if (nxt && !over && n < 5) {
+      if (startSet.has(nxt.id)) brk = !endedAny && lead < tgt - 5 && n === n0 ? "warmup" : "manual";
+      else if (gap >= SET_BREAK && finishing) brk = "end";
+      else if (gap >= SET_BREAK_LOOSE && lead >= tgt - 5) brk = "loose";
+      else if (gap >= SET_BREAK_LOOSE && !endedAny && n === n0 && lead < 10) brk = "warmup";
+    }
     const nextSide = (w) => {
       const [a, b] = w === "us" ? [us + 1, them] : [us, them + 1];
       return deciding && !swapped && Math.max(a, b) >= SWITCH_AT ? flip[side] : side;
     };
     let auto;
-    if (!nxt) auto = finishing;
+    if (!nxt || ["end", "manual", "loose"].includes(brk)) auto = finishing || (!nxt || us === them ? null : us > them ? "us" : "them");
+    else if (brk === "warmup") auto = null;
     else if (over) auto = team(nxt.serve_side);
-    else if (finishing && gap >= SET_BREAK) auto = finishing;
-    else if (gap >= SET_BREAK_FORCE && Math.max(us, them) >= tgt - 6 && us !== them) auto = us > them ? "us" : "them";
     else {
       let ok = ["us", "them"].filter((w) => (nxt.serve_side === nextSide(w) ? "us" : "them") === w);
       if (ok.length === 2) {
@@ -1749,12 +1758,16 @@ function scoreRallies(rallies, ourSide, overrides = {}, target = 21, firstSet = 
       after_end: over, set: n, target: tgt };
     out.push(row);
     const ended = setOver(us, them, tgt);
-    const forced = !over && !ended && gap != null && gap >= SET_BREAK_FORCE && Math.max(us, them) >= tgt - 6 && us !== them;
     over = over || ended;
-    if (nxt && gap >= SET_BREAK && (over || forced) && n < 5) {
-      if (forced) row.set_forced = true;
-      row.set_end = true;
-      n++; tgt = setTarget(n); us = them = 0; over = false; fresh = true;
+    if (!brk && nxt && n < 5 && (startSet.has(nxt.id) || (over && gap >= SET_BREAK))) brk = "end";
+    if (brk === "warmup") {
+      for (const x of out.slice(seg0)) Object.assign(x, { warmup: true, after_end: true, winner: null, after: [0, 0], before: [0, 0] });
+      us = them = 0; over = false; fresh = true; seg0 = out.length; side = ourSide; swapped = false;
+    } else if (brk) {
+      if ((brk === "loose" || brk === "manual") && !ended) row.set_forced = true;
+      if (brk === "manual") row.set_manual = true;
+      row.set_end = true; endedAny = true;
+      n++; tgt = setTarget(n); us = them = 0; over = false; fresh = true; seg0 = out.length;
       side = (n - n0) % 2 === 0 ? ourSide : flip[ourSide]; swapped = false;
     }
   });
@@ -1766,6 +1779,7 @@ function setsOf(score) {
     const no = s.set || 1;
     if (!sets.has(no)) sets.set(no, { no, final: [0, 0], target: s.target || 21, forced: false });
     const d = sets.get(no);
+    if (s.warmup) continue;
     if (!s.after_end) d.final = s.after;
     d.forced = d.forced || !!s.set_forced;
   }
@@ -2366,7 +2380,7 @@ function renderMatch(id, body) {
 
   const paint = () => {
     const n = names();
-    const score = scoreRallies(rallies, settings.our_side, overrides, setTarget(settings.set_no), settings.set_no);
+    const score = scoreRallies(rallies, settings.our_side, overrides, setTarget(settings.set_no), settings.set_no, settings.set_starts);
     const sets = setsOf(score), multi = sets.length > 1;
     const lastSet = sets[sets.length - 1] || { no: settings.set_no || 1, target: setTarget(settings.set_no) };
     const rows = score.filter((s) => !s.after_end && (s.set || 1) === lastSet.no);
@@ -2374,7 +2388,7 @@ function renderMatch(id, body) {
     const tgtNow = lastSet.target;
     const done = setOver(fin[0], fin[1], tgtNow);
     const unknown = score.filter((s) => !s.after_end && !s.winner).length;
-    const after = score.filter((s) => s.after_end);
+    const after = score.filter((s) => s.after_end && !s.warmup);
     const won = [sets.filter((x) => setOver(...x.final, x.target) && x.final[0] > x.final[1]).length,
       sets.filter((x) => setOver(...x.final, x.target) && x.final[1] > x.final[0]).length];
     head.replaceChildren(...[
@@ -2394,7 +2408,7 @@ function renderMatch(id, body) {
       el("p", { class: "muted small center" }, multi ? (done ? "" : `마지막 ${lastSet.no}세트는 끝나는 점수가 안 됐어요`)
         : done ? `${fin[0] > fin[1] ? n.us : n.them} 세트 승리` : "세트 끝을 찾지 못했어요 · 아래에서 고쳐 주세요",
         unknown ? ` · 득점 팀 모름 ${unknown}개` : ""),
-      el("p", { class: "muted small" }, "한 영상에 여러 세트를 이어 찍어도 돼요. 세트가 끝나는 점수 뒤 오래 쉬면 다음 세트로 나누고, 세트마다 코트를 바꿔서 세요(3세트는 8점에서도 교대)."),
+      el("p", { class: "muted small" }, "한 영상에 여러 세트를 이어 찍어도 돼요. 쉬는 시간으로 세트를 나누고 세트마다 코트를 바꿔서 세요(3세트는 8점에서도 교대). 세트가 잘못 나뉘었으면 새 세트 첫 랠리에서 '🏁 여기부터 새 세트'를 눌러 주세요(첫 랠리에 누르면 그 앞은 경기 전 몸풀기로 빠져요)."),
       el("p", { class: "muted small" }, "서브하는 쪽으로 득점 팀을 자동으로 알아낸 결과예요. 틀린 랠리는 아래 목록에서 눌러 고쳐 주세요."),
       after.length ? el("p", { class: "note-warn small" }, `⚠️ 세트가 끝나는 점수(${after[0].target}점 이상·2점 차)가 됐는데 쉬는 시간 없이 랠리가 ${after.length}개 더 있어요(목록의 '세트 끝난 뒤'). `
         + "앞쪽에 득점 팀이 틀린 랠리가 있는지 확인해 주세요.") : null,
@@ -2421,6 +2435,13 @@ function renderMatch(id, body) {
     // 랠리 목록
     const byId = Object.fromEntries(score.map((s) => [s.id, s]));
     cur.byId = byId; cur.names = n;
+    const starts = new Set(settings.set_starts || []);
+    const toggleStart = (rid) => {
+      const st = new Set(settings.set_starts || []);
+      st.has(rid) ? st.delete(rid) : st.add(rid);
+      settings.set_starts = [...st].sort((a, b) => a - b);
+      paint();
+    };
     let k = 0, curSet = null;
     const items = [];
     for (const r of rallies) {
@@ -2445,7 +2466,7 @@ function renderMatch(id, body) {
         const skip = ov === "skip";
         if (!skip && s && !s.after_end) k++;
         const set = (v) => setWinner(r.id, v);
-        const tag = skip ? "랠리 아님" : s?.after_end ? "세트 끝난 뒤" : multi ? `${s?.set}세트 랠리 ${k}` : `랠리 ${k}`;
+        const tag = skip ? "랠리 아님" : s?.warmup ? "경기 전" : s?.after_end ? "세트 끝난 뒤" : multi ? `${s?.set}세트 랠리 ${k}` : `랠리 ${k}`;
         tags[r.id] = tag;
         return el("li", { class: `rally ${skip || s?.after_end ? "off" : ""}` },
           el("button", { type: "button", class: "thumb", "aria-label": `${tag} 영상 보기`,
@@ -2468,7 +2489,9 @@ function renderMatch(id, body) {
             el("div", { class: "seg" },
               el("button", { type: "button", class: !skip && s?.winner === "us" ? "on us" : "", onclick: () => set("us") }, `${n.us.slice(0, 6)} 득점`),
               el("button", { type: "button", class: !skip && s?.winner === "them" ? "on them" : "", onclick: () => set("them") }, `${n.them.slice(0, 6)} 득점`),
-              el("button", { type: "button", class: skip ? "on" : "", onclick: () => set("skip") }, "랠리 아님"))));
+              el("button", { type: "button", class: skip ? "on" : "", onclick: () => set("skip") }, "랠리 아님")),
+            skip ? null : el("button", { type: "button", class: `linkish small ${starts.has(r.id) ? "on" : ""}`,
+              onclick: () => toggleStart(r.id) }, starts.has(r.id) ? "🏁 새 세트 시작 (취소하려면 누르기)" : "🏁 여기부터 새 세트")));
       }))].filter(Boolean));
 
     // 저장 막대

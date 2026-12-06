@@ -84,6 +84,25 @@ def _segments(F: np.ndarray, min_dur: float = 0.08):
     return segs
 
 
+def long_cut(durs: list[float]) -> float:
+    """서브 허락(길게)·랠리 끝(짧게) 호루라기를 가르는 길이. 보통 LONG(0.6초).
+
+    랠리마다 서브 호루라기는 한 번, 끝 호루라기는 많아야 한 번이라 서브가 전체의 40%는 넘어야 한다.
+    그보다 적으면 짧게 부는 주심이다(0.3~0.6초): 더 짧은 쪽에서 길이가 뚝 끊기는 곳(빈 구간)을 찾아 쓴다."""
+    d = sorted(x for x in durs if x > 0)
+    if len(d) < 12 or sum(x >= LONG for x in d) >= 0.4 * len(d):
+        return LONG
+    best, cut = 0.0, LONG
+    for i in range(len(d) - 1):
+        a, b = d[i], d[i + 1]
+        if not (0.2 <= b <= LONG) or min(i + 1, len(d) - i - 1) < 0.25 * len(d):
+            continue
+        gap = np.log(b / a)
+        if gap > best:
+            best, cut = gap, (a * b) ** 0.5
+    return round(cut, 3) if best >= np.log(1.15) else LONG
+
+
 def find_whistles(x: np.ndarray | None) -> list[dict]:
     """우리 주심 호루라기: [{t(시작 초), dur, kind: "serve"|"end", f, level}]. 못 믿겠으면 []."""
     if x is None or len(x) < SR * 10:
@@ -105,10 +124,11 @@ def find_whistles(x: np.ndarray | None) -> list[dict]:
             e["level"] = max(e["level"], s["level"])
         else:
             events.append({"t": s["t"], "dur": s["dur"], "longest": s["dur"], "f": round(s["f"]), "level": s["level"]})
+    cut = long_cut([e["longest"] for e in events])
     for e in events:
-        e["kind"] = "serve" if e.pop("longest") >= LONG else "end"
+        e["kind"] = "serve" if e.pop("longest") >= cut else "end"
         e["level"] = round(e["level"], 1)
-    log.info("whistles: pitch %.0f Hz, %d events", pitch, len(events))
+    log.info("whistles: pitch %.0f Hz, %d events, serve if >= %.2fs", pitch, len(events), cut)
     return events
 
 

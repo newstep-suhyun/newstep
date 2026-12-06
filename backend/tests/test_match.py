@@ -536,3 +536,35 @@ def test_whole_match_video_split_into_sets():
     short = [{"id": k, "start": k * 30.0 + (60 if k > 5 else 0), "end": k * 30.0 + 8 + (60 if k > 5 else 0),
               "serve_side": "near"} for k in range(10)]
     assert {x["set"] for x in match.score_rallies(short, "near")} == {1}
+
+
+def test_warmup_dropped_and_manual_set_start():
+    """경기 전 몸풀기(낮은 점수 뒤 긴 휴식)는 점수에서 빼고, 사용자가 고른 '여기부터 새 세트'로 세트를 나눈다."""
+    rallies, t = [], 0.0
+
+    def add(side, n, gap=20.0):
+        nonlocal t
+        for _ in range(n):
+            rallies.append({"id": len(rallies), "start": t, "end": t + 8, "serve_side": side})
+            t += 8 + gap
+
+    add("far", 5)                          # 몸풀기 중 잡힌 공
+    t += 120
+    add("near", 21)                        # 1세트 21:0
+    t += 80                                # 짧은 세트 휴식(80초)도 세트 끝 점수면 나눈다
+    add("far", 10)                         # 2세트(우리 먼 쪽)
+    sc = match.score_rallies(rallies, "near")
+    assert all(s["warmup"] for s in sc[:5]) and sc[5]["before"] == [0, 0]
+    sets = match.sets_of(sc)
+    assert [(x["no"], x["final"]) for x in sets] == [(1, [21, 0]), (2, [9, 0])]   # 영상 마지막 랠리는 득점 팀 모름
+    # 사용자가 2세트 중간(랠리 31)을 새 세트로 고르면 3세트가 된다(점수가 덜 됐으니 확인 필요 표시)
+    sc = match.score_rallies(rallies, "near", starts=[31])
+    sets = match.sets_of(sc)
+    assert [x["no"] for x in sets] == [1, 2, 3] and sets[1]["forced"]
+
+
+def test_set_starts_setting_validated(tmp_path):
+    c = TestClient(server.create_app(data_dir=tmp_path / "d"))
+    r = c.post("/api/uploads", json={"filename": "a.mp4", "size": 10, "kind": "match",
+                                     "match": {"set_starts": ["x"]}})
+    assert r.status_code in (400, 404, 405, 422)

@@ -136,6 +136,7 @@ SERVE_EDGE = 0.1         # 서브 공으로 보는 출발점: 이 영상 공 비
 SERVE_LOOK = 11.0        # 랠리 시작에서 이만큼 안에서 서브 공을 찾는다(초)
 
 
+
 def _edge_score(f: dict, my: float, sy: float, ma: float, sa: float) -> float:
     """화면 아래(가까운 엔드라인)·큰 공일수록 크고, 위(먼 엔드라인)·작은 공일수록 작은 값(serve_sides와 같은 기준)."""
     return (f["y0"] - my) / sy + 0.5 * (np.log(max(f["area0"], 1e-5)) - ma) / sa
@@ -255,8 +256,8 @@ def set_over(a: int, b: int, target: int = TARGET) -> bool:
     return max(a, b) >= target and abs(a - b) >= 2
 
 
-SET_BREAK = 100.0        # 세트 사이 쉬는 시간: 세트가 끝나는 점수 뒤로 이만큼 랠리가 없으면 다음 세트(초)
-SET_BREAK_FORCE = 180.0  # 점수가 덜 맞아도 이만큼 오래 쉬면 세트가 바뀐 것으로 본다(초)
+SET_BREAK = 75.0         # 세트 사이 쉬는 시간: 세트가 끝나는 점수 뒤로 이만큼 랠리가 없으면 다음 세트(초)
+SET_BREAK_LOOSE = 100.0  # 점수가 세트 끝에 5점 안으로 가까우면 이만큼 쉬어도 다음 세트(점수가 조금 틀렸을 때)
 SWITCH_AT = 8            # 마지막 세트(15점)는 한 팀이 8점이 되면 코트를 바꾼다
 SWITCH_PAUSE = 40.0      # 코트를 바꾸느라 랠리 사이가 이만큼 길어진다(초)
 
@@ -266,21 +267,25 @@ def target_of(set_no) -> int:
 
 
 def score_rallies(rallies: list[dict], our_side: str, overrides: dict | None = None, target: int = TARGET,
-                  first_set: int | None = None) -> list[dict]:
+                  first_set: int | None = None, starts=None) -> list[dict]:
     """랠리별 서브 팀·득점 팀·점수·세트. overrides: {랠리 id(문자열): "us" | "them" | "skip"}.
 
     서브 팀: 세트 첫 랠리는 영상에서 본 쪽, 그 뒤로는 직전 랠리를 이긴 팀(규칙).
     득점 팀: 다음 랠리의 서브 쪽. 세트 마지막 랠리는 세트가 끝나는 쪽.
-    여러 세트를 한 영상에 찍었으면: 세트가 끝나는 점수 뒤 오래 쉬면(SET_BREAK) 다음 세트로 넘어가고,
-    세트마다 코트를 바꾼다(우리 코트가 반대쪽이 된다). 마지막 세트(15점)는 8점에서 한 번 더 바꾼다.
+    여러 세트를 한 영상에 찍었으면 쉬는 시간으로 세트를 나눈다:
+    - 세트가 끝나는 점수 뒤 SET_BREAK 넘게 쉼 / 세트 끝 가까운 점수(5점 안)에서 SET_BREAK_LOOSE 넘게 쉼
+    - starts: 사용자가 '여기부터 새 세트'로 고른 랠리 id들
+    - 첫 세트가 낮은 점수일 때 길게 쉬면 그 앞은 경기 전 몸풀기(warmup)로 뺀다
+    세트마다 코트를 바꾼다(우리 코트가 반대쪽). 마지막 세트(15점)는 8점에서 한 번 더 바꾼다.
     our_side·target은 영상 첫 세트 기준. first_set: 영상 첫 세트 번호(모르면 None → 1세트부터 센다)."""
     overrides = {str(k): v for k, v in (overrides or {}).items()}
+    starts = {int(x) for x in (starts or [])}
     act = [r for r in rallies if overrides.get(str(r["id"])) != "skip"]
     flip = {"near": "far", "far": "near"}
     n = n0 = first_set if isinstance(first_set, int) else 1
     tgt = target if not isinstance(first_set, int) else target_of(n)
     side, swapped = our_side, False
-    out, us, them, over, fresh = [], 0, 0, False, True
+    out, us, them, over, fresh, seg0, ended_any = [], 0, 0, False, True, 0, False
     for k, r in enumerate(act):
         team = lambda s, side=side: "us" if s == side else "them"   # noqa: E731
         server = team(r["serve_side"]) if fresh or not out else (out[-1]["winner"] or team(r["serve_side"]))
@@ -289,19 +294,29 @@ def score_rallies(rallies: list[dict], our_side: str, overrides: dict | None = N
         gap = (nxt["start"] - r["end"] if "start" in nxt and "end" in r else 0.0) if nxt else None
         finishing = "us" if set_over(us + 1, them, tgt) else "them" if set_over(us, them + 1, tgt) else None
         deciding = tgt == 15
+        lead = max(us, them)
+        brk = None                             # 이 랠리 뒤에 세트가 바뀌는지(점수 매기기 전에 아는 것)
+        if nxt is not None and not over and n < 5:
+            if nxt["id"] in starts:
+                brk = "warmup" if not ended_any and lead < tgt - 5 and n == n0 else "manual"
+            elif gap >= SET_BREAK and finishing:
+                brk = "end"
+            elif gap >= SET_BREAK_LOOSE and lead >= tgt - 5:
+                brk = "loose"
+            elif gap >= SET_BREAK_LOOSE and not ended_any and n == n0 and lead < 10:
+                brk = "warmup"
 
         def next_side(w):                      # w가 이기면 다음 랠리 때 우리 코트(마지막 세트 8점 코트 교대)
             a, b = (us + 1, them) if w == "us" else (us, them + 1)
             return flip[side] if deciding and not swapped and max(a, b) >= SWITCH_AT else side
 
-        if nxt is None:
-            auto = finishing
+        if nxt is None or brk in ("end", "manual", "loose"):
+            # 세트 마지막 랠리: 세트를 끝낼 수 있는 팀, 아니면 앞선 팀(같으면 모름)
+            auto = finishing or (None if nxt is None or us == them else "us" if us > them else "them")
+        elif brk == "warmup":
+            auto = None
         elif over:
             auto = team(nxt["serve_side"])
-        elif finishing and gap >= SET_BREAK:
-            auto = finishing                   # 세트 포인트 뒤 긴 휴식: 세트를 끝낸 팀
-        elif gap >= SET_BREAK_FORCE and max(us, them) >= tgt - 6 and us != them:
-            auto = "us" if us > them else "them"
         else:
             ok = [w for w in ("us", "them") if ("us" if nxt["serve_side"] == next_side(w) else "them") == w]
             if len(ok) == 2:                   # 8점 코트 교대 여부로 둘 다 말이 됨: 코트를 바꾸느라 오래 쉬었으면 교대
@@ -321,17 +336,26 @@ def score_rallies(rallies: list[dict], our_side: str, overrides: dict | None = N
                "before": list(before), "after": [us, them], "after_end": over, "set": n, "target": tgt}
         out.append(row)
         ended = set_over(us, them, tgt)
-        forced = not over and not ended and gap is not None and gap >= SET_BREAK_FORCE \
-            and max(us, them) >= tgt - 6 and us != them
         over = over or ended
-        if nxt is not None and gap >= SET_BREAK and (over or forced) and n < 5:
-            if forced:
-                row["set_forced"] = True       # 세트 끝 점수가 안 됐는데 오래 쉼: 점수 확인 필요
+        if brk is None and nxt is not None and n < 5 and (nxt["id"] in starts or (over and gap >= SET_BREAK)):
+            brk = "end"                        # 세트 끝난 뒤 공 주고받기가 있었어도 길게 쉬면 다음 세트
+        if brk == "warmup":                    # 몸풀기: 지금까지를 점수에서 빼고 같은 세트를 0:0부터
+            for x in out[seg0:]:
+                x.update(warmup=True, after_end=True, winner=None, after=[0, 0], before=[0, 0])
+            us = them = 0
+            over, fresh, seg0 = False, True, len(out)
+            side, swapped = our_side, False
+        elif brk:
+            if brk in ("loose", "manual") and not ended:
+                row["set_forced"] = True       # 세트 끝 점수가 안 됐는데 세트가 바뀜: 점수 확인 필요
+            if brk == "manual":
+                row["set_manual"] = True
             row["set_end"] = True
+            ended_any = True
             n += 1                             # 다음 세트: 점수 0:0, 코트 교대
             tgt = target_of(n)
             us = them = 0
-            over, fresh = False, True
+            over, fresh, seg0 = False, True, len(out)
             side, swapped = (our_side if (n - n0) % 2 == 0 else flip[our_side]), False
     return out
 
@@ -342,6 +366,8 @@ def sets_of(score: list[dict]) -> list[dict]:
     for s in score:
         d = sets.setdefault(s.get("set", 1), {"no": s.get("set", 1), "final": [0, 0], "target": s.get("target", TARGET),
                                               "forced": False})
+        if s.get("warmup"):
+            continue
         if not s["after_end"]:
             d["final"] = s["after"]
         d["forced"] = d["forced"] or bool(s.get("set_forced"))
@@ -352,7 +378,8 @@ def score_match(res: dict) -> dict:
     """결과(res)의 점수·세트·최종 점수를 다시 센다."""
     st = res["settings"]
     res["target"] = set_target(st)
-    res["score"] = score_rallies(res["rallies"], st["our_side"], res.get("overrides"), res["target"], st.get("set_no"))
+    res["score"] = score_rallies(res["rallies"], st["our_side"], res.get("overrides"), res["target"], st.get("set_no"),
+                                 st.get("set_starts"))
     res["sets"] = sets_of(res["score"])
     res["final"] = res["sets"][-1]["final"] if res["sets"] else [0, 0]
     return res
