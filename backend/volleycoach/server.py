@@ -906,6 +906,34 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
         check_id(job_id)
         return image_file(job_id, name)
 
+    @app.get("/api/jobs/{job_id}/media/{name}/check")
+    def media_check(request: Request, job_id: str, name: str):
+        """영상이 안 나올 때 원인 찾기: 서버 파일 크기·손상 여부, 구간 요청(Range)이 서버까지 왔는지."""
+        gate.check(request)
+        check_id(job_id)
+        if not MEDIA_NAME.match(name):
+            raise HTTPException(404)
+        out = {"range_seen": request.headers.get("range"), "where": None}
+        for where, path in (("local", jobs.result_dir(job_id) / name),
+                            ("archive", jobs.archive / job_id / name if jobs.archive else None)):
+            if path is not None and path.exists():
+                out.update(where=where, size=path.stat().st_size)
+                break
+        else:
+            return out
+        try:
+            import cv2
+            cap = cv2.VideoCapture(str(path))
+            n, fps = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)), cap.get(cv2.CAP_PROP_FPS) or 0
+            out.update(frames=n, duration=round(n / fps, 1) if fps else None, first_ok=bool(cap.read()[0]))
+            if n > 2:
+                cap.set(cv2.CAP_PROP_POS_FRAMES, n - 2)
+                out["last_ok"] = bool(cap.read()[0])
+            cap.release()
+        except Exception as e:                       # 진단은 실패해도 알려 준다
+            out["probe_error"] = str(e)[:200]
+        return out
+
     @app.get("/api/jobs/{job_id}/media/{name}")
     def media(request: Request, job_id: str, name: str, download: bool = False, v: str = ""):
         gate.check(request)

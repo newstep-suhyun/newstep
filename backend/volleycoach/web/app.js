@@ -2140,16 +2140,33 @@ function renderMatch(id, body) {
       pv.src = hlSrc.replace(/v=[^&]*/, `v=${Date.now()}`);
       if (player.rid != null) playRally(player.rid);
     } }, "↻ 다시 불러오기"));
+  const pDiag = el("p", { class: "muted small diag" });
   pv.addEventListener("error", async () => {
     pErr.hidden = false;
-    try {   // 파일이 아예 없는지(404) 알려 준다
-      const r = await fetch(pv.currentSrc || hlSrc, { headers: { Range: "bytes=0-0" }, cache: "no-store" });
-      if (r.status === 404) pErr.firstChild.textContent = "서버에서 영상 파일을 찾지 못했어요. 창을 닫고 '영상 다시 만들기'를 눌러 주세요. ";
-    } catch { /* 연결 문제: 다시 불러오기로 */ }
+    // 원인 찾기용: 재생 오류 종류, 서버 파일 상태, 구간 요청이 서버까지 가는지, 실제 응답
+    const kinds = { 1: "중단됨", 2: "네트워크", 3: "디코딩 실패(파일 손상)", 4: "열 수 없음(주소·형식)" };
+    const info = [`오류 ${pv.error?.code || "?"}: ${kinds[pv.error?.code] || "알 수 없음"}`];
+    const base = hlSrc.split("?")[0];
+    try {
+      const c = await (await fetch(`${base}/check`, { headers: { Range: "bytes=0-0" }, cache: "no-store" })).json();
+      if (!c.where) info.push("서버 파일: 없음");
+      else {
+        info.push(`서버 파일: ${(c.size / 1048576).toFixed(1)}MB, ${c.duration ?? "?"}초, 앞 ${c.first_ok ? "정상" : "손상"} · 끝 ${c.last_ok === false ? "손상" : c.last_ok ? "정상" : "?"}`);
+        info.push(`구간 요청 전달: ${c.range_seen ? "됨" : "안 됨"}`);
+      }
+      if (!c.where) pErr.firstChild.textContent = "서버에서 영상 파일을 찾지 못했어요. 창을 닫고 '영상 다시 만들기'를 눌러 주세요. ";
+    } catch (e) { info.push(`서버 점검 실패: ${e.message}`); }
+    try {
+      const ctl = new AbortController();
+      const r = await fetch(pv.currentSrc || hlSrc, { headers: { Range: "bytes=0-1023" }, cache: "no-store", signal: ctl.signal });
+      info.push(`응답 ${r.status} · ${r.headers.get("content-type") || "-"} · ${r.headers.get("content-range") || `길이 ${r.headers.get("content-length") || "?"}`}`);
+      ctl.abort();
+    } catch (e) { if (e.name !== "AbortError") info.push(`요청 실패: ${e.message}`); }
+    pDiag.textContent = info.join(" | ");
   });
   const pInfo = el("div", { class: "pinfo" });
   const player = el("dialog", { class: "rally-player" },
-    el("form", { method: "dialog" }, el("button", { class: "close", "aria-label": "닫기" }, "✕")), pv, pErr, pInfo);
+    el("form", { method: "dialog" }, el("button", { class: "close", "aria-label": "닫기" }, "✕")), pv, pErr, pDiag, pInfo);
   player.addEventListener("close", () => pv.pause());
   pv.addEventListener("timeupdate", () => {
     if (player.stopAt && pv.currentTime >= player.stopAt) { pv.pause(); player.stopAt = null; }

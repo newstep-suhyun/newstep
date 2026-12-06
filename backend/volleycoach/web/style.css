@@ -371,3 +371,4 @@ dialog.rally-player .pinfo .muted { color: #b8c0d0; }
 dialog.rally-player .note-warn { margin: .5rem .9rem 0; }
 dialog.rally-player .note-warn .btn { color: #4a3200; border-color: #4a3200; }
 .rally .pt { color: #c2410c; font-size: .8rem; }
+dialog.rally-player .diag { margin: .3rem .9rem 0; color: #b8c0d0; word-break: break-all; }
