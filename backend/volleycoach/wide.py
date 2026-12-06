@@ -436,7 +436,8 @@ def _drop_switches(track: dict, world: dict, start: int, step_ratio: float = 0.1
     한 사람의 몸통 길이(어깨 중심~엉덩이 중심)는 다가오거나 멀어져도 프레임마다 조금씩만 변한다.
     1~2프레임 사이에 16% 넘게 바뀌면 다른 사람으로 넘어간 것으로 보고 그 자리에서 구간을 나눈다.
     처음 누른 장면(start)이 든 구간에서 바깥쪽으로 가며, 남긴 구간 끝과 크기가 이어지지 않는 구간은 버린다
-    (떨어진 프레임 수만큼은 크기가 변했을 수 있으니 조금씩 더 봐준다)."""
+    (떨어진 프레임 수만큼은 크기가 변했을 수 있으니 조금씩 더 봐준다).
+    지금까지 남긴 것보다 긴 구간은 크기 차이가 35% 넘을 때만 버린다."""
     fr = sorted(track)
     if len(fr) < 6:
         return
@@ -475,10 +476,14 @@ def _drop_switches(track: dict, world: dict, start: int, step_ratio: float = 0.1
             a2, b2 = segs[j]
             near_k = a2 if direction == 1 else b2 - 1
             # 경계 바로 옆 3프레임의 크기(남긴 구간은 안쪽으로, 새 구간도 안쪽으로)
-            lvl_keep = np.median(med[edge_k:edge_k + 3] if direction == -1 else med[max(edge_k - 2, 0):edge_k + 1])
-            lvl_new = np.median(med[near_k:near_k + 3] if direction == 1 else med[max(near_k - 2, 0):near_k + 1])
+            lvl_keep = np.median(med[edge_k:edge_k + 5] if direction == -1 else med[max(edge_k - 4, 0):edge_k + 1])
+            lvl_new = np.median(med[near_k:near_k + 5] if direction == 1 else med[max(near_k - 4, 0):near_k + 1])
             tol = np.log(1 + step_ratio) + per_frame * abs(fr[near_k] - fr[edge_k])
-            if abs(np.log(lvl_new / lvl_keep)) <= tol:
+            diff = abs(np.log(lvl_new / lvl_keep))
+            kept_len = sum(segs[q][1] - segs[q][0] for q in keep)
+            # 다른 선수가 앞을 지나가는 건 잠깐이다: 크기 차이가 아주 크지 않으면(35% 미만)
+            # 지금까지 남긴 것보다 긴 구간은 버리지 않는다(팔을 드는 동작 등으로 몸통 길이가 흔들린 것)
+            if diff <= tol or (diff <= np.log(1.35) and b2 - a2 > kept_len):
                 keep.add(j)
                 edge_k = b2 - 1 if direction == 1 else a2
             j += direction

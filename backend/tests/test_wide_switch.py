@@ -41,3 +41,12 @@ def test_single_frame_glitch_is_not_a_cut():
     track, world = _track(sizes)
     _drop_switches(track, world, start=0)
     assert len(track) == 21
+
+
+def test_long_segment_before_short_noisy_start_is_kept():
+    # 세터: 오래 서 있다가(몸통 45), 공 밑에서 팔을 들 때 몸통이 짧아 보임(38) — 그 장면을 눌렀어도 앞 구간은 남긴다
+    sizes = [45] * 50 + [38] * 6 + [44] * 20 + [60] * 30
+    track, world = _track(sizes)
+    _drop_switches(track, world, start=52)
+    assert all(i in track for i in range(76))
+    assert not any(i in track for i in range(76, 106))   # 크게(35% 넘게) 바뀐 건 다른 선수

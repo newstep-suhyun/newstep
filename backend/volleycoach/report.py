@@ -156,6 +156,7 @@ def analyze_player(video_path: str | Path, out_dir: str | Path, choice: int = 0,
         cand, prefix = _candidate(saved, choice, chosen_by_user)
         if precise:
             prefix = "고정밀 모드로 선택한 선수를 분석했습니다"
+        cand = _extend_track(video_path, cand, fps, (w, h), skill, cache, who, progress)
     ns = native_step(video_path)
     step = ns[1] if ns and abs(ns[0] / ns[1] - fps) < 0.5 else 1
     refine = precise or step > 1
@@ -203,6 +204,49 @@ def analyze_player(video_path: str | Path, out_dir: str | Path, choice: int = 0,
     seq, frames, world = prepare(0, centers[0])
     return _finish_report(seq, frames, saved["truncated"], out_dir, progress, precise, skill, world=world,
                           extra=extra)
+
+
+def _extend_track(video_path, cand: dict, fps: float, size: tuple[int, int], skill: str, cache, who, progress) -> dict:
+    """고른 선수의 기록이 동작 앞뒤에서 끊겨 있으면, 사람 상자 찾기 + 확대 자세 인식으로 앞뒤를 이어 붙인다.
+
+    자세 인식기는 영상 모드에서 이미 따라가는 사람(보통 카메라 가까이 크게 보이는 사람)이 있으면
+    멀리 있는 다른 사람을 늦게 찾는다. 그러면 토스하는 세터가 공을 받기 직전부터야 잡혀
+    '준비' 장면이 빠진다. 이럴 때만 고해상도 추적으로 그 선수를 앞뒤로 더 따라간다."""
+    from .pose import _center_scale
+    from .wide import HiFrames, track_wide
+
+    w, h = size
+    pre, post = WINDOWS.get(skill, WINDOWS["spike"])
+    try:
+        center = action_centers(cand, fps, skill)[0]
+    except Exception:
+        return cand
+    short_before = cand["s0"] > max(0, center - int(pre * fps)) + int(0.15 * fps)
+    short_after = cand["s1"] < center + int(0.6 * post * fps)
+    if not (short_before or short_after):
+        return cand
+    seed = min(cand["track"], key=lambda f: abs(f - center))
+    c, _ = _center_scale(cand["track"][seed][0])
+    stage = "선수를 앞뒤로 더 따라가는 중"
+    progress(stage, 0.86)
+    span = int((max(pre, post) + 0.5) * fps)
+
+    def make():
+        hi = HiFrames(video_path, (h, w), keep=lambda i: abs(i - seed) <= span)
+        return track_wide(hi, fps, seed, (float(c[0]), float(c[1])), window=span / fps,
+                          on_progress=lambda r: progress(stage, 0.86 + 0.03 * r))
+    try:
+        more = cache.get(("extend",) + tuple(who) + (seed,), make)
+    except Exception:                          # 못 이으면 원래 기록 그대로
+        import traceback
+        traceback.print_exc()
+        return cand
+    track = dict(cand["track"])
+    track.update(more["track"])                # 겹치는 구간은 확대 인식(더 정확)을 쓴다
+    s0, s1 = min(track), max(track)
+    if s0 >= cand["s0"] and s1 <= cand["s1"]:
+        return cand
+    return dict(cand, track=track, s0=s0, s1=s1)
 
 
 def _touches_for(cand: dict, touches: list[dict], fps: float) -> list[int]:
