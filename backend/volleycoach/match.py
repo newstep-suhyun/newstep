@@ -245,6 +245,114 @@ def serve_sides(rallies: list[dict]) -> None:
         r["sure"] = bool(abs(dd[0] - dd[1]) > 0.6)
 
 
+EMPTY_COURT = 2          # 서브 무렵 가까운 코트에 이만큼 이하만 있으면 작전 타임·세트 사이(랠리 아님)
+RECEIVE_DEPTH = 0.28     # 리시브 대형을 세는 곳: 가까운 엔드라인부터 코트 길이의 이만큼 안
+FORMATION_AT = (-2.5, -1.5, -0.5)   # 서브 호루라기를 못 들었으면: 랠리 시작(첫 공 비행) 이만큼 전 장면들(초)
+FORMATION_AFTER_WHISTLE = (1.5, 2.5, 3.5)   # 서브 호루라기 뒤 이만큼(초): 리시브 대형이 다 갖춰져 있다
+
+
+def court_map(court) -> np.ndarray | None:
+    """사용자가 누른 코트 네 모서리(화면 비율 0~1, 순서 상관없음) → 화면 좌표를 코트 좌표로 바꾸는 행렬.
+    코트 좌표: X 0~1(폭), Y 0(가까운 엔드라인)~1(먼 엔드라인). 화면 아래쪽 두 점이 가까운 엔드라인."""
+    try:
+        pts = np.array(court, float).reshape(4, 2)
+    except (TypeError, ValueError):
+        return None
+    pts = pts[np.argsort(-pts[:, 1])]                 # 아래(가까운 쪽) 두 점 먼저
+    near, far = pts[:2][np.argsort(pts[:2, 0])], pts[2:][np.argsort(pts[2:, 0])]
+    src = np.float32([near[0], near[1], far[1], far[0]])
+    if abs(cv2.contourArea(src)) < 0.01:
+        return None
+    return cv2.getPerspectiveTransform(src, np.float32([[0, 0], [1, 0], [1, 1], [0, 1]]))
+
+
+def receive_count(boxes: list[list[float]], H: np.ndarray) -> tuple[int, int]:
+    """(가까운 코트 뒤쪽에 선 사람 수, 가까운 코트 안 전체 사람 수). boxes: [발 x, 발 y](화면 비율).
+    뒤쪽 수: 리시브 대형이면 많고, 우리가 서브하면 적다. 전체 수가 거의 0이면 작전 타임·세트 사이(랠리 아님)."""
+    back = half = 0
+    for x, y in boxes:
+        p = H @ [x, min(y, 1.0), 1.0]
+        X, Y = p[0] / p[2], p[1] / p[2]
+        if not -0.05 <= X <= 1.05:
+            continue
+        if 0.015 <= Y <= RECEIVE_DEPTH:
+            back += 1
+        if 0.015 <= Y <= 0.5:
+            half += 1
+    return back, half
+
+
+def split_formations(counts: list[float]) -> tuple[float, float] | None:
+    """랠리마다 센 수를 두 무리(서브하는 쪽: 적음, 리시브하는 쪽: 많음)로 나눈 가운데 값들. 갈리지 않으면 None."""
+    v = np.array([c for c in counts if c is not None], float)
+    if len(v) < 6:
+        return None
+    lo, hi = float(np.quantile(v, 0.1)), float(np.quantile(v, 0.9))
+    for _ in range(20):
+        if hi - lo < 1e-6:
+            return None
+        cut = (lo + hi) / 2
+        a, b = v[v <= cut], v[v > cut]
+        if not len(a) or not len(b):
+            return None
+        lo, hi = float(a.mean()), float(b.mean())
+    if hi - lo < 2.0 or min(len(a), len(b)) < 0.15 * len(v):
+        return None
+    return lo, hi
+
+
+def formation_sides(video_path: str | Path, rallies: list[dict], court, whistles: list[dict] | None = None,
+                    on_progress=None) -> bool:
+    """코트 모서리를 알면: 서브 직전 가까운 코트 뒤쪽의 사람 수로 서브 쪽을 정한다.
+    상대가 서브하면 우리 쪽은 리시브 대형(뒤쪽에 여럿), 우리가 서브하면 서버는 엔드라인 밖이고 나머지는 앞쪽.
+    공 위치보다 훨씬 믿을 만하다(공은 작고, 선심 깃발·관중석 물건을 공으로 볼 때가 있다). 바꿨으면 True."""
+    H = court_map(court)
+    if H is None or not rallies:
+        return False
+    from .wide import _detector, find_boxes
+
+    det = _detector(0.3)
+    cap = cv2.VideoCapture(str(video_path))
+    serves = sorted(w["t"] for w in whistles or [] if w["kind"] == "serve")
+    counts: list[float | None] = []
+    try:
+        for k, r in enumerate(rallies):
+            heard = [w for w in serves if 0 <= r["start"] - w <= 10]
+            times = [heard[-1] + dt for dt in FORMATION_AFTER_WHISTLE] if heard else [r["start"] + dt for dt in FORMATION_AT]
+            vals, halves = [], []
+            for t in times:
+                if t < 0:
+                    continue
+                cap.set(cv2.CAP_PROP_POS_MSEC, t * 1000)
+                ok, img = cap.read()
+                if not ok:
+                    continue
+                h, w = img.shape[:2]
+                back, half = receive_count([[(x + bw / 2) / w, (y + bh) / h] for x, y, bw, bh, _ in find_boxes(det, img)], H)
+                vals.append(back)
+                halves.append(half)
+            counts.append(float(np.median(vals)) if vals else None)
+            r["on_court"] = float(np.median(halves)) if halves else None
+            if on_progress:
+                on_progress((k + 1) / len(rallies))
+    finally:
+        cap.release()
+    split = split_formations(counts)
+    if split is None:
+        return False
+    lo, hi = split
+    # 서브하는 쪽 뒤는 늘 거의 비어 있지만(서버는 밖, 나머지는 앞), 리시브 대형은 팀마다 3~7명으로 들쭉날쭉:
+    # 가운데보다 적은 쪽에 가깝게 자른다
+    cut = lo + 0.3 * (hi - lo)
+    for r, c in zip(rallies, counts):
+        r["receive"] = c
+        if c is None:
+            continue
+        r["serve_side"] = "near" if c <= cut else "far"
+        r["sure"] = bool(abs(c - cut) >= 0.2 * (hi - lo))
+    return True
+
+
 # ---------------------------------------------------------------- 3) 점수
 
 def set_target(settings: dict | None) -> int:
@@ -705,6 +813,11 @@ def analyze_match(video_path: str | Path, out_dir: str | Path, settings: dict, o
     if not rallies:
         raise ValueError("랠리를 찾지 못했습니다. 코트 전체가 보이게 고정해서 찍은 영상인지 확인해 주세요.")
     serve_sides(rallies)
+    court = settings.get("court")
+    if court:
+        progress("코트 위치로 서브 쪽 확인 중", 0.71)
+        formation_sides(video_path, rallies, court, whistles,
+                        lambda r: progress("코트 위치로 서브 쪽 확인 중", 0.71 + 0.01 * r))
     referee = None
     if whistles:
         progress("주심 팔 신호로 서브 팀 확인 중", 0.72)
@@ -716,11 +829,15 @@ def analyze_match(video_path: str | Path, out_dir: str | Path, settings: dict, o
     progress("랠리 장면 저장 중", 0.76)
     save_thumbs(video_path, rallies, out_dir)
     quiet = mark_quiet(rallies, whistles)
+    for r in rallies:                          # 코트가 비어 있던 '랠리': 작전 타임·세트 사이 공 놀이
+        if r.get("on_court") is not None and r["on_court"] <= EMPTY_COURT:
+            r["quiet"] = True
+            quiet[str(r["id"])] = "skip"
     result = {
         "kind": "match",
         "settings": {"us": settings.get("us") or "우리팀", "them": settings.get("them") or "상대팀",
                      "our_side": settings.get("our_side") or "near", "set_no": settings.get("set_no"),
-                     "sets_total": settings.get("sets_total")},
+                     "sets_total": settings.get("sets_total")} | ({"court": court} if court else {}),
         "duration": scan["duration"],
         "size": scan["size"],
         "whistles": whistles,
@@ -728,6 +845,7 @@ def analyze_match(video_path: str | Path, out_dir: str | Path, settings: dict, o
         "rallies": [{k: r[k] for k in ("id", "start", "end", "serve_side", "sure", "flights", "heard")} |
                     {"serve_x": r["serve"]["x0"], "serve_y": r["serve"]["y0"]} | ({"ref": r["ref"]} if "ref" in r else {})
                     | ({"quiet": True} if r.get("quiet") else {})
+                    | ({"receive": r["receive"], "on_court": r.get("on_court")} if r.get("receive") is not None else {})
                     | ({"no_game": r["no_game"]} if r.get("no_game") is not None else {})
                     for r in rallies],
         "overrides": quiet,

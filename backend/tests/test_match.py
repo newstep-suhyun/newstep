@@ -3,6 +3,8 @@
 import json
 import time
 
+import numpy as np
+
 from fastapi.testclient import TestClient
 
 from volleycoach import match, server
@@ -591,3 +593,85 @@ def test_known_set_count_splits_at_longest_breaks():
     assert sum(s.get("warmup", False) for s in sc) == 6
     assert [s["id"] for s in sc if s.get("set_end")] == [35]
     assert {s["set"] for s in sc} == {1, 2}
+
+
+def test_court_map_any_tap_order():
+    """코트 네 모서리는 어떤 순서로 눌러도 된다: 화면 아래 두 점이 가까운 엔드라인."""
+    corners = [(0.355, 0.30), (0.06, 0.865), (0.655, 0.30), (0.865, 0.875)]
+    H = match.court_map(corners)
+    for (x, y), want in [((0.06, 0.865), (0, 0)), ((0.865, 0.875), (1, 0)), ((0.655, 0.30), (1, 1))]:
+        p = H @ [x, y, 1]
+        assert abs(p[0] / p[2] - want[0]) < 1e-6 and abs(p[1] / p[2] - want[1]) < 1e-6
+    assert match.court_map([(0.1, 0.1)] * 4) is None          # 한 점만 누른 것: 코트 아님
+    assert match.court_map("x") is None
+
+
+def test_receive_formation_counts_and_split():
+    """가까운 코트 뒤쪽에 선 사람 수: 리시브 대형(상대 서브)이면 많고, 우리 서브면 적다."""
+    H = match.court_map([(0.0, 1.0), (1.0, 1.0), (0.7, 0.3), (0.3, 0.3)])
+    inv = np.linalg.inv(H)
+
+    def at(X, Y):                       # 코트 좌표 → 화면 비율
+        p = inv @ [X, Y, 1]
+        return [p[0] / p[2], p[1] / p[2]]
+    receive = [at(x, 0.15) for x in (0.1, 0.3, 0.5, 0.7, 0.9)] + [at(0.5, 0.45), at(0.5, 0.9)]
+    serving = [at(0.2, 0.45), at(0.8, 0.48), at(0.5, -0.05), at(-0.3, 0.1)]   # 서버는 엔드라인 밖, 선심은 옆
+    assert match.receive_count(receive, H) == (5, 6)
+    assert match.receive_count(serving, H) == (0, 2)
+    lo, hi = match.split_formations([1, 2, 1, 6, 5, 7, 2, 1, 6, 3, 5])
+    assert lo < 2 < 5 < hi
+    assert match.split_formations([2, 2, 2, 3, 2, 2, 2]) is None             # 갈리지 않으면 쓰지 않는다
+
+
+def test_formation_sides_uses_people_before_serve(monkeypatch, tmp_path):
+    """서브 호루라기 뒤 장면에서 리시브 대형을 세어 서브 쪽을 정하고, 코트가 비면 표시한다."""
+    from volleycoach import wide
+
+    video = tmp_path / "v.mp4"
+    court = [(0.0, 1.0), (1.0, 1.0), (0.7, 0.3), (0.3, 0.3)]
+    H = match.court_map(court)
+    inv = np.linalg.inv(H)
+
+    def box(X, Y):                      # 발이 코트 (X, Y)에 있는 사람 상자(픽셀)
+        p = inv @ [X, Y, 1]
+        x, y = p[0] / p[2] * 64, p[1] / p[2] * 36
+        return [x - 1, y - 6, 2, 6, 0.9]
+    plan = {0: "far", 1: "near", 2: "far", 3: "near", 4: "far", 5: "near", 6: "empty"}
+    starts = [2.0 + 5 * k for k in range(7)]
+    cap_times = []
+
+    class Cap:
+        def __init__(self, path):
+            self.t = 0
+        def set(self, prop, ms):
+            self.t = ms / 1000
+            cap_times.append(self.t)
+        def read(self):
+            return True, np.zeros((36, 64, 3), np.uint8)
+        def release(self):
+            pass
+
+    def find(det, img):
+        k = max(i for i, s in enumerate(starts) if s - 1 <= cap_times[-1])
+        kind = plan[k]
+        if kind == "far":
+            return [box(x, 0.15) for x in (0.1, 0.3, 0.5, 0.7, 0.9)] + [box(0.5, 0.45)]
+        if kind == "near":
+            return [box(0.3, 0.45), box(0.6, 0.45), box(0.5, 0.15)]
+        return []
+    monkeypatch.setattr(match.cv2, "VideoCapture", Cap)
+    monkeypatch.setattr(wide, "_detector", lambda s=0.3: None)
+    monkeypatch.setattr(wide, "find_boxes", find)
+    rallies = [{"id": k, "start": s, "end": s + 3, "serve_side": "near"} for k, s in enumerate(starts)]
+    whistles = [{"t": s - 1.0, "kind": "serve"} for s in starts]
+    assert match.formation_sides(video, rallies, court, whistles)
+    assert [r["serve_side"] for r in rallies[:6]] == ["far", "near"] * 3
+    assert rallies[6]["on_court"] == 0 and rallies[1]["on_court"] == 3
+    assert 1.0 <= cap_times[0] - (starts[0] - 1.0) <= 4.0       # 호루라기 뒤 장면에서 센다
+
+
+def test_court_setting_validated(tmp_path):
+    c = TestClient(server.create_app(data_dir=tmp_path / "d"))
+    r = c.post("/api/uploads", json={"filename": "a.mp4", "size": 10, "kind": "match",
+                                     "match": {"court": [[0, 0], [1, 1]]}})
+    assert r.status_code in (400, 404, 405, 422)

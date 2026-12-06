@@ -238,6 +238,9 @@ dialog#viewer .close { position: absolute; right: .5rem; top: .5rem; background:
 /* 구간 고르기 */
 .trim-video { width: 100%; max-height: 50vh; background: #000; border-radius: 10px; margin: .6rem 0; display: block; }
 .trim-row { display: flex; gap: .5rem; flex-wrap: wrap; margin: .5rem 0; }
+.court-pick { border-top: 1px solid var(--line, #e3e3e3); margin-top: .8rem; padding-top: .6rem; }
+.court-pick h3 { margin: 0 0 .2rem; font-size: 1rem; }
+.court-canvas { width: 100%; height: auto; border-radius: 10px; display: block; cursor: crosshair; touch-action: manipulation; margin: .4rem 0; }
 .trim-bar { position: relative; height: 10px; border-radius: 5px; background: color-mix(in srgb, currentColor 15%, transparent); margin: .6rem 0 .2rem; }
 .trim-bar span { position: absolute; top: 0; bottom: 0; border-radius: 5px; background: #f5a524; min-width: 4px; }
 .trim-range { width: 100%; }

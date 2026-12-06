@@ -1861,8 +1861,9 @@ function showMatchHome() {
     if (!file.type.startsWith("video/") && !/\.(mp4|mov|m4v|webm|avi|3gp|mkv)$/i.test(file.name)) {
       err.textContent = "영상 파일만 올릴 수 있어요."; err.hidden = false; return;
     }
-    pickMatchRange(file, (trim) =>
-      matchSend(file, { us: t.us || "우리팀", them: t.them || "상대팀", our_side: t.our_side, set_no: setNo, sets_total: setsTotal }, trim).catch(handleError));
+    pickMatchRange(file, (trim, court) =>
+      matchSend(file, { us: t.us || "우리팀", them: t.them || "상대팀", our_side: t.our_side, set_no: setNo, sets_total: setsTotal,
+        ...(court ? { court } : {}) }, trim).catch(handleError));
   };
   const input = document.getElementById("m-file"), zone = document.getElementById("m-drop");
   input.addEventListener("change", () => input.files[0] && go(input.files[0]));
@@ -1884,7 +1885,8 @@ function showMatchHome() {
 // 올릴 구간 고르기: 경기 전 몸풀기·세트 끝난 뒤를 빼면 줄이기·올리기·분석이 모두 빨라진다
 function pickMatchRange(file, done) {
   const url = URL.createObjectURL(file);
-  const finish = (trim) => { URL.revokeObjectURL(url); done(trim); };
+  let court = null;
+  const finish = (trim) => { URL.revokeObjectURL(url); done(trim, court); };
   const video = el("video", { src: url, controls: true, playsinline: true, muted: true, preload: "metadata", class: "trim-video" });
   let start = 0, end = null;
   const label = el("p", { class: "trim-label" });
@@ -1909,9 +1911,62 @@ function pickMatchRange(file, done) {
       el("button", { class: "btn ghost small", type: "button", onclick: () => {
         end = Math.max(video.currentTime, start + 1); if (end >= video.duration - 0.5) end = null; paint(); } }, "여기까지 ⏭"),
       el("button", { class: "btn ghost small", type: "button", onclick: () => { start = 0; end = null; paint(); } }, "↺ 처음부터 끝까지")),
+    courtPicker(video, (c) => { court = c; }),
     el("div", { class: "trim-row" }, cut,
       el("button", { class: "btn ghost", type: "button", onclick: () => finish(null) }, "전체 올리기"))));
   paint();
+}
+
+// 코트 네 모서리 누르기: 체육관마다 카메라 자리가 달라도, 코트가 화면 어디인지 알면 서브 쪽을 훨씬 잘 맞힌다
+// (서브 직전 리시브 대형으로 판단). 순서는 상관없고, 화면 아래쪽 두 점이 가까운 엔드라인.
+function courtPicker(video, onChange) {
+  const canvas = el("canvas", { class: "court-canvas", hidden: true });
+  const note = el("p", { class: "muted small" }, "선택 사항이에요. 하면 서브한 팀(점수)을 더 정확하게 맞혀요.");
+  const redo = el("button", { class: "btn ghost small", type: "button", hidden: true, onclick: () => grab() }, "↺ 다시 찍기");
+  let pts = [], frame = null;
+  const draw = () => {
+    const g = canvas.getContext("2d"), w = canvas.width, h = canvas.height;
+    g.drawImage(frame, 0, 0, w, h);
+    g.lineWidth = Math.max(2, w / 300);
+    if (pts.length === 4) {
+      // 순서 없이 눌러도 사각형이 되게: 가운데를 기준으로 각도 순서로 잇는다
+      const cx = pts.reduce((a, p) => a + p[0], 0) / 4, cy = pts.reduce((a, p) => a + p[1], 0) / 4;
+      const ring = [...pts].sort((a, b) => Math.atan2(a[1] - cy, a[0] - cx) - Math.atan2(b[1] - cy, b[0] - cx));
+      g.fillStyle = "rgba(255, 214, 0, .25)"; g.strokeStyle = "#ffd600";
+      g.beginPath(); ring.forEach(([x, y], i) => (i ? g.lineTo : g.moveTo).call(g, x * w, y * h)); g.closePath(); g.fill(); g.stroke();
+    }
+    pts.forEach(([x, y], i) => {
+      g.fillStyle = "#ff3b30"; g.beginPath(); g.arc(x * w, y * h, Math.max(6, w / 70), 0, 7); g.fill();
+      g.fillStyle = "#fff"; g.font = `bold ${Math.max(14, w / 30)}px sans-serif`; g.fillText(String(i + 1), x * w + w / 60, y * h - w / 60);
+    });
+  };
+  const status = () => {
+    if (pts.length < 4) note.textContent = `코트 바깥 선의 모서리 4곳을 눌러 주세요 (${pts.length}/4) · 먼 쪽 모서리는 네트 너머 끝이에요. 화면 밖이면 대략 그쪽 끝을 눌러도 돼요.`;
+    else note.textContent = "✅ 코트 위치를 기억했어요. 노란 칸이 코트와 맞지 않으면 '다시 찍기'를 눌러요.";
+    onChange(pts.length === 4 ? pts.map(([x, y]) => [Math.round(x * 1000) / 1000, Math.round(y * 1000) / 1000]) : null);
+  };
+  const grab = () => {
+    if (!video.videoWidth) return alert("영상이 아직 열리지 않았어요. 잠시 뒤에 눌러 주세요.");
+    video.pause();
+    frame = document.createElement("canvas");
+    frame.width = video.videoWidth; frame.height = video.videoHeight;
+    frame.getContext("2d").drawImage(video, 0, 0);
+    const side = Math.min(1280, video.videoWidth);
+    canvas.width = side; canvas.height = Math.round(side * video.videoHeight / video.videoWidth);
+    pts = []; canvas.hidden = false; redo.hidden = false; start.hidden = true;
+    draw(); status();
+  };
+  canvas.addEventListener("click", (e) => {
+    if (pts.length >= 4) return;
+    const b = canvas.getBoundingClientRect();
+    pts.push([Math.min(1, Math.max(0, (e.clientX - b.left) / b.width)), Math.min(1, Math.max(0, (e.clientY - b.top) / b.height))]);
+    draw(); status();
+  });
+  const start = el("button", { class: "btn ghost small", type: "button", onclick: grab }, "📐 코트 네 모서리 누르기");
+  return el("div", { class: "court-pick" },
+    el("h3", {}, "코트 위치 알려 주기"),
+    el("p", { class: "muted small" }, "코트 전체가 잘 보이는 장면에서 멈추고 아래 버튼을 눌러요."),
+    el("div", { class: "trim-row" }, start, redo), canvas, note);
 }
 
 // 4MB 조각 하나 올리기. 끊기면 몇 번 다시 시도하고, 서버가 받은 위치를 돌려준다

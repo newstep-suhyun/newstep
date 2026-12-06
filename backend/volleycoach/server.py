@@ -678,6 +678,15 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
             if not isinstance(v, list) or len(v) > 10 or not all(isinstance(x, int) and 0 <= x < 10000 for x in v):
                 raise HTTPException(400, "새 세트 시작 랠리가 올바르지 않습니다.")
             out["set_starts"] = sorted(set(v))
+        if "court" in m:                                # 사용자가 누른 코트 네 모서리(화면 비율). 서브 쪽 판정에 쓴다
+            v = m.get("court")
+            try:
+                pts = [[float(x), float(y)] for x, y in v] if v else None
+            except (TypeError, ValueError):
+                pts = []
+            if pts is not None and (len(pts) != 4 or not all(-0.5 <= a <= 1.5 for p in pts for a in p)):
+                raise HTTPException(400, "코트 모서리는 화면 안의 네 점이어야 합니다.")
+            out["court"] = [[round(x, 4), round(y, 4)] for x, y in pts] if pts else None
         if "trim" in m:                                 # 올릴 구간(원본 영상 초). 정보 표시·서버에서 자르기용
             t = m.get("trim")
             try:
