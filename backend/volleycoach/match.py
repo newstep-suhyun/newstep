@@ -15,6 +15,7 @@ import json
 import logging
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import cv2
@@ -481,7 +482,9 @@ def render_highlight(video_path: str | Path, rallies: list[dict], scored: list[d
     for sg in segs:
         parts.append({**sg, "at": round(at, 2)})
         at += sg["b"] - sg["a"]
-    return {"file": out_path.name, "duration": round(total, 1), "segments": len(segs), "parts": parts}
+    # v: 만들 때마다 바뀌는 값. 영상 주소에 붙여 브라우저가 옛 영상 조각을 섞어 쓰지 않게 한다
+    return {"file": out_path.name, "duration": round(total, 1), "segments": len(segs), "parts": parts,
+            "v": int(time.time())}
 
 
 # ---------------------------------------------------------------- 전체

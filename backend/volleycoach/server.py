@@ -839,7 +839,7 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
             raise HTTPException(404)
         return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
 
-    def media_file(job_id: str, name: str, download: bool = False):
+    def media_file(job_id: str, name: str, download: bool = False, v: str = ""):
         """슬로우 영상(mp4). 구간 요청(Range)을 지원해 원하는 장면으로 바로 이동할 수 있다."""
         if not MEDIA_NAME.match(name):
             raise HTTPException(404)
@@ -855,7 +855,9 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
                            + (f"_{st_['set_no']}세트" if st_.get("set_no") else ""))
             return FileResponse(path, media_type="video/mp4", filename=f"{label}.mp4",
                                 headers={"Cache-Control": "private, max-age=3600"})
-        return FileResponse(path, media_type="video/mp4", headers={"Cache-Control": "private, max-age=86400"})
+        # 모음 영상은 점수를 고칠 때마다 같은 이름으로 다시 만든다 → 주소에 v가 없으면 매번 새로 확인
+        cache = "private, max-age=86400" if v else "private, no-cache"
+        return FileResponse(path, media_type="video/mp4", headers={"Cache-Control": cache})
 
     @app.get("/api/jobs/{job_id}/images/{name}")
     def image(request: Request, job_id: str, name: str):
@@ -864,10 +866,10 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
         return image_file(job_id, name)
 
     @app.get("/api/jobs/{job_id}/media/{name}")
-    def media(request: Request, job_id: str, name: str, download: bool = False):
+    def media(request: Request, job_id: str, name: str, download: bool = False, v: str = ""):
         gate.check(request)
         check_id(job_id)
-        return media_file(job_id, name, download)
+        return media_file(job_id, name, download, v)
 
     def clean_overrides(overrides) -> dict:
         clean = {}
@@ -950,8 +952,8 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
         return image_file(shared_job(token), name)
 
     @app.get("/api/shared/{token}/media/{name}")
-    def shared_media(token: str, name: str):
-        return media_file(shared_job(token), name)
+    def shared_media(token: str, name: str, v: str = ""):
+        return media_file(shared_job(token), name, v=v)
 
     @app.exception_handler(HTTPException)
     async def http_error(_, exc: HTTPException):

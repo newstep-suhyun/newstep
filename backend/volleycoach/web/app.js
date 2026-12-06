@@ -2129,11 +2129,19 @@ function renderMatch(id, body) {
     showJob(id).catch(handleError);
   };
   // 랠리 영상 보기 창: 그 랠리만 재생하고, 보면서 바로 득점 팀을 고른다
-  const pv = el("video", { src: m.highlight ? `api/jobs/${id}/media/${m.highlight.file || "highlight.mp4"}` : null,
-    controls: true, playsinline: true, preload: "none" });
+  // 모음 영상 주소: 다시 만들 때마다 v가 바뀌어 폰이 옛 영상 조각을 섞어 쓰지 않는다
+  const hlSrc = m.highlight ? `api/jobs/${id}/media/${m.highlight.file || "highlight.mp4"}?v=${m.highlight.v || Date.now()}` : null;
+  const pv = el("video", { src: hlSrc, controls: true, playsinline: true, preload: "none" });
+  const pErr = el("p", { class: "note-warn small", hidden: true }, "영상을 불러오지 못했어요. ",
+    el("button", { type: "button", class: "btn ghost small", onclick: () => {
+      pErr.hidden = true;
+      pv.src = hlSrc.replace(/v=[^&]*/, `v=${Date.now()}`);
+      if (player.rid != null) playRally(player.rid);
+    } }, "↻ 다시 불러오기"));
+  pv.addEventListener("error", () => { pErr.hidden = false; });
   const pInfo = el("div", { class: "pinfo" });
   const player = el("dialog", { class: "rally-player" },
-    el("form", { method: "dialog" }, el("button", { class: "close", "aria-label": "닫기" }, "✕")), pv, pInfo);
+    el("form", { method: "dialog" }, el("button", { class: "close", "aria-label": "닫기" }, "✕")), pv, pErr, pInfo);
   player.addEventListener("close", () => pv.pause());
   pv.addEventListener("timeupdate", () => {
     if (player.stopAt && pv.currentTime >= player.stopAt) { pv.pause(); player.stopAt = null; }
@@ -2179,13 +2187,13 @@ function renderMatch(id, body) {
 
   // 영상 카드는 처음 한 번만 그린다(다시 그리면 재생이 끊김)
   const hl = m.highlight;
-  const src = `api/jobs/${id}/media/${hl?.file || "highlight.mp4"}`;
+  const src = hlSrc || `api/jobs/${id}/media/highlight.mp4`;
   videoCard.append(el("h2", {}, "🎬 랠리 모음 영상"));
   if (hl) {
     videoCard.append(
       el("div", { class: "player" }, el("video", { src, controls: true, playsinline: true, preload: "metadata" })),
       el("p", { class: "muted small" }, `랠리 사이 쉬는 시간을 빼고 이어 붙였어요 · ${fmtClock(hl.duration || 0)} · 화면 위쪽에 점수판이 나와요.`),
-      el("a", { class: "btn", href: `${src}?download=1`, download: "" }, "⬇️ 영상 저장하기"));
+      el("a", { class: "btn", href: `${src}${src.includes("?") ? "&" : "?"}download=1`, download: "" }, "⬇️ 영상 저장하기"));
   } else {
     videoCard.append(el("p", { class: "error" }, m.highlight_error ? `모음 영상을 만들지 못했어요. ${m.highlight_error}` : "모음 영상이 아직 없어요."));
   }
