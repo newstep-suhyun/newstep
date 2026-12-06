@@ -115,12 +115,16 @@ def scan_flights(video_path: str | Path, on_progress=None) -> dict:
     flights = []
     for s in found:
         k = min(3, len(s))
+        # 세로 가속도(선수 키/초²): 떠서 날아가는 공은 중력으로 휘고(양수), 바닥에 굴린 공은 거의 0
+        T = s[:, 0] - s[:, 0].mean()
+        ay = float(np.polyfit(T, s[:, 2], 2)[0]) * 2 * fps ** 2 / person_h if len(s) >= 4 else 0.0
         flights.append({
             "t0": round(times[int(s[0, 0])], 3), "t1": round(times[int(s[-1, 0])], 3),
             "x0": round(float(s[0, 1]) / W, 4), "y0": round(float(s[0, 2]) / H, 4),
             "x1": round(float(s[-1, 1]) / W, 4), "y1": round(float(s[-1, 2]) / H, 4),
             "area0": round(float(np.median(s[:k, 4])) / person_h ** 2, 5),
             "n": int(len(s)),
+            "ay": round(ay, 2),
         })
     flights.sort(key=lambda f: f["t0"])
     return {"fps": fps, "duration": round(times[-1], 2), "size": size, "person_h": person_h, "flights": flights}
