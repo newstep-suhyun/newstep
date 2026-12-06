@@ -329,8 +329,17 @@ def track_wide(hi: HiFrames, fps: float, start: int, xy: tuple[float, float], pr
             """몸 중심 x가 경로 상자에서 옆으로 벗어났나(겹쳐 있는 동안은 구분이 안 되니 가로만 본다)."""
             return g is not None and abs(x - (g[0] + g[2] / 2)) > max(0.5 * g[2], 0.2 * tall)
 
-        def pose_in(frame, c, side, expect, tall, g=None):
-            """c 중심 side 크기로 잘라 자세 인식 → 예상 몸 중심(expect)에 가장 가까운 사람."""
+        torso = []          # 받아들인 자세의 몸통 길이(어깨 중심~엉덩이 중심) 최근 값들
+
+        def torso_of(q):
+            return float(np.linalg.norm((q[LM["l_shoulder"]] + q[LM["r_shoulder"]]) / 2
+                                        - (q[LM["l_hip"]] + q[LM["r_hip"]]) / 2))
+
+        def pose_in(frame, c, side, expect, tall, g=None, misses=0):
+            """c 중심 side 크기로 잘라 자세 인식 → 예상 몸 중심(expect)에 가장 가까운 사람.
+
+            앞을 지나가는 다른 선수로 넘어가지 않게: 한 프레임 사이에 몸통 길이보다 멀리 튀거나
+            몸통 크기가 확 달라진 자세는 받지 않는다(못 찾은 동안은 허용 거리를 조금씩 넓힌다)."""
             side = int(np.clip(side, 64, min(hi.h, hi.w)))
             x0 = int(np.clip(c[0] - side / 2, 0, hi.w - side))
             y0 = int(np.clip(c[1] - side / 2, 0, hi.h - side))
@@ -347,6 +356,11 @@ def track_wide(hi: HiFrames, fps: float, start: int, xy: tuple[float, float], pr
                 d = float(np.linalg.norm(cq - expect) / tall)
                 if off_guide(cq[0], g, tall):
                     continue
+                if torso:
+                    ref_t = float(np.median(torso[-15:]))
+                    tq = torso_of(q)
+                    if np.linalg.norm(cq - expect) > (0.6 + 0.15 * misses) * ref_t or not 0.55 <= tq / ref_t <= 1.6:
+                        continue
                 if d < 0.5 and (best is None or d < best[0]):
                     best = (d, q, np.array([p.visibility or 0.0 for p in L2]), np.array([(p.x, p.y, p.z) for p in L3]))
             return best
@@ -388,7 +402,7 @@ def track_wide(hi: HiFrames, fps: float, start: int, xy: tuple[float, float], pr
                           (pred, 2.6 * tall)]
                 got = None
                 for c_try, side_try in tries:
-                    got = pose_in(frame, c_try, side_try, pred, tall, g)
+                    got = pose_in(frame, c_try, side_try, pred, tall, g, misses)
                     if got:
                         break
                 if got:
@@ -396,6 +410,7 @@ def track_wide(hi: HiFrames, fps: float, start: int, xy: tuple[float, float], pr
                     c = q[core_ids].mean(0)
                     vel = 0.5 * vel + 0.5 * (c - core) if (i - step) in track else vel
                     core, misses = c, 0
+                    torso.append(torso_of(q))
                     if bbest:
                         tall = 0.8 * tall + 0.2 * bbest[1][3]
                     track[i], world[i] = (q / hi.scale, vis), w3
@@ -406,12 +421,74 @@ def track_wide(hi: HiFrames, fps: float, start: int, xy: tuple[float, float], pr
                 i += step
                 if on_progress and len(track) % 10 == 0:
                     on_progress(min(1.0, len(track) / total))
+    _drop_switches(track, world, start)
     if len(track) < max(8, int(0.4 * fps)):
         raise ValueError("선수 자세를 충분히 인식하지 못했습니다. 선수가 더 크게 보이는 영상으로 시도해 주세요.")
     s0, s1 = min(track), max(track)
     pts, _, _ = _track_arrays(track, s0, s1)
     jump, peak = jump_score(smooth(pts), fps)
     return dict(track=track, s0=s0, s1=s1, peak=s0 + peak, jump=jump, world=world)
+
+
+def _drop_switches(track: dict, world: dict, start: int, step_ratio: float = 0.16, per_frame: float = 0.02):
+    """다른 선수가 앞을 지나가며 그 선수를 따라간 구간을 뺀다.
+
+    한 사람의 몸통 길이(어깨 중심~엉덩이 중심)는 다가오거나 멀어져도 프레임마다 조금씩만 변한다.
+    1~2프레임 사이에 16% 넘게 바뀌면 다른 사람으로 넘어간 것으로 보고 그 자리에서 구간을 나눈다.
+    처음 누른 장면(start)이 든 구간에서 바깥쪽으로 가며, 남긴 구간 끝과 크기가 이어지지 않는 구간은 버린다
+    (떨어진 프레임 수만큼은 크기가 변했을 수 있으니 조금씩 더 봐준다)."""
+    fr = sorted(track)
+    if len(fr) < 6:
+        return
+    ts = np.array([np.linalg.norm((track[i][0][LM["l_shoulder"]] + track[i][0][LM["r_shoulder"]]) / 2
+                                  - (track[i][0][LM["l_hip"]] + track[i][0][LM["r_hip"]]) / 2) for i in fr])
+    # 한 프레임짜리 튐(자세 오인식)은 경계로 보지 않게 3프레임 중앙값으로 본다
+    med = np.array([np.median(ts[max(0, k - 1):k + 2]) for k in range(len(ts))])
+    cand = []
+    for k in range(1, len(fr)):
+        before = np.median(med[max(0, k - 3):k])
+        after = np.median(med[k:k + 3])
+        if fr[k] - fr[k - 1] <= 2 and before > 0 and abs(np.log(after / before)) > np.log(1 + step_ratio):
+            cand.append(k)
+    # 붙어 있는 후보들 중 실제로 크기가 바뀐 자리(앞뒤 평균 차이가 가장 큰 곳) 하나만 경계로
+    cuts = [0]
+    for k in cand:
+        def jump(k):
+            return abs(np.log(np.mean(ts[k:k + 3]) / max(np.mean(ts[max(0, k - 3):k]), 1e-6)))
+        if len(cuts) > 1 and k - cuts[-1] <= 3:
+            if jump(k) > jump(cuts[-1]):
+                cuts[-1] = k
+        else:
+            cuts.append(k)
+    if len(cuts) == 1:
+        return
+    cuts.append(len(fr))
+    segs = [(cuts[j], cuts[j + 1]) for j in range(len(cuts) - 1)]
+    home = next((j for j, (a, b) in enumerate(segs) if fr[a] <= start <= fr[b - 1]),
+                min(range(len(segs)), key=lambda j: min(abs(fr[segs[j][0]] - start), abs(fr[segs[j][1] - 1] - start))))
+    keep = {home}
+    for direction in (1, -1):
+        a, b = segs[home]
+        edge_k = b - 1 if direction == 1 else a          # 남긴 구간의 바깥쪽 끝
+        j = home + direction
+        while 0 <= j < len(segs):
+            a2, b2 = segs[j]
+            near_k = a2 if direction == 1 else b2 - 1
+            # 경계 바로 옆 3프레임의 크기(남긴 구간은 안쪽으로, 새 구간도 안쪽으로)
+            lvl_keep = np.median(med[edge_k:edge_k + 3] if direction == -1 else med[max(edge_k - 2, 0):edge_k + 1])
+            lvl_new = np.median(med[near_k:near_k + 3] if direction == 1 else med[max(near_k - 2, 0):near_k + 1])
+            tol = np.log(1 + step_ratio) + per_frame * abs(fr[near_k] - fr[edge_k])
+            if abs(np.log(lvl_new / lvl_keep)) <= tol:
+                keep.add(j)
+                edge_k = b2 - 1 if direction == 1 else a2
+            j += direction
+    for j, (a, b) in enumerate(segs):
+        if j not in keep:
+            for k in range(a, b):
+                track.pop(fr[k], None)
+                world.pop(fr[k], None)
+    log.info("track: dropped %d frames where another player was followed",
+             sum(b - a for j, (a, b) in enumerate(segs) if j not in keep))
 
 
 def world_for(cand: dict, seq) -> np.ndarray | None:
