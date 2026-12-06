@@ -404,17 +404,23 @@ def _probe_duration(src: str, headers: str | None = None) -> float:
         return 0.0
 
 
-def shrink_source(src: str, out_path: str | Path, headers: str | None = None, on_progress=None) -> None:
+def shrink_source(src: str, out_path: str | Path, headers: str | None = None, on_progress=None,
+                  start: float | None = None, end: float | None = None) -> None:
     """큰 원본(4K·60fps, 휴대폰에서 줄이지 못한 영상)을 1280px·최대 30fps로 줄인다.
 
-    src는 파일 경로나 주소(Cloud Storage), headers는 주소를 읽을 때 쓰는 인증 헤더."""
+    src는 파일 경로나 주소(Cloud Storage), headers는 주소를 읽을 때 쓰는 인증 헤더.
+    start·end(초)를 주면 그 구간만 남긴다(경기 전 몸풀기 등을 뺄 때)."""
     out_path = Path(out_path)
     total = _probe_duration(src, headers)
+    cut = []
+    if start is not None and end is not None and end > start:
+        cut = ["-ss", f"{start:.2f}", "-t", f"{end - start:.2f}"]
+        total = min(total, end - start) if total > 0 else end - start
     net = (["-headers", headers, "-rw_timeout", "60000000", "-reconnect", "1", "-reconnect_streamed", "1",
             "-reconnect_delay_max", "30"] if headers else [])
     tmp = out_path.with_suffix(".part.mp4")
     cmd = (["ffmpeg", "-y", "-v", "error", "-nostdin", "-progress", "pipe:1"] + net +
-           ["-i", src, "-map", "0:v:0", "-map", "0:a:0?",
+           cut + ["-i", src, "-map", "0:v:0", "-map", "0:a:0?",
             "-vf", "scale=1280:1280:force_original_aspect_ratio=decrease:force_divisible_by=2", "-fpsmax", "30",
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "25", "-pix_fmt", "yuv420p",
             "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", "-f", "mp4", str(tmp)])

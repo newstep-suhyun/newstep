@@ -351,3 +351,53 @@ def test_third_set_ends_at_15():
     rallies = [{"id": k, "serve_side": "near"} for k in range(18)]          # 우리가 계속 득점
     sc = match.score_rallies(rallies, "near", target=match.set_target({"set_no": 3}))
     assert [s for s in sc if not s["after_end"]][-1]["after"] == [15, 0]
+
+
+def test_scores_shown_before_highlight_and_trim_cut_on_server(tmp_path, monkeypatch):
+    """점수·랠리는 모음 영상보다 먼저 볼 수 있고, 원본을 올리면서 고른 구간은 서버가 자른다."""
+    import threading
+    cuts, gate = [], threading.Event()
+
+    def fake_shrink(src, out, h, p=None, start=None, end=None):
+        cuts.append((start, end))
+        out.write_bytes(b"small")
+
+    def slow_rerender(video, out, res, on_progress=None):
+        gate.wait(5)
+        return fake_rerender(video, out, res, on_progress)
+    monkeypatch.setattr(server, "shrink_source", fake_shrink)
+    monkeypatch.setattr(server, "analyze_match", fake_analyze_match)
+    monkeypatch.setattr(server, "match_rerender", slow_rerender)
+    c = TestClient(server.create_app(data_dir=tmp_path / "d"))
+    trim = {"start": 95.5, "end": 1300}
+    up = c.post("/api/uploads", json={"filename": "s.mp4", "size": 100, "kind": "match",
+                                      "match": {"trim": trim}}).json()["upload_id"]
+    c.put(f"/api/uploads/{up}?offset=0", content=b"x" * 100)
+    assert c.post(f"/api/uploads/{up}/complete", json={"match": {"trim": trim}}).status_code == 200
+    for _ in range(100):
+        b = c.get(f"/api/jobs/{up}").json()
+        if b.get("match"):
+            break
+        time.sleep(0.05)
+    assert b["state"] == "running" and b["match"]["highlight_pending"] and b["match"]["score"]
+    assert b["match"]["settings"]["trim"] == trim
+    r = c.post(f"/api/jobs/{up}/match", json={"overrides": {"0": "them"}})
+    assert r.status_code == 409 and "모음 영상" in r.json()["error"]
+    gate.set()
+    b = wait_done(c, up)
+    assert b["state"] == "done" and b["match"]["highlight"] and not b["match"].get("highlight_pending")
+    assert cuts == [(95.5, 1300)]
+
+
+def test_shrink_source_cuts_range(tmp_path):
+    import shutil
+    import subprocess
+    import pytest
+    if not shutil.which("ffmpeg"):
+        pytest.skip("ffmpeg 없음")
+    src = tmp_path / "src.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=30:duration=10",
+                    "-f", "lavfi", "-i", "sine=duration=10", "-shortest", "-c:v", "libx264", "-c:a", "aac", str(src)], check=True)
+    out = tmp_path / "out.mp4"
+    match.shrink_source(str(src), out, start=2.0, end=6.0)
+    assert 3.8 <= match._probe_duration(str(out), None) <= 4.3

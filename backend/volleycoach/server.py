@@ -189,26 +189,34 @@ class Jobs:
             out = self.dir(job_id) / "out"
             prog = self.progress(job_id)
             lo, span = 0.0, 1.0
+            # 고른 구간: 폰에서 줄이며 올린 영상은 이미 잘려 있고, 원본을 올렸으면 서버가 자른다
+            cut = (settings.get("trim") or {}) if not st0.get("stream") else {}
+            cut = {"start": cut["start"], "end": cut["end"]} if cut else {}
             if st0.get("gcs_name"):          # Cloud Storage에 올린 원본 → 분석·모음 영상용으로 줄여서 가져온다
                 try:
                     prog("원본 영상 줄이는 중", 0.01)
                     url, auth = gcs.media(UPLOAD_BUCKET, st0["gcs_name"])
-                    shrink_source(url, video, auth, lambda r: prog("원본 영상 줄이는 중", 0.01 + 0.34 * r))
+                    shrink_source(url, video, auth, lambda r: prog("원본 영상 줄이는 중", 0.01 + 0.34 * r), **cut)
                 finally:
                     gcs.delete(UPLOAD_BUCKET, st0["gcs_name"])
                 lo, span = 0.35, 0.65
-            elif video.stat().st_size > SHRINK_OVER_MB * 1024 * 1024:
+            elif video.stat().st_size > SHRINK_OVER_MB * 1024 * 1024 or cut:
                 # 서버로 올라온 큰 원본: 메모리를 차지하니 먼저 줄이고 원본은 지운다(분석·다시 만들기는 줄인 영상으로)
                 self.trim_match_inputs(keep=job_id)
                 prog("원본 영상 줄이는 중", 0.01)
                 small = self.dir(job_id) / "input.small.mp4"
-                shrink_source(str(video), small, None, lambda r: prog("원본 영상 줄이는 중", 0.01 + 0.29 * r))
+                shrink_source(str(video), small, None, lambda r: prog("원본 영상 줄이는 중", 0.01 + 0.29 * r), **cut)
                 video.unlink(missing_ok=True)
                 video = small.replace(self.dir(job_id) / "input.mp4")
                 lo, span = 0.3, 0.7
             res = analyze_match(video, out, settings, on_progress=lambda st, f: prog(st, lo + span * 0.9 * f))
             # 분석하는 동안 바꾼 팀 이름·코트를 반영(영상을 먼저 올리고 나중에 적어도 된다)
             res["settings"] = {**res["settings"], **((self.read(job_id) or {}).get("match") or {})}
+            # 점수·랠리 목록을 먼저 보여 준다(모음 영상은 그 뒤에 만든다)
+            pre = dict(res, target=set_target(res["settings"]), highlight=None, highlight_pending=True)
+            pre["score"] = score_rallies(pre["rallies"], pre["settings"]["our_side"], pre.get("overrides"), pre["target"])
+            pre["final"] = pre["score"][-1]["after"] if pre["score"] else [0, 0]
+            self.save_match(job_id, pre)
             self.write(job_id, stage="랠리 모음 영상 만드는 중", progress=lo + span * 0.7)
             res = match_rerender(video, out, res, lambda r: prog("랠리 모음 영상 만드는 중", lo + span * (0.7 + 0.29 * r)))
             self.save_match(job_id, res)
@@ -286,7 +294,8 @@ class Jobs:
             self.write(job_id, match={**(st.get("match") or {}), **settings})
             return {"rerender": False, "pending": True}
         if st.get("state") not in ("done", None):
-            raise HTTPException(409, "아직 분석 중이에요. 끝난 뒤에 고쳐 주세요.")
+            raise HTTPException(409, "모음 영상을 만드는 중이에요. 다 만든 뒤에 저장해 주세요."
+                                if (self.load_match(job_id) or {}).get("highlight_pending") else "아직 분석 중이에요. 끝난 뒤에 고쳐 주세요.")
         res = res if res is not None else self.load_match(job_id)
         if res is None:
             raise HTTPException(404, "경기 분석 결과를 찾을 수 없습니다.")
@@ -631,6 +640,13 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
             if v not in (None, "") and not (isinstance(v, int) and 1 <= v <= 5):
                 raise HTTPException(400, "세트 번호는 1~5입니다.")
             out["set_no"] = v or None
+        if "trim" in m:                                 # 올릴 구간(원본 영상 초). 정보 표시·서버에서 자르기용
+            t = m.get("trim")
+            try:
+                a, b = float(t["start"]), float(t["end"])
+            except (TypeError, KeyError, ValueError):
+                a = b = None
+            out["trim"] = {"start": round(a, 2), "end": round(b, 2)} if a is not None and 0 <= a < b < 86400 else None
         return out
 
     def site_origin(request: Request) -> str | None:

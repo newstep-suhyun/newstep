@@ -677,7 +677,7 @@ async function showJob(id) {
     return setProgress("서버 응답을 기다리는 중…", 0.05);
   }
   if (body.kind === "match") {
-    if (body.state === "done" && body.match) return renderMatch(id, body);
+    if (body.match && (body.state === "done" || body.match.highlight_pending)) return renderMatch(id, body);   // 점수는 먼저
     if (body.state === "error") return showError(body.error);
     if (body.settings && !document.getElementById("m-live") && ["uploading", "queued", "running"].includes(body.state)) {
       app.append(matchLiveCard({ us: "우리팀", them: "상대팀", our_side: "near", set_no: null, ...body.settings }, id).el);
@@ -1776,7 +1776,8 @@ function showMatchHome() {
     if (!file.type.startsWith("video/") && !/\.(mp4|mov|m4v|webm|avi|3gp|mkv)$/i.test(file.name)) {
       err.textContent = "영상 파일만 올릴 수 있어요."; err.hidden = false; return;
     }
-    matchSend(file, { us: t.us || "우리팀", them: t.them || "상대팀", our_side: t.our_side, set_no: setNo }).catch(handleError);
+    pickMatchRange(file, (trim) =>
+      matchSend(file, { us: t.us || "우리팀", them: t.them || "상대팀", our_side: t.our_side, set_no: setNo }, trim).catch(handleError));
   };
   const input = document.getElementById("m-file"), zone = document.getElementById("m-drop");
   input.addEventListener("change", () => input.files[0] && go(input.files[0]));
@@ -1793,6 +1794,39 @@ function showMatchHome() {
           h.final ? ` · ${h.final[0]}:${h.final[1]}` : ""),
         el("span", { class: "muted small" }, new Date(h.at).toLocaleString("ko-KR", { dateStyle: "short", timeStyle: "short" }))))));
   }
+}
+
+// 올릴 구간 고르기: 경기 전 몸풀기·세트 끝난 뒤를 빼면 줄이기·올리기·분석이 모두 빨라진다
+function pickMatchRange(file, done) {
+  const url = URL.createObjectURL(file);
+  const finish = (trim) => { URL.revokeObjectURL(url); done(trim); };
+  const video = el("video", { src: url, controls: true, playsinline: true, muted: true, preload: "metadata", class: "trim-video" });
+  let start = 0, end = null;
+  const label = el("p", { class: "trim-label" });
+  const paint = () => {
+    const len = (end ?? video.duration ?? 0) - start;
+    label.textContent = `시작 ${fmtClock(start)} → 끝 ${end == null ? "영상 끝" : fmtClock(end)} · ${fmtClock(Math.max(0, len || 0))}`;
+    cut.disabled = !(start > 0.5 || (end != null && end < video.duration - 0.5));
+  };
+  const cut = el("button", { class: "btn", type: "button", disabled: true, onclick: () => {
+    if ((end ?? video.duration) - start < 60) return alert("구간이 너무 짧아요. 1분 넘게 골라 주세요.");
+    finish({ start: Math.round(start * 100) / 100, end: Math.round((end ?? video.duration) * 100) / 100 });
+  } }, "✂️ 이 구간만 올리기");
+  video.addEventListener("loadedmetadata", paint);
+  video.addEventListener("error", () => finish(null), { once: true });    // 이 브라우저에서 못 여는 영상: 통째로
+  app.replaceChildren(el("section", { class: "card trim" },
+    el("h2", {}, "올릴 구간 고르기"),
+    el("p", { class: "muted" }, "경기 시작 전 몸풀기나 세트가 끝난 뒤 장면이 길면 빼고 올려 주세요. 올리기와 분석이 그만큼 빨라져요. 첫 서브 조금 전에서 멈추고 '여기부터', 마지막 득점 조금 뒤에서 멈추고 '여기까지'를 눌러요."),
+    video, label,
+    el("div", { class: "trim-row" },
+      el("button", { class: "btn ghost small", type: "button", onclick: () => {
+        start = Math.min(video.currentTime, (end ?? video.duration) - 1); paint(); } }, "⏮ 여기부터"),
+      el("button", { class: "btn ghost small", type: "button", onclick: () => {
+        end = Math.max(video.currentTime, start + 1); if (end >= video.duration - 0.5) end = null; paint(); } }, "여기까지 ⏭"),
+      el("button", { class: "btn ghost small", type: "button", onclick: () => { start = 0; end = null; paint(); } }, "↺ 처음부터 끝까지")),
+    el("div", { class: "trim-row" }, cut,
+      el("button", { class: "btn ghost", type: "button", onclick: () => finish(null) }, "전체 올리기"))));
+  paint();
 }
 
 // 4MB 조각 하나 올리기. 끊기면 몇 번 다시 시도하고, 서버가 받은 위치를 돌려준다
@@ -1834,7 +1868,7 @@ async function finishMatchUpload(id, size, settings) {
 }
 
 // 이 기기에서 1280px·30fps로 줄이면서 만들어지는 대로 바로 올린다(25분 영상도 메모리를 거의 안 씀)
-async function streamMatch(file, settings, live) {
+async function streamMatch(file, settings, live, trim) {
   if (!window.VideoDecoder || !window.VideoEncoder || !window.WritableStream) return false;
   mediabunny ||= await import("./vendor/mediabunny.min.mjs");
   const mb = mediabunny;
@@ -1849,23 +1883,34 @@ async function streamMatch(file, settings, live) {
     try { fps = (await track.computePacketStats(90)).averagePacketRate; } catch {}
     const up = await startMatchUpload(file, settings, true);
     live.id = up.upload_id;
-    let sent = 0, frac = 0;
+    // 조각을 올리는 동안에도 다음 조각을 계속 줄인다(올리기를 기다리지 않음). 최대 3조각까지 앞서 감
+    let sent = 0, made = 0, frac = 0, chain = Promise.resolve();
+    const pending = [];
     const target = new mb.StreamTarget(new WritableStream({
       async write(chunk) {
-        if (chunk.position !== sent) throw new Error("non-sequential write");
-        sent = await putChunk(up.upload_id, sent, chunk.data);
-        setProgress(`영상 줄이며 올리는 중… ${Math.round(frac * 100)}% (${Math.round(sent / 1048576)}MB)`, 0.01 + 0.04 * frac);
+        if (chunk.position !== made) throw new Error("non-sequential write");
+        const data = chunk.data.slice(), at = made;
+        made += data.byteLength;
+        chain = chain.then(async () => {
+          sent = await putChunk(up.upload_id, at, data);
+          setProgress(`영상 줄이며 올리는 중… ${Math.round(frac * 100)}% (${Math.round(sent / 1048576)}MB 올림)`, 0.01 + 0.04 * frac);
+        });
+        pending.push(chain);
+        while (pending.length > 3) await pending.shift();
       },
+      async close() { await chain; },
     }), { chunked: true, chunkSize: up.chunk_size || 4 * 1024 * 1024 });
     const output = new mb.Output({ format: new mb.Mp4OutputFormat({ fastStart: "fragmented" }), target });
     const video = { width: even(w * scale), codec: "avc", bitrate: MATCH_BITRATE, forceTranscode: true,
       ...(fps && fps > 31 ? { frameRate: 30 } : {}) };
-    const conv = await mb.Conversion.init({ input, output, video, audio: { codec: "aac", bitrate: 96000 }, showWarnings: false });
+    const conv = await mb.Conversion.init({ input, output, video, audio: { codec: "aac", bitrate: 96000 }, showWarnings: false,
+      ...(trim ? { trim: { start: trim.start, end: trim.end } } : {}) });
     if (!conv.isValid || conv.discardedTracks.some((d) => d.track.type === "video")) return false;
     document.getElementById("progress-note").textContent =
       `영상을 ${even(w * scale)}×${even(h * scale)}로 줄이면서 바로 올려요. 이 화면이 열려 있는 동안 화면이 꺼지지 않게 해 둘게요. 다 올라가면 분석(5~10분)은 서버가 하니 화면을 닫아도 돼요.`;
     conv.onProgress = (p) => { frac = p; setProgress(`영상 줄이며 올리는 중… ${Math.round(p * 100)}% (${Math.round(sent / 1048576)}MB)`, 0.01 + 0.04 * p); };
     await conv.execute();
+    await chain;
     if (sent < 1000) throw new Error("빈 영상");
     await finishMatchUpload(up.upload_id, sent, live.settings);
     return true;
@@ -1874,7 +1919,8 @@ async function streamMatch(file, settings, live) {
   }
 }
 
-async function matchSend(file, settings) {
+async function matchSend(file, settings, trim = null) {
+  if (trim) settings = { ...settings, trim };
   const limit = (session.match_max_mb || 1500) * 1024 * 1024;
   const live = matchLiveCard(settings, null);
   app.replaceChildren(fromTemplate("tpl-progress"), live.el);
@@ -1883,7 +1929,7 @@ async function matchSend(file, settings) {
   try {
     let why = "";
     try {
-      if (await streamMatch(file, settings, live)) return;
+      if (await streamMatch(file, settings, live, trim)) return;
       why = window.VideoEncoder ? "이 영상 형식을 이 기기에서 줄일 수 없어요" : "이 브라우저는 영상 줄이기를 지원하지 않아요";
     } catch (e) {
       if (e instanceof NeedCode) throw e;
@@ -2072,6 +2118,8 @@ function renderMatch(id, body) {
   // 결과에는 영상이 있는데 서버에 파일이 없으면(지워짐) 없는 것으로 보고 다시 만들기를 권한다
   if (body.highlight_missing) { m.highlight = null; m.highlight_error = m.highlight_error || "서버에서 영상 파일을 찾지 못했어요."; }
   const settings = { ...m.settings };
+  const off = settings.trim?.start || 0;        // 구간만 올렸으면 원본 영상 기준 시각으로 보여 준다
+  const clock = (t) => fmtClock(off + t);
   let overrides = { ...(m.overrides || {}) };
   const saved = { settings: JSON.stringify(m.settings), overrides: JSON.stringify(m.overrides || {}) };
   const rallies = m.rallies || [];
@@ -2185,7 +2233,7 @@ function renderMatch(id, body) {
     const rid = player.rid, s = cur.byId[rid], n = cur.names, ov = overrides[String(rid)], skip = ov === "skip";
     const ids = order(), i = ids.indexOf(rid);
     pInfo.replaceChildren(
-      el("p", {}, el("b", {}, tags[rid] || "랠리"), ` · 원본 ${fmtClock(byRally[rid].start)}`,
+      el("p", {}, el("b", {}, tags[rid] || "랠리"), ` · 원본 ${clock(byRally[rid].start)}`,
         skip || !s ? "" : ` · 서브 ${s.server === "us" ? n.us : n.them}${s.winner ? ` → ${s.after[0]}:${s.after[1]}` : ""}`),
       el("div", { class: "seg" },
         el("button", { type: "button", class: !skip && s?.winner === "us" ? "on us" : "", onclick: () => setWinner(rid, "us") }, `${n.us.slice(0, 6)} 득점`),
@@ -2197,7 +2245,7 @@ function renderMatch(id, body) {
           if (at === null || at < r.start + 1 || at > r.end - 1) {
             return alert("나눌 곳에서 영상을 멈춰 주세요. 뒤 랠리의 서브를 넣는 순간이 좋아요(랠리 처음·끝 1초 안은 안 돼요).");
           }
-          if (confirm(`원본 ${fmtClock(at)}에서 나눌까요? 이 장면부터 새 랠리가 돼요.`)) editRallies("split", rid, Math.round(at * 100) / 100);
+          if (confirm(`원본 ${clock(at)}에서 나눌까요? 이 장면부터 새 랠리가 돼요.`)) editRallies("split", rid, Math.round(at * 100) / 100);
         } }, "✂️ 여기서 나누기"),
         rallies[0]?.id !== rid ? el("button", { type: "button", class: "btn ghost small", onclick: () => {
           if (confirm("이 랠리를 앞 랠리와 하나로 합칠까요?")) editRallies("merge", rid);
@@ -2223,7 +2271,28 @@ function renderMatch(id, body) {
   const hl = m.highlight;
   const src = hlSrc || `api/jobs/${id}/media/highlight.mp4`;
   videoCard.append(el("h2", {}, "🎬 랠리 모음 영상"));
-  if (hl) {
+  if (m.highlight_pending) {
+    // 점수·랠리는 먼저 보여 주고, 모음 영상은 다 만들어지면 이 자리에 나온다
+    const note = el("p", { class: "muted" }, "모음 영상을 만들고 있어요… 점수와 랠리는 아래에서 먼저 확인할 수 있어요.");
+    const bar = el("div", { class: "bar" }, el("div", { class: "bar-fill", style: "width:5%" }));
+    videoCard.append(note, bar);
+    const poll = async () => {
+      let r;
+      try { r = await api(`api/jobs/${id}`); } catch (e) { if (e instanceof NeedCode) throw e; }
+      if (!document.body.contains(videoCard)) return;
+      const b = r?.body;
+      if (b && b.state === "done" && b.match && !b.match.highlight_pending) {
+        if (!dirty()) return renderMatch(id, b);
+        note.textContent = "모음 영상이 다 만들어졌어요. 고친 점수를 저장하면 영상과 함께 다시 보여 드려요.";
+        bar.remove();
+        return;
+      }
+      if (b && b.state === "error") { note.textContent = b.error || "모음 영상을 만들지 못했어요."; bar.remove(); return; }
+      if (b) bar.firstChild.style.width = `${Math.round(Math.min(99, Math.max(5, (b.progress || 0) * 100)))}%`;
+      pollTimer = setTimeout(() => poll().catch(handleError), 3000);
+    };
+    pollTimer = setTimeout(() => poll().catch(handleError), 2000);
+  } else if (hl) {
     videoCard.append(
       el("div", { class: "player" }, el("video", { src, controls: true, playsinline: true, preload: "metadata",
         onerror: (e) => { if (body.highlight_url && !e.target.dataset.fallback) { e.target.dataset.fallback = "1"; e.target.src = `${hlPath}?v=${Date.now()}`; } } })),
@@ -2272,7 +2341,7 @@ function renderMatch(id, body) {
         stat(`${n.them} 서브 때 득점`, pct(st.sideOut), `${st.sideOut[0]}/${st.sideOut[1]} (서브권 되찾기)`),
         stat("최다 연속 득점", `${st.run.us} : ${st.run.them}`, `${n.us} : ${n.them}`),
         stat("최대 점수 차", `${st.lead.us} : ${st.lead.them}`, `${n.us} 앞섬 : ${n.them} 앞섬`),
-        st.longest ? stat("가장 긴 랠리", `${(st.longest.end - st.longest.start).toFixed(0)}초`, `영상 ${fmtClock(st.longest.start)}`) : null),
+        st.longest ? stat("가장 긴 랠리", `${(st.longest.end - st.longest.start).toFixed(0)}초`, `영상 ${clock(st.longest.start)}`) : null),
       scoreFlow(score, n) || el("p", { class: "muted small" }, "랠리가 적어 점수 흐름을 그리지 않았어요."),
       el("p", { class: "muted small" }, `${n.us} 서브 때 득점률이 높으면 서브·수비가 좋았고, ${n.them} 서브 때 득점률이 높으면 리시브·공격으로 서브권을 잘 되찾은 거예요.`));
 
@@ -2296,17 +2365,17 @@ function renderMatch(id, body) {
         tags[r.id] = tag;
         return el("li", { class: `rally ${skip || s?.after_end ? "off" : ""}` },
           el("button", { type: "button", class: "thumb", "aria-label": `${tag} 영상 보기`,
-            onclick: () => (clipOf(r.id) ? playRally(r.id) : openViewer(`api/jobs/${id}/images/rally_${r.id}.jpg`, `${tag} · ${fmtClock(r.start)} · 모음 영상에 없는 랠리예요`)) },
+            onclick: () => (clipOf(r.id) ? playRally(r.id) : openViewer(`api/jobs/${id}/images/rally_${r.id}.jpg`, `${tag} · ${clock(r.start)} · 모음 영상에 없는 랠리예요`)) },
             el("img", { src: `api/jobs/${id}/images/rally_${r.id}.jpg`, alt: "", loading: "lazy", width: 120, height: 68,
               onerror: (e) => { e.target.style.visibility = "hidden"; } }),
             clipOf(r.id) ? el("span", { class: "play-badge" }, "▶") : null),
           el("div", { class: "rally-body" },
-            el("div", {}, el("b", {}, tag), el("span", { class: "muted small" }, ` ${fmtClock(r.start)} · ${Math.round(r.end - r.start)}초`,
+            el("div", {}, el("b", {}, tag), el("span", { class: "muted small" }, ` ${clock(r.start)} · ${Math.round(r.end - r.start)}초`,
               r.heard?.serve || r.heard?.end ? " · 🔊" : "", r.ref?.agree ? " · 🧑‍⚖️" : ""),
               r.no_game != null && !ov ? el("span", { class: "flag" }, "노게임? · 확인 필요")
                 : r.ref && !r.ref.agree && !ov ? el("span", { class: "flag" }, "주심 신호로 서브 쪽 고침 · 확인 필요")
                 : r.sure === false && !ov ? el("span", { class: "flag" }, "확인 필요") : null),
-            r.no_game != null && !ov ? el("div", { class: "muted small" }, `🧑‍⚖️ 랠리 뒤 ${fmtClock(r.no_game)}에 주심이 두 팔을 앞으로 내밀었어요. 노게임(재경기)이었다면 '랠리 아님'을 눌러 주세요(공을 받은 것일 수도 있어요).`) : null,
+            r.no_game != null && !ov ? el("div", { class: "muted small" }, `🧑‍⚖️ 랠리 뒤 ${clock(r.no_game)}에 주심이 두 팔을 앞으로 내밀었어요. 노게임(재경기)이었다면 '랠리 아님'을 눌러 주세요(공을 받은 것일 수도 있어요).`) : null,
             skip && r.quiet ? el("div", { class: "muted small" }, "서브 호루라기가 안 들려 랠리 아님으로 뺐어요(공 주고받기·심판 합의 중일 때가 많아요). 진짜 랠리면 '랠리 아님'을 한 번 더 눌러 주세요.") : null,
             skip ? null : el("div", { class: "muted small" },
               `서브 ${s?.server === "us" ? n.us : n.them}`, s?.winner ? ` → ${s.after[0]}:${s.after[1]}` : " → 득점 팀 모름",
