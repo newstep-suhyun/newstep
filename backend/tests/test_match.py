@@ -737,3 +737,51 @@ def test_fit_endpoint(tmp_path, monkeypatch):
                                               "overrides": b["overrides"]})
     assert r.status_code == 200
     assert wait_done(c, up)["match"]["settings"]["fit"]["finals"] == [[2, 0]]
+
+
+def test_board_reads_which_card_changed(tmp_path):
+    """점수판 칸이 랠리 사이에 바뀌면 그 칸 팀 득점. 지나가는 사람이 잠깐 가려도 서브 직전 몇 초의 가운데 값으로 본다."""
+    import cv2
+    from volleycoach import board
+
+    path = tmp_path / "b.mp4"
+    w = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), 10, (160, 90))
+    digits = {0: 0, 1: 0}
+    serves = [5.0 + 10 * k for k in range(8)]
+    winners = [0, 1, 1, 0, 0, 1, 0]                  # 랠리 k를 이긴 칸
+    rng = np.random.default_rng(0)
+    pats = [rng.integers(0, 255, (20, 14), dtype=np.uint8) for _ in range(30)]
+    for f in range(int(80 * 10)):
+        t = f / 10
+        img = np.full((90, 160, 3), 120, np.uint8)
+        done = [k for k in range(7) if serves[k] + 4 < t]          # 랠리 끝난 뒤 점수를 넘긴다
+        a = sum(1 for k in done if winners[k] == 0)
+        b = sum(1 for k in done if winners[k] == 1)
+        img[30:50, 40:54] = pats[a][..., None]
+        img[30:50, 60:74] = pats[10 + b][..., None]
+        if int(t) % 10 == 2:                                        # 사람이 잠깐 가림
+            img[25:55, 35:80] = 30
+        w.write(img)
+    w.release()
+    boxes = [[40 / 160, 30 / 90, 54 / 160, 50 / 90], [60 / 160, 30 / 90, 74 / 160, 50 / 90]]
+    ch = board.board_changes(path, boxes, serves)
+    cells = board.changed_cells(ch)
+    assert [c for c, _ in cells] == winners
+    one = board.changed_cells([ch[0]])               # 한 칸만: 바뀜(0) / 안 바뀜(-1)
+    assert [c for c, _ in one] == [0 if x == 0 else -1 for x in winners]
+    assert board.clean_boxes([[0.1, 0.1, 0.2, 0.2]]) and board.clean_boxes([[0, 0, 2, 1]]) is None
+
+
+def test_board_sides_votes_and_user_given_side():
+    sides = ["near", "far", "near", "far", "near", "far", "near", "far", "near", "far"]
+    rallies = [{"id": k, "serve_side": s, "sure": k != 5} for k, s in enumerate(sides)]
+    truth_winner = sides[1:]                          # 랠리 k를 이긴 쪽 = 다음 서브 쪽
+    truth_winner[4] = "near"                          # 서브 쪽 판단 5번이 틀림(확신 없음)
+    cells = [((0 if w == "near" else 1), 0.9) for w in truth_winner] + [(None, 0.0)]
+    set_of = {k: 1 for k in range(10)}
+    info = match.board_sides(rallies, cells, set_of)
+    assert info[1]["map"] == "near" and rallies[5]["serve_side"] == "near" and rallies[5]["by_board"]
+    # 서브 쪽 판단이 엉망이어도 사용자가 칸의 쪽을 알려 주면 점수판을 따른다
+    bad = [{"id": k, "serve_side": "near", "sure": True} for k in range(10)]
+    info = match.board_sides(bad, cells, set_of, fixed="near")
+    assert info[1]["given"] and [r["serve_side"] for r in bad[1:]] == truth_winner

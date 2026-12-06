@@ -30,6 +30,7 @@ from fastapi.staticfiles import StaticFiles
 from .knowledge import REASONS, Knowledge, catalog
 from .pose import cut_clip
 from . import gcs
+from .board import clean_boxes
 from .match import (analyze_match, fit_finals, rerender as match_rerender, score_match, score_rallies, set_target, shrink_source, split_rally,
                     thumb_at)
 from .referee import find_no_games
@@ -701,6 +702,17 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
             if pts is not None and (len(pts) != 4 or not all(-0.5 <= a <= 1.5 for p in pts for a in p)):
                 raise HTTPException(400, "코트 모서리는 화면 안의 네 점이어야 합니다.")
             out["court"] = [[round(x, 4), round(y, 4)] for x, y in pts] if pts else None
+        if "board" in m:                                # 점수판 숫자 칸(화면 비율 네모 1~2개)
+            v = m.get("board")
+            boxes = clean_boxes(v) if v else None
+            if v and boxes is None:
+                raise HTTPException(400, "점수판 칸이 올바르지 않습니다.")
+            out["board"] = boxes
+        if "board_sides" in m:                          # 점수판 칸마다 어느 코트 쪽 팀 점수인지(near/far/모름)
+            v = m.get("board_sides") or []
+            if not isinstance(v, list) or len(v) > 2 or any(x not in ("near", "far", None) for x in v):
+                raise HTTPException(400, "점수판 칸의 팀이 올바르지 않습니다.")
+            out["board_sides"] = v or None
         if "fit" in m:                                  # 실제 점수 맞추기: {finals: [[우리, 상대] | None], changed: {랠리 id: us/them/skip}}
             v = m.get("fit")
             out["fit"] = None

@@ -353,6 +353,82 @@ def formation_sides(video_path: str | Path, rallies: list[dict], court, whistles
     return True
 
 
+BOARD_USE = 0.5          # 점수판 판단 확신이 이만큼 넘으면, 애매한 서브 쪽 대신 점수판을 따른다
+BOARD_MIN_AGREE = 0.6    # 세트 안에서 점수판과 다른 판단이 이만큼은 맞아야 점수판을 쓴다(못 읽는 점수판 거르기)
+
+
+def serve_time(r: dict, serves: list[float]) -> float:
+    """서브 순간: 랠리 앞 10초 안 서브 호루라기, 없으면 첫 공 비행 1초 전."""
+    heard = [w for w in serves if 0 <= r["start"] - w <= 10]
+    return heard[-1] if heard else r["start"] - 1.0
+
+
+def board_sides(rallies: list[dict], cells: list[tuple], set_of: dict[int, int], fixed: str | None = None) -> dict:
+    """점수판 변화(cells: 랠리 k → (바뀐 칸 또는 -1·None, 확신))로 랠리 k를 이긴 코트 쪽을 정하고,
+    다음 랠리 서브 쪽 판단과 합친다. 어느 칸이 어느 쪽인지는 세트마다 서브 쪽 판단과 가장 잘 맞는 쪽으로.
+    fixed: 사용자가 알려 준 0번 칸(칸 하나면 '바뀜')의 코트 쪽(near/far). 점수판 칸은 코트 쪽을 따라간다고 본다
+    (세트마다 코트를 바꾸면 기록원도 점수판을 바꾼다). 알려 줬으면 서브 쪽 판단이 엉망이어도 점수판을 쓴다.
+    돌려주는 것: {세트: {"map": ..., "agree": 비율}}"""
+    flip = {"near": "far", "far": "near"}
+    info = {}
+    for n in sorted(set(set_of.values())):
+        idx = [k for k in range(len(rallies) - 1) if set_of.get(rallies[k]["id"]) == n
+               and set_of.get(rallies[k + 1]["id"]) == n and cells[k][0] is not None and cells[k][1] > 0]
+        if len(idx) < 6:
+            continue
+        tried = {}
+        for first in ("near", "far"):          # 0번 칸(또는 '바뀜')이 이 쪽 팀
+            side_of = lambda c, first=first: first if c == 0 else flip[first]   # noqa: E731
+            w = sum(cells[k][1] for k in idx)
+            agree = sum(cells[k][1] for k in idx if side_of(cells[k][0]) == rallies[k + 1]["serve_side"]) / max(w, 1e-6)
+            tried[first] = (first, agree, side_of)
+        if fixed in tried and tried[flip[fixed]][1] < BOARD_MIN_AGREE + 0.15:
+            first, agree, side_of = tried[fixed]  # 사용자가 알려 준 대로(반대가 아주 잘 맞는 게 아니면)
+            trusted = True
+        else:
+            first, agree, side_of = max(tried.values(), key=lambda x: x[1])
+            trusted = False
+        info[n] = {"map": first, "agree": round(float(agree), 3), "given": trusted}
+        if agree < BOARD_MIN_AGREE and not trusted:
+            continue
+        for k in idx:
+            side, conf = side_of(cells[k][0]), cells[k][1]
+            nxt = rallies[k + 1]
+            nxt["board"] = {"side": side, "conf": round(conf, 2)}
+            weak = trusted and agree < BOARD_MIN_AGREE   # 서브 쪽 판단이 점수판과 거의 안 맞음: 점수판이 더 낫다
+            if conf < (0.1 if weak else BOARD_USE):
+                continue
+            if side == nxt["serve_side"]:
+                nxt["sure"] = True
+            elif not nxt.get("sure") or weak:
+                nxt["serve_side"], nxt["by_board"] = side, True
+            else:
+                nxt["board_disagree"] = True       # 둘 다 자신 있는데 다름: 사용자 확인
+    return info
+
+
+def apply_board(video_path, rallies: list[dict], boxes, whistles, settings: dict, overrides: dict,
+                sides=None) -> dict | None:
+    """점수판 칸(boxes)을 읽어 서브 쪽 판단에 보탠다. 쓰지 못하면 None."""
+    from .board import board_changes, changed_cells
+
+    act = [r for r in rallies if overrides.get(str(r["id"])) != "skip"]
+    if len(act) < 8:
+        return None
+    serves = sorted(w["t"] for w in whistles or [] if w["kind"] == "serve")
+    ch = board_changes(video_path, boxes, [serve_time(r, serves) for r in act])
+    if ch is None:
+        return None
+    cells = changed_cells(ch)
+    sc = score_rallies(act, settings.get("our_side") or "near", None, set_target(settings), settings.get("set_no"),
+                       settings.get("set_starts"), settings.get("sets_total"))
+    set_of = {x["id"]: x.get("set", 1) for x in sc if not x.get("warmup")}
+    sides = list(sides or [])
+    fixed = sides[0] if sides and sides[0] in ("near", "far") else \
+        ({"near": "far", "far": "near"}.get(sides[1]) if len(sides) > 1 and len(ch) == 2 else None)
+    return board_sides(act, cells, set_of, fixed)
+
+
 # ---------------------------------------------------------------- 3) 점수
 
 def set_target(settings: dict | None) -> int:
@@ -527,6 +603,9 @@ def _serve_doubt(rallies: list[dict]) -> dict[int, float]:
             d = 0.35 if r.get("sure") else 0.7
         if (r.get("ref") or {}).get("agree") is False:
             d = min(1.0, d + 0.3)              # 주심 팔 신호와 다르면 더 의심
+        b = r.get("board")
+        if b and b.get("conf", 0) >= BOARD_USE:
+            d = d * 0.4 if b["side"] == r["serve_side"] else min(1.0, d + 0.4)   # 점수판과 같으면 덜, 다르면 더 의심
         out[r["id"]] = round(d, 3)
     return out
 
@@ -911,11 +990,20 @@ def analyze_match(video_path: str | Path, out_dir: str | Path, settings: dict, o
         if r.get("on_court") is not None and r["on_court"] <= EMPTY_COURT:
             r["quiet"] = True
             quiet[str(r["id"])] = "skip"
+    board = None
+    if settings.get("board"):
+        progress("점수판 읽는 중", 0.77)
+        try:
+            board = apply_board(video_path, rallies, settings["board"], whistles, settings, quiet, settings.get("board_sides"))
+        except Exception:
+            log.exception("board failed")
     result = {
         "kind": "match",
         "settings": {"us": settings.get("us") or "우리팀", "them": settings.get("them") or "상대팀",
                      "our_side": settings.get("our_side") or "near", "set_no": settings.get("set_no"),
-                     "sets_total": settings.get("sets_total")} | ({"court": court} if court else {}),
+                     "sets_total": settings.get("sets_total")} | ({"court": court} if court else {})
+                    | ({"board": settings["board"], "board_sides": settings.get("board_sides")} if settings.get("board") else {}),
+        "board": board,
         "duration": scan["duration"],
         "size": scan["size"],
         "whistles": whistles,
@@ -924,6 +1012,7 @@ def analyze_match(video_path: str | Path, out_dir: str | Path, settings: dict, o
                     {"serve_x": r["serve"]["x0"], "serve_y": r["serve"]["y0"]} | ({"ref": r["ref"]} if "ref" in r else {})
                     | ({"quiet": True} if r.get("quiet") else {})
                     | ({"receive": r["receive"], "on_court": r.get("on_court")} if r.get("receive") is not None else {})
+                    | {k: r[k] for k in ("board", "by_board", "board_disagree") if k in r}
                     | ({"no_game": r["no_game"]} if r.get("no_game") is not None else {})
                     for r in rallies],
         "overrides": quiet,

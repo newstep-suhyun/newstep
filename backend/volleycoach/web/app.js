@@ -1861,9 +1861,9 @@ function showMatchHome() {
     if (!file.type.startsWith("video/") && !/\.(mp4|mov|m4v|webm|avi|3gp|mkv)$/i.test(file.name)) {
       err.textContent = "영상 파일만 올릴 수 있어요."; err.hidden = false; return;
     }
-    pickMatchRange(file, (trim, court) =>
+    pickMatchRange(file, (trim, court, board) =>
       matchSend(file, { us: t.us || "우리팀", them: t.them || "상대팀", our_side: t.our_side, set_no: setNo, sets_total: setsTotal,
-        ...(court ? { court } : {}) }, trim).catch(handleError));
+        ...(court ? { court } : {}), ...(board ? { board: board.boxes, board_sides: board.sides } : {}) }, trim).catch(handleError));
   };
   const input = document.getElementById("m-file"), zone = document.getElementById("m-drop");
   input.addEventListener("change", () => input.files[0] && go(input.files[0]));
@@ -1885,8 +1885,8 @@ function showMatchHome() {
 // 올릴 구간 고르기: 경기 전 몸풀기·세트 끝난 뒤를 빼면 줄이기·올리기·분석이 모두 빨라진다
 function pickMatchRange(file, done) {
   const url = URL.createObjectURL(file);
-  let court = null;
-  const finish = (trim) => { URL.revokeObjectURL(url); done(trim, court); };
+  let court = null, board = null;
+  const finish = (trim) => { URL.revokeObjectURL(url); done(trim, court, board); };
   const video = el("video", { src: url, controls: true, playsinline: true, muted: true, preload: "metadata", class: "trim-video" });
   let start = 0, end = null;
   const label = el("p", { class: "trim-label" });
@@ -1912,9 +1912,94 @@ function pickMatchRange(file, done) {
         end = Math.max(video.currentTime, start + 1); if (end >= video.duration - 0.5) end = null; paint(); } }, "여기까지 ⏭"),
       el("button", { class: "btn ghost small", type: "button", onclick: () => { start = 0; end = null; paint(); } }, "↺ 처음부터 끝까지")),
     courtPicker(video, (c) => { court = c; }),
+    boardPicker(video, (b) => { board = b; }),
     el("div", { class: "trim-row" }, cut,
       el("button", { class: "btn ghost", type: "button", onclick: () => finish(null) }, "전체 올리기"))));
   paint();
+}
+
+// 점수판 숫자 칸 감싸기: 숫자를 읽지 않고, 랠리 사이에 어느 칸이 바뀌었는지(=누가 득점)만 본다.
+// 점수판이 작게 찍히니 먼저 점수판을 눌러 크게 본 뒤, 숫자 칸을 손가락으로 끌어 네모로 감싼다(1~2칸).
+function boardPicker(video, onChange) {
+  const canvas = el("canvas", { class: "court-canvas", hidden: true });
+  const note = el("p", { class: "muted small" }, "선택 사항이에요. 점수판이 화면에 보이면 득점 팀을 한 번 더 확인해요. 한 팀 숫자만 잘 보여도 돼요.");
+  let frame = null, zoom = null, boxes = [], drag = null, sides = [];
+  const who = el("div", {});
+  // 칸마다 어느 코트 쪽 팀 점수인지(모르면 분석하며 맞춰 봄). 코트를 바꾸면 기록원도 점수판을 바꾸니 '쪽'으로 묻는다
+  const paintWho = () => who.replaceChildren(...boxes.map((_, i) => el("div", { class: "fit-row" },
+    el("span", { class: "small" }, `${i + 1}번 칸 (${i ? "하늘색" : "노란색"})은`),
+    ...[["near", "카메라 가까운 쪽 팀"], ["far", "먼 쪽 팀"], [null, "모름"]].map(([v, label]) =>
+      el("button", { class: `chip ${(sides[i] ?? null) === v ? "on" : ""}`, type: "button",
+        onclick: () => { sides[i] = v; paintWho(); status(); } }, label)))));
+  const view = () => {                          // 지금 캔버스에 보이는 영역(원본 비율)
+    if (!zoom) return { x: 0, y: 0, w: 1, h: 1 };
+    const w = zoom.s, h = zoom.s;               // 가로·세로 같은 비율만큼(화면 비율 유지)
+    return { x: Math.min(1 - w, Math.max(0, zoom.cx - w / 2)), y: Math.min(1 - h, Math.max(0, zoom.cy - h / 2)), w, h };
+  };
+  const draw = () => {
+    const g = canvas.getContext("2d"), W = canvas.width, H = canvas.height, v = view();
+    g.imageSmoothingEnabled = !zoom;
+    g.drawImage(frame, v.x * frame.width, v.y * frame.height, v.w * frame.width, v.h * frame.height, 0, 0, W, H);
+    g.lineWidth = Math.max(2, W / 250);
+    const toC = ([x0, y0, x1, y1]) => [(x0 - v.x) / v.w * W, (y0 - v.y) / v.h * H, (x1 - x0) / v.w * W, (y1 - y0) / v.h * H];
+    [...boxes, ...(drag ? [drag] : [])].forEach((b, i) => {
+      const [x, y, w, h] = toC(b);
+      g.strokeStyle = i === 0 ? "#ffd600" : "#00e5ff"; g.strokeRect(x, y, w, h);
+      g.fillStyle = g.strokeStyle; g.font = `bold ${Math.max(14, W / 28)}px sans-serif`; g.fillText(String(i + 1), x, y - 4);
+    });
+  };
+  const status = () => {
+    note.textContent = !zoom ? "점수판이 있는 곳을 눌러 주세요. 크게 보여 드려요."
+      : boxes.length === 0 ? "숫자 칸 하나를 손가락으로 끌어서 네모로 감싸 주세요(사람이 자주 가리지 않는 칸이면 더 좋아요)."
+      : boxes.length === 1 ? "✅ 한 칸 기억했어요. 상대 팀 숫자도 보이면 하나 더 감싸 주세요(없으면 이대로 두면 돼요)."
+      : "✅ 두 칸 다 기억했어요. 아래에서 칸마다 어느 쪽 팀 점수인지 골라 주세요.";
+    onChange(boxes.length ? { boxes: boxes.map((b) => b.map((v) => Math.round(v * 10000) / 10000)),
+      sides: boxes.map((_, i) => sides[i] ?? null) } : null);
+    paintWho();
+  };
+  const at = (e) => {
+    const r = canvas.getBoundingClientRect(), v = view();
+    return [v.x + Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)) * v.w, v.y + Math.min(1, Math.max(0, (e.clientY - r.top) / r.height)) * v.h];
+  };
+  canvas.addEventListener("pointerdown", (e) => {
+    if (!zoom) { const [x, y] = at(e); zoom = { cx: x, cy: y, s: 0.08 }; draw(); status(); return; }
+    if (boxes.length >= 2) return;
+    e.preventDefault();
+    canvas.setPointerCapture(e.pointerId);
+    const p = at(e);
+    drag = [...p, ...p];
+  });
+  canvas.addEventListener("pointermove", (e) => {
+    if (!drag) return;
+    const [x, y] = at(e);
+    drag[2] = x; drag[3] = y; draw();
+  });
+  canvas.addEventListener("pointerup", () => {
+    if (!drag) return;
+    const [a, b, c, d] = drag;
+    drag = null;
+    const box = [Math.min(a, c), Math.min(b, d), Math.max(a, c), Math.max(b, d)];
+    if (box[2] - box[0] > 0.002 && box[3] - box[1] > 0.002) boxes.push(box);
+    draw(); status();
+  });
+  const grab = () => {
+    if (!video.videoWidth) return alert("영상이 아직 열리지 않았어요. 잠시 뒤에 눌러 주세요.");
+    video.pause();
+    frame = document.createElement("canvas");
+    frame.width = video.videoWidth; frame.height = video.videoHeight;
+    frame.getContext("2d").drawImage(video, 0, 0);
+    const side = Math.min(1280, video.videoWidth);
+    canvas.width = side; canvas.height = Math.round(side * video.videoHeight / video.videoWidth);
+    zoom = null; boxes = []; sides = []; canvas.hidden = false; redo.hidden = false; start.hidden = true;
+    draw(); status();
+  };
+  const start = el("button", { class: "btn ghost small", type: "button", onclick: grab }, "🔢 점수판 숫자 감싸기");
+  const redo = el("button", { class: "btn ghost small", type: "button", hidden: true, onclick: grab }, "↺ 다시 하기");
+  return el("div", { class: "court-pick" },
+    el("h3", {}, "점수판 알려 주기"),
+    el("p", { class: "muted small" }, "점수판 숫자가 잘 보이는 장면에서 멈추고 아래 버튼을 눌러요."),
+    el("div", { class: "trim-row" }, start, redo), canvas, note, who,
+    el("p", { class: "muted small" }, "세트가 바뀌면 코트와 함께 점수판도 바꾸니, 첫 세트 기준으로 골라 주세요. 모르면 '모름'이어도 돼요(코트 모서리를 눌렀으면 알아서 맞춰요)."));
 }
 
 // 코트 네 모서리 누르기: 체육관마다 카메라 자리가 달라도, 코트가 화면 어디인지 알면 서브 쪽을 훨씬 잘 맞힌다
@@ -2386,7 +2471,7 @@ function renderMatch(id, body) {
   const checked = new Set();
   const fitChanged = (rid) => { const c = settings.fit?.changed || {}; return c[rid] != null && overrides[String(rid)] === c[rid]; };
   const doubtful = () => rallies.filter((r) => clipOf(r.id) && !checked.has(r.id) && (fitChanged(r.id)
-    || (!overrides[String(r.id)] && !cur.byId[r.id]?.after_end && (r.sure === false || (r.ref && !r.ref.agree) || r.no_game != null))))
+    || (!overrides[String(r.id)] && !cur.byId[r.id]?.after_end && (r.sure === false || r.board_disagree || (r.ref && !r.ref.agree) || r.no_game != null))))
     .map((r) => r.id);
   const startReview = () => {
     const q = doubtful();
@@ -2618,6 +2703,9 @@ function renderMatch(id, body) {
       m.whistles?.length ? el("p", { class: "muted small" }, `🔊 주심 호루라기 ${m.whistles.length}번을 듣고 랠리 시작·끝을 맞췄어요.`) : null,
       m.referee?.signals ? el("p", { class: "muted small" }, `🧑‍⚖️ 주심 팔 신호 ${m.referee.signals}번으로 서브 팀을 다시 확인했어요`
         + (m.referee.changed ? ` (공 궤적과 달라 ${m.referee.changed}번은 주심 신호대로 고침).` : " (모두 일치).")) : null,
+      m.board ? el("p", { class: "muted small" }, Object.values(m.board).some((b) => b.agree >= 0.6)
+        ? `🔢 점수판이 바뀐 칸으로 득점 팀을 한 번 더 확인했어요${rallies.some((r) => r.by_board) ? ` (애매했던 ${rallies.filter((r) => r.by_board).length}개는 점수판대로)` : ""}.`
+        : "🔢 점수판이 작거나 자주 가려져 득점 확인에 쓰지 못했어요. 다음엔 점수판이 크게 나오게 찍어 주세요.") : null,
       m.referee?.no_games?.length ? el("p", { class: "muted small" }, `🧑‍⚖️ 노게임(재경기) 신호처럼 보이는 장면이 ${m.referee.no_games.length}번 있어요. '노게임?' 표시된 랠리를 확인해 주세요.`) : null,
       el("p", { class: "muted small" }, "사진을 누르면 그 랠리 영상이 나와요(빨간 동그라미가 서브 공). 득점 팀이 틀렸으면 버튼을 눌러 고치고, 랠리가 아니면 '랠리 아님'을 눌러 주세요."),
       el("ol", { class: "rallies" }, ...items.map((r) => {
@@ -2640,6 +2728,7 @@ function renderMatch(id, body) {
               r.heard?.serve || r.heard?.end ? " · 🔊" : "", r.ref?.agree ? " · 🧑‍⚖️" : ""),
               fitChanged(r.id) ? el("span", { class: "flag" }, "실제 점수에 맞추려고 바꿈 · 확인 필요")
                 : r.no_game != null && !ov ? el("span", { class: "flag" }, "노게임? · 확인 필요")
+                : r.board_disagree && !ov ? el("span", { class: "flag" }, "🔢 점수판과 판단이 달라요 · 확인 필요")
                 : r.ref && !r.ref.agree && !ov ? el("span", { class: "flag" }, "주심 신호로 서브 쪽 고침 · 확인 필요")
                 : r.sure === false && !ov ? el("span", { class: "flag" }, "확인 필요") : null),
             r.no_game != null && !ov ? el("div", { class: "muted small" }, `🧑‍⚖️ 랠리 뒤 ${clock(r.no_game)}에 주심이 두 팔을 앞으로 내밀었어요. 노게임(재경기)이었다면 '랠리 아님'을 눌러 주세요(공을 받은 것일 수도 있어요).`) : null,
