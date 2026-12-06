@@ -2161,7 +2161,10 @@ function renderMatch(id, body) {
   const clipOf = (rid) => {
     const r = byRally[rid];
     if (!m.highlight || !r) return null;
-    const p = parts.find((q) => q.a <= r.start + 0.01 && r.start <= q.b) || parts.find((q) => q.a <= r.end && r.start <= q.b);
+    // 이 랠리가 실제로 들어 있는 구간만(옆 랠리 구간에 끝만 살짝 걸친 건 아님: 엉뚱한 장면이 나옴)
+    const len = Math.max(0.1, r.end - r.start);
+    const p = parts.find((q) => q.a <= r.start + 0.01 && r.start <= q.b)
+      || parts.find((q) => Math.min(q.b, r.end) - Math.max(q.a, r.start) >= 0.6 * len);
     if (!p) return null;
     return { t0: p.at + Math.max(0, Math.max(r.start - 2.5, p.a) - p.a), t1: p.at + Math.min(p.b, r.end + 1.5) - p.a };
   };
@@ -2365,7 +2368,7 @@ function renderMatch(id, body) {
         tags[r.id] = tag;
         return el("li", { class: `rally ${skip || s?.after_end ? "off" : ""}` },
           el("button", { type: "button", class: "thumb", "aria-label": `${tag} 영상 보기`,
-            onclick: () => (clipOf(r.id) ? playRally(r.id) : openViewer(`api/jobs/${id}/images/rally_${r.id}.jpg`, `${tag} · ${clock(r.start)} · 모음 영상에 없는 랠리예요`)) },
+            onclick: () => (clipOf(r.id) ? playRally(r.id) : openViewer(`api/jobs/${id}/images/rally_${r.id}.jpg`, `${tag} · 원본 ${clock(r.start)} · 모음 영상에 아직 없는 랠리예요. ${dirty() ? "위의 '저장하고 영상 다시 만들기'를 누르면" : "'랠리 아님'을 풀고 저장하면"} 영상에 들어가고, 그다음 영상을 보며 나누기를 할 수 있어요.`)) },
             el("img", { src: `api/jobs/${id}/images/rally_${r.id}.jpg`, alt: "", loading: "lazy", width: 120, height: 68,
               onerror: (e) => { e.target.style.visibility = "hidden"; } }),
             clipOf(r.id) ? el("span", { class: "play-badge" }, "▶") : null),
