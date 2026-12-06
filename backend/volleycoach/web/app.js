@@ -2117,6 +2117,7 @@ function renderMatch(id, body) {
   const m = body.match;
   // 결과에는 영상이 있는데 서버에 파일이 없으면(지워짐) 없는 것으로 보고 다시 만들기를 권한다
   if (body.highlight_missing) { m.highlight = null; m.highlight_error = m.highlight_error || "서버에서 영상 파일을 찾지 못했어요."; }
+  if (body.highlight_lost) m.highlight_error = "모음 영상을 만들던 중 서버가 다시 시작돼 영상이 만들어지지 않았어요. 점수 결과는 그대로 남아 있어요.";
   const settings = { ...m.settings };
   const off = settings.trim?.start || 0;        // 구간만 올렸으면 원본 영상 기준 시각으로 보여 준다
   const clock = (t) => fmtClock(off + t);
@@ -2214,7 +2215,9 @@ function renderMatch(id, body) {
         info.push(`서버 파일: ${(c.size / 1048576).toFixed(1)}MB, ${c.duration ?? "?"}초, 앞 ${c.first_ok ? "정상" : "손상"} · 끝 ${c.last_ok === false ? "손상" : c.last_ok ? "정상" : "?"}`);
         info.push(`구간 요청 전달: ${c.range_seen ? "됨" : "안 됨"}`);
       }
-      if (!c.where) pErr.firstChild.textContent = "서버에서 영상 파일을 찾지 못했어요. 창을 닫고 '영상 다시 만들기'를 눌러 주세요. ";
+      if (!c.where) pErr.firstChild.textContent = body.can_rerender
+        ? "서버에서 영상 파일을 찾지 못했어요. 창을 닫고 '영상 다시 만들기'를 눌러 주세요. "
+        : "서버가 다시 시작되면서 영상 파일을 찾지 못했어요(업데이트 중일 수 있어요). 화면을 새로고침해 주세요. ";
     } catch (e) { info.push(`서버 점검 실패: ${e.message}`); }
     try {
       const ctl = new AbortController();

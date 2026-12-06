@@ -411,20 +411,34 @@ class Jobs:
         try:
             dest = self.archive / job_id
             dest.mkdir(parents=True, exist_ok=True)
-            for f in sorted([*out.glob("*.jpg"), *out.glob("*.mp4")]):
-                if f.name.endswith(".part.mp4"):
-                    continue
+        except OSError:
+            traceback.print_exc()
+            return
+        for f in sorted([*out.glob("*.jpg"), *out.glob("*.mp4")]):
+            if f.name.endswith(".part.mp4"):
+                continue
+            for attempt in range(3):         # 큰 영상은 보관 폴더(Cloud Storage) 복사가 가끔 끊긴다 → 다시 시도
                 # 다른 이름으로 다 쓴 뒤 바꾼다: 복사가 중간에 끊겨도 반쯤 쓴 영상이 보관본이 되지 않게
                 tmp = dest / f"{f.stem}.copying{f.suffix}"
-                shutil.copyfile(f, tmp)
-                if tmp.stat().st_size != f.stat().st_size:
-                    tmp.unlink(missing_ok=True)
-                    raise OSError(f"보관 복사 크기가 달라요: {f.name}")
-                tmp.replace(dest / f.name)
-            for name in RESULT_FILES:
+                try:
+                    shutil.copyfile(f, tmp)
+                    if tmp.stat().st_size != f.stat().st_size:
+                        raise OSError(f"보관 복사 크기가 달라요: {f.name}")
+                    tmp.replace(dest / f.name)
+                    break
+                except OSError as e:
+                    try:
+                        tmp.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    log.error("archive copy failed (%d/3): job=%s file=%s size=%s err=%s", attempt + 1, job_id,
+                              f.name, f.stat().st_size if f.exists() else None, e)
+                    time.sleep(1 + attempt * 2)
+        for name in RESULT_FILES:            # 영상 복사가 실패해도 결과(점수)는 남긴다
+            try:
                 shutil.copyfile(out / name, dest / name)
-        except Exception:
-            traceback.print_exc()
+            except OSError:
+                traceback.print_exc()
 
     def cleanup(self):
         jobs = sorted((d for d in self.root.iterdir() if JOB_ID.match(d.name)), key=lambda d: d.stat().st_mtime)
@@ -825,6 +839,10 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
                 body["queue_position"] = jobs.queue_position(job_id)
             if res is None:
                 body["settings"] = st.get("match") or {}
+            if res is not None and res.get("highlight_pending") and not jobs.dir(job_id).exists():
+                # 모음 영상을 만들던 중 서버가 다시 시작됐다: 기다려도 안 나오니 '영상 없음'으로 보여 준다
+                res = {**res, "highlight_pending": False}
+                body["highlight_lost"] = True
             if res is not None:
                 body["match"] = res
                 body["can_rerender"] = next(jobs.dir(job_id).glob("input.*"), None) is not None

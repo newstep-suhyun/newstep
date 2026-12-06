@@ -468,3 +468,41 @@ def test_ball_handed_to_server_after_whistle_is_not_a_rally():
     whistles = [{"t": 42.4, "kind": "serve"}, {"t": 44.0, "kind": "end"}, {"t": 53.8, "kind": "end"}]
     rs = match.find_rallies(flights, whistles=whistles)
     assert [r["start"] for r in rs] == [42.5, 48.9]
+
+
+def test_archive_copy_retries_and_keeps_scores(tmp_path, monkeypatch):
+    """보관 폴더로 영상 복사가 한 번 끊겨도 다시 시도하고, 끝내 실패해도 점수 결과는 보관한다."""
+    import shutil as sh
+    monkeypatch.setattr(server.time, "sleep", lambda s: None)
+    jobs = server.Jobs(tmp_path / "d", archive=tmp_path / "a")
+    out = jobs.dir("j1") / "out"
+    out.mkdir(parents=True)
+    (out / "highlight.mp4").write_bytes(b"x" * 1000)
+    for n in server.RESULT_FILES:
+        (out / n).write_text("{}")
+    real, calls = sh.copyfile, []
+
+    def flaky(a, b):
+        calls.append(str(a))
+        if str(a).endswith("highlight.mp4") and len([c for c in calls if c.endswith("highlight.mp4")]) == 1:
+            raise OSError("끊김")
+        return real(a, b)
+    monkeypatch.setattr(server.shutil, "copyfile", flaky)
+    jobs.save_to_archive("j1", out)
+    assert (tmp_path / "a" / "j1" / "highlight.mp4").stat().st_size == 1000
+    monkeypatch.setattr(server.shutil, "copyfile",
+                        lambda a, b: (_ for _ in ()).throw(OSError("x")) if str(a).endswith(".mp4") else real(a, b))
+    (tmp_path / "a" / "j1" / "report.json").unlink()
+    jobs.save_to_archive("j1", out)
+    assert (tmp_path / "a" / "j1" / "report.json").exists()
+
+
+def test_pending_highlight_lost_after_restart(tmp_path):
+    """모음 영상을 만들던 중 서버가 다시 시작되면(로컬 폴더 없음) 기다리는 화면 대신 영상 없음으로 알려 준다."""
+    a = tmp_path / "a" / "abcdef1234567890abcdef1234567890"
+    a.mkdir(parents=True)
+    (a / "report.json").write_text(json.dumps({"kind": "match", "highlight_pending": True, "rallies": [],
+                                               "settings": {}, "score": []}))
+    c = TestClient(server.create_app(data_dir=tmp_path / "d", archive_dir=tmp_path / "a"))
+    b = c.get("/api/jobs/abcdef1234567890abcdef1234567890").json()
+    assert b["match"]["highlight_pending"] is False and b["highlight_lost"] is True
