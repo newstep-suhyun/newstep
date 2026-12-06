@@ -1707,11 +1707,26 @@ function pointLabel([a, b], target = 21) {
 
 // 서버 score_rallies와 같은 규칙. 여러 세트 영상: 쉬는 시간으로 세트를 나누고(세트 끝 점수 뒤 75초 / 끝 가까운 점수에서 100초,
 // 사용자가 고른 '여기부터 새 세트'), 세트마다 코트 교대, 마지막 세트(15점)는 8점에서 교대. 첫 세트 전 몸풀기는 뺀다
-const SET_BREAK = 75, SET_BREAK_LOOSE = 100, SWITCH_AT = 8, SWITCH_PAUSE = 40;
-function scoreRallies(rallies, ourSide, overrides = {}, target = 21, firstSet = null, starts = []) {
+const SET_BREAK = 75, SET_BREAK_LOOSE = 100, SWITCH_AT = 8, SWITCH_PAUSE = 40, MIN_SET_RALLIES = 15;
+// 세트 수를 알면: 몸풀기 뒤 랠리 사이가 가장 긴 곳들을 세트 사이로(서버 plan_sets와 같음)
+function planSets(act, nSets) {
+  if (act.length < 2 || act[0].start == null) return [];
+  const gaps = act.slice(0, -1).map((r, i) => [act[i + 1].start - r.end, i]);
+  let w0 = 0;
+  for (const [g, i] of gaps) { if (i + 1 > MIN_SET_RALLIES) break; if (g >= 60) w0 = i + 1; }
+  const chosen = [];
+  for (const [g, i] of gaps.filter(([g, i]) => i >= w0 && g >= 40).sort((a, b) => b[0] - a[0] || b[1] - a[1])) {
+    if (chosen.length >= nSets - 1) break;
+    const bounds = [w0 - 1, ...[...chosen, i].sort((a, b) => a - b), act.length - 1];
+    if (bounds.slice(1).every((b, k) => b - bounds[k] >= MIN_SET_RALLIES)) chosen.push(i);
+  }
+  return [...chosen.map((i) => act[i + 1].id), ...(w0 ? [act[w0].id] : [])];
+}
+function scoreRallies(rallies, ourSide, overrides = {}, target = 21, firstSet = null, starts = [], nSets = null) {
   const flip = { near: "far", far: "near" };
-  const startSet = new Set((starts || []).map(Number));
   const act = rallies.filter((r) => overrides[String(r.id)] !== "skip");
+  const autoSplit = !nSets;
+  const startSet = new Set([...(starts || []).map(Number), ...(nSets ? planSets(act, nSets) : [])]);
   const n0 = Number.isInteger(firstSet) ? firstSet : 1;
   let n = n0, tgt = Number.isInteger(firstSet) ? setTarget(n) : target;
   let side = ourSide, swapped = false, us = 0, them = 0, over = false, fresh = true, seg0 = 0, endedAny = false;
@@ -1728,6 +1743,7 @@ function scoreRallies(rallies, ourSide, overrides = {}, target = 21, firstSet = 
     let brk = null;
     if (nxt && !over && n < 5) {
       if (startSet.has(nxt.id)) brk = !endedAny && lead < tgt - 5 && n === n0 ? "warmup" : "manual";
+      else if (!autoSplit) brk = null;
       else if (gap >= SET_BREAK && finishing) brk = "end";
       else if (gap >= SET_BREAK_LOOSE && lead >= tgt - 5) brk = "loose";
       else if (gap >= SET_BREAK_LOOSE && !endedAny && n === n0 && lead < 10) brk = "warmup";
@@ -1759,7 +1775,7 @@ function scoreRallies(rallies, ourSide, overrides = {}, target = 21, firstSet = 
     out.push(row);
     const ended = setOver(us, them, tgt);
     over = over || ended;
-    if (!brk && nxt && n < 5 && (startSet.has(nxt.id) || (over && gap >= SET_BREAK))) brk = "end";
+    if (!brk && nxt && n < 5 && (startSet.has(nxt.id) || (autoSplit && over && gap >= SET_BREAK))) brk = "end";
     if (brk === "warmup") {
       for (const x of out.slice(seg0)) Object.assign(x, { warmup: true, after_end: true, winner: null, after: [0, 0], before: [0, 0] });
       us = them = 0; over = false; fresh = true; seg0 = out.length; side = ourSide; swapped = false;
@@ -1824,6 +1840,14 @@ function showMatchHome() {
   const paintSet = () => setBox.querySelectorAll(".chip").forEach((b) => b.classList.toggle("on", Number(b.dataset.n) === setNo));
   setBox.replaceChildren(...[1, 2, 3].map((n) => el("button", { class: "chip", type: "button", "data-n": n,
     onclick: () => { setNo = setNo === n ? null : n; paintSet(); } }, `${n}세트 (${setTarget(n)}점)`)));
+  let setsTotal = null;
+  const totBox = document.getElementById("m-sets");
+  if (totBox) {
+    const paintTot = () => totBox.querySelectorAll(".chip").forEach((b) => b.classList.toggle("on", b.dataset.t === String(setsTotal)));
+    totBox.replaceChildren(...[[null, "모름"], [1, "1개"], [2, "2개"], [3, "3개"]].map(([v, label]) => el("button", { class: "chip", type: "button",
+      "data-t": String(v), onclick: () => { setsTotal = v; paintTot(); } }, label)));
+    paintTot();
+  }
   const sideBox = document.getElementById("m-side");
   const paintSide = () => sideBox.querySelectorAll(".chip").forEach((b) => b.classList.toggle("on", b.dataset.s === t.our_side));
   sideBox.replaceChildren(...[["near", "카메라 가까운 쪽"], ["far", "카메라 먼 쪽 (네트 너머)"]].map(([s, label]) =>
@@ -1838,7 +1862,7 @@ function showMatchHome() {
       err.textContent = "영상 파일만 올릴 수 있어요."; err.hidden = false; return;
     }
     pickMatchRange(file, (trim) =>
-      matchSend(file, { us: t.us || "우리팀", them: t.them || "상대팀", our_side: t.our_side, set_no: setNo }, trim).catch(handleError));
+      matchSend(file, { us: t.us || "우리팀", them: t.them || "상대팀", our_side: t.our_side, set_no: setNo, sets_total: setsTotal }, trim).catch(handleError));
   };
   const input = document.getElementById("m-file"), zone = document.getElementById("m-drop");
   input.addEventListener("change", () => input.files[0] && go(input.files[0]));
@@ -2380,7 +2404,7 @@ function renderMatch(id, body) {
 
   const paint = () => {
     const n = names();
-    const score = scoreRallies(rallies, settings.our_side, overrides, setTarget(settings.set_no), settings.set_no, settings.set_starts);
+    const score = scoreRallies(rallies, settings.our_side, overrides, setTarget(settings.set_no), settings.set_no, settings.set_starts, settings.sets_total);
     const sets = setsOf(score), multi = sets.length > 1;
     const lastSet = sets[sets.length - 1] || { no: settings.set_no || 1, target: setTarget(settings.set_no) };
     const rows = score.filter((s) => !s.after_end && (s.set || 1) === lastSet.no);
@@ -2519,6 +2543,11 @@ function renderMatch(id, body) {
       el("label", { class: "field" }, "상대 팀", nameInput("them"))),
     el("p", { class: "pick-title" }, "몇 세트예요? (3세트는 15점에 끝나요 · 여러 세트 영상이면 첫 세트 번호)"),
     el("div", { class: "chips" }, setBtn(1), setBtn(2), setBtn(3)),
+    el("p", { class: "pick-title" }, "영상에 세트가 몇 개 있나요? (알면 쉬는 시간이 가장 긴 곳으로 세트를 나눠요)"),
+    el("div", { class: "chips" }, ...[[null, "모름"], [1, "1개"], [2, "2개"], [3, "3개"]].map(([v, label]) =>
+      el("button", { class: `chip ${(settings.sets_total ?? null) === v ? "on" : ""}`, type: "button", "data-t": String(v),
+        onclick: (e) => { settings.sets_total = v;
+          e.target.parentElement.querySelectorAll(".chip").forEach((b) => b.classList.toggle("on", b.dataset.t === String(v))); paint(); } }, label))),
     el("p", { class: "pick-title" }, "우리 팀 코트 (영상 첫 세트 기준)"),
     el("div", { class: "chips" }, sideBtn("near", "카메라 가까운 쪽"), sideBtn("far", "카메라 먼 쪽")),
     el("p", { class: "muted small" }, "코트를 반대로 골랐다면 여기서 바꾸면 모든 점수가 한 번에 뒤집혀요."),

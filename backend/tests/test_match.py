@@ -568,3 +568,26 @@ def test_set_starts_setting_validated(tmp_path):
     r = c.post("/api/uploads", json={"filename": "a.mp4", "size": 10, "kind": "match",
                                      "match": {"set_starts": ["x"]}})
     assert r.status_code in (400, 404, 405, 422)
+
+
+def test_known_set_count_splits_at_longest_breaks():
+    """세트 수를 알면 몸풀기 뒤 가장 긴 휴식에서 나눈다(작전 타임으로 코트가 빈 짧은 휴식은 지나친다)."""
+    rallies, t = [], 0.0
+
+    def add(side, n, gap=20.0):
+        nonlocal t
+        for _ in range(n):
+            rallies.append({"id": len(rallies), "start": t, "end": t + 8, "serve_side": side})
+            t += 8 + gap
+
+    add("far", 6)
+    t += 110                               # 경기 전 인사
+    add("near", 30)
+    t += 120                               # 세트 사이(점수가 틀려 세트 끝 점수가 아니어도)
+    add("far", 20)
+    t += 80                                # 작전 타임 두 번
+    add("near", 20)
+    sc = match.score_rallies(rallies, "near", n_sets=2)
+    assert sum(s.get("warmup", False) for s in sc) == 6
+    assert [s["id"] for s in sc if s.get("set_end")] == [35]
+    assert {s["set"] for s in sc} == {1, 2}

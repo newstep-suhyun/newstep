@@ -259,6 +259,7 @@ def set_over(a: int, b: int, target: int = TARGET) -> bool:
 SET_BREAK = 75.0         # 세트 사이 쉬는 시간: 세트가 끝나는 점수 뒤로 이만큼 랠리가 없으면 다음 세트(초)
 SET_BREAK_LOOSE = 100.0  # 점수가 세트 끝에 5점 안으로 가까우면 이만큼 쉬어도 다음 세트(점수가 조금 틀렸을 때)
 SWITCH_AT = 8            # 마지막 세트(15점)는 한 팀이 8점이 되면 코트를 바꾼다
+MIN_SET_RALLIES = 15     # 한 세트에 랠리가 적어도 이만큼(15점 세트도 15번은 득점)
 SWITCH_PAUSE = 40.0      # 코트를 바꾸느라 랠리 사이가 이만큼 길어진다(초)
 
 
@@ -266,8 +267,31 @@ def target_of(set_no) -> int:
     return 15 if set_no == 3 else TARGET
 
 
+def plan_sets(act: list[dict], n_sets: int) -> set[int]:
+    """경기에 세트가 몇 개였는지 알면: 몸풀기 뒤, 랠리 사이가 가장 긴 곳(n_sets-1군데)을 세트 사이로 본다.
+    작전 타임도 두 팀이 다 코트 밖으로 나가 쉬는 시간만으로는 세트 끝과 구분이 어려워서, 가장 긴 휴식을 고른다.
+    돌려주는 것: 새 세트(또는 몸풀기 뒤 첫 세트)가 시작하는 랠리 id들."""
+    if len(act) < 2 or "start" not in act[0]:
+        return set()
+    gaps = [(act[i + 1]["start"] - act[i]["end"], i) for i in range(len(act) - 1)]
+    w0 = 0                                     # 몸풀기: 앞쪽 랠리 몇 개 뒤 긴 휴식(한 세트는 랠리가 15개는 넘는다)
+    for g, i in gaps:
+        if i + 1 > MIN_SET_RALLIES:
+            break
+        if g >= 60:
+            w0 = i + 1
+    chosen: list[int] = []
+    for g, i in sorted(((g, i) for g, i in gaps if i >= w0 and g >= 40), reverse=True):
+        if len(chosen) >= n_sets - 1:
+            break
+        bounds = [w0 - 1] + sorted(chosen + [i]) + [len(act) - 1]
+        if all(b - a >= MIN_SET_RALLIES for a, b in zip(bounds, bounds[1:])):
+            chosen.append(i)
+    return {act[i + 1]["id"] for i in chosen} | ({act[w0]["id"]} if w0 else set())
+
+
 def score_rallies(rallies: list[dict], our_side: str, overrides: dict | None = None, target: int = TARGET,
-                  first_set: int | None = None, starts=None) -> list[dict]:
+                  first_set: int | None = None, starts=None, n_sets: int | None = None) -> list[dict]:
     """랠리별 서브 팀·득점 팀·점수·세트. overrides: {랠리 id(문자열): "us" | "them" | "skip"}.
 
     서브 팀: 세트 첫 랠리는 영상에서 본 쪽, 그 뒤로는 직전 랠리를 이긴 팀(규칙).
@@ -281,6 +305,9 @@ def score_rallies(rallies: list[dict], our_side: str, overrides: dict | None = N
     overrides = {str(k): v for k, v in (overrides or {}).items()}
     starts = {int(x) for x in (starts or [])}
     act = [r for r in rallies if overrides.get(str(r["id"])) != "skip"]
+    auto_split = not n_sets                   # 세트 수를 알면 쉬는 시간 규칙 대신 가장 긴 휴식으로 나눈다
+    if n_sets:
+        starts = starts | plan_sets(act, n_sets)
     flip = {"near": "far", "far": "near"}
     n = n0 = first_set if isinstance(first_set, int) else 1
     tgt = target if not isinstance(first_set, int) else target_of(n)
@@ -299,6 +326,8 @@ def score_rallies(rallies: list[dict], our_side: str, overrides: dict | None = N
         if nxt is not None and not over and n < 5:
             if nxt["id"] in starts:
                 brk = "warmup" if not ended_any and lead < tgt - 5 and n == n0 else "manual"
+            elif not auto_split:
+                pass
             elif gap >= SET_BREAK and finishing:
                 brk = "end"
             elif gap >= SET_BREAK_LOOSE and lead >= tgt - 5:
@@ -337,7 +366,7 @@ def score_rallies(rallies: list[dict], our_side: str, overrides: dict | None = N
         out.append(row)
         ended = set_over(us, them, tgt)
         over = over or ended
-        if brk is None and nxt is not None and n < 5 and (nxt["id"] in starts or (over and gap >= SET_BREAK)):
+        if brk is None and nxt is not None and n < 5 and (nxt["id"] in starts or (auto_split and over and gap >= SET_BREAK)):
             brk = "end"                        # 세트 끝난 뒤 공 주고받기가 있었어도 길게 쉬면 다음 세트
         if brk == "warmup":                    # 몸풀기: 지금까지를 점수에서 빼고 같은 세트를 0:0부터
             for x in out[seg0:]:
@@ -379,7 +408,7 @@ def score_match(res: dict) -> dict:
     st = res["settings"]
     res["target"] = set_target(st)
     res["score"] = score_rallies(res["rallies"], st["our_side"], res.get("overrides"), res["target"], st.get("set_no"),
-                                 st.get("set_starts"))
+                                 st.get("set_starts"), st.get("sets_total"))
     res["sets"] = sets_of(res["score"])
     res["final"] = res["sets"][-1]["final"] if res["sets"] else [0, 0]
     return res
@@ -690,7 +719,8 @@ def analyze_match(video_path: str | Path, out_dir: str | Path, settings: dict, o
     result = {
         "kind": "match",
         "settings": {"us": settings.get("us") or "우리팀", "them": settings.get("them") or "상대팀",
-                     "our_side": settings.get("our_side") or "near", "set_no": settings.get("set_no")},
+                     "our_side": settings.get("our_side") or "near", "set_no": settings.get("set_no"),
+                     "sets_total": settings.get("sets_total")},
         "duration": scan["duration"],
         "size": scan["size"],
         "whistles": whistles,
