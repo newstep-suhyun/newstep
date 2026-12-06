@@ -1705,24 +1705,71 @@ function pointLabel([a, b], target = 21) {
   return "";
 }
 
-function scoreRallies(rallies, ourSide, overrides = {}, target = 21) {
-  const team = (side) => (side === ourSide ? "us" : "them");
+// 여러 세트 영상: 세트 끝 점수 뒤 오래 쉬면 다음 세트(0:0, 코트 교대), 마지막 세트(15점)는 8점에서 코트 교대
+const SET_BREAK = 100, SET_BREAK_FORCE = 180, SWITCH_AT = 8, SWITCH_PAUSE = 40;
+function scoreRallies(rallies, ourSide, overrides = {}, target = 21, firstSet = null) {
+  const flip = { near: "far", far: "near" };
   const act = rallies.filter((r) => overrides[String(r.id)] !== "skip");
+  const n0 = Number.isInteger(firstSet) ? firstSet : 1;
+  let n = n0, tgt = Number.isInteger(firstSet) ? setTarget(n) : target;
+  let side = ourSide, swapped = false, us = 0, them = 0, over = false, fresh = true;
   const out = [];
-  let us = 0, them = 0, over = false;
   act.forEach((r, k) => {
-    const server = k === 0 ? team(r.serve_side) : (out[k - 1].winner || team(r.serve_side));
-    const auto = k + 1 < act.length ? team(act[k + 1].serve_side)
-      : setOver(us + 1, them, target) ? "us" : setOver(us, them + 1, target) ? "them" : null;
+    const team = (sd) => (sd === side ? "us" : "them");
+    const server = fresh || !out.length ? team(r.serve_side) : (out[out.length - 1].winner || team(r.serve_side));
+    fresh = false;
+    const nxt = act[k + 1];
+    const gap = nxt ? (nxt.start != null && r.end != null ? nxt.start - r.end : 0) : null;
+    const finishing = setOver(us + 1, them, tgt) ? "us" : setOver(us, them + 1, tgt) ? "them" : null;
+    const deciding = tgt === 15;
+    const nextSide = (w) => {
+      const [a, b] = w === "us" ? [us + 1, them] : [us, them + 1];
+      return deciding && !swapped && Math.max(a, b) >= SWITCH_AT ? flip[side] : side;
+    };
+    let auto;
+    if (!nxt) auto = finishing;
+    else if (over) auto = team(nxt.serve_side);
+    else if (finishing && gap >= SET_BREAK) auto = finishing;
+    else if (gap >= SET_BREAK_FORCE && Math.max(us, them) >= tgt - 6 && us !== them) auto = us > them ? "us" : "them";
+    else {
+      let ok = ["us", "them"].filter((w) => (nxt.serve_side === nextSide(w) ? "us" : "them") === w);
+      if (ok.length === 2) {
+        const sw = ok.filter((w) => nextSide(w) !== side);
+        ok = gap >= SWITCH_PAUSE ? sw : ok.filter((w) => !sw.includes(w));
+      }
+      auto = ok.length === 1 ? ok[0] : team(nxt.serve_side);
+    }
     const fixed = overrides[String(r.id)];
     const winner = fixed === "us" || fixed === "them" ? fixed : auto;
     const before = [us, them];
     if (!over && winner === "us") us++;
     else if (!over && winner === "them") them++;
-    out.push({ id: r.id, server, winner, auto, fixed: fixed === "us" || fixed === "them", before, after: [us, them], after_end: over });
-    over = over || setOver(us, them, target);
+    if (!over && winner && deciding && !swapped && Math.max(us, them) >= SWITCH_AT) { side = flip[side]; swapped = true; }
+    const row = { id: r.id, server, winner, auto, fixed: fixed === "us" || fixed === "them", before, after: [us, them],
+      after_end: over, set: n, target: tgt };
+    out.push(row);
+    const ended = setOver(us, them, tgt);
+    const forced = !over && !ended && gap != null && gap >= SET_BREAK_FORCE && Math.max(us, them) >= tgt - 6 && us !== them;
+    over = over || ended;
+    if (nxt && gap >= SET_BREAK && (over || forced) && n < 5) {
+      if (forced) row.set_forced = true;
+      row.set_end = true;
+      n++; tgt = setTarget(n); us = them = 0; over = false; fresh = true;
+      side = (n - n0) % 2 === 0 ? ourSide : flip[ourSide]; swapped = false;
+    }
   });
   return out;
+}
+function setsOf(score) {
+  const sets = new Map();
+  for (const s of score) {
+    const no = s.set || 1;
+    if (!sets.has(no)) sets.set(no, { no, final: [0, 0], target: s.target || 21, forced: false });
+    const d = sets.get(no);
+    if (!s.after_end) d.final = s.after;
+    d.forced = d.forced || !!s.set_forced;
+  }
+  return [...sets.values()];
 }
 
 function matchStats(rallies, score) {
@@ -1768,7 +1815,7 @@ function showMatchHome() {
   sideBox.replaceChildren(...[["near", "카메라 가까운 쪽"], ["far", "카메라 먼 쪽 (네트 너머)"]].map(([s, label]) =>
     el("button", { class: "chip", type: "button", "data-s": s, onclick: () => { t.our_side = s; save(); paintSide(); } }, label)));
   paintSide();
-  document.getElementById("m-hint").textContent = `한 세트 통째로 (15~25분) · 팀 이름은 올린 뒤에 적어도 돼요`;
+  document.getElementById("m-hint").textContent = `한 세트든 경기 전체든 그대로 올리면 세트는 자동으로 나눠요 · 팀 이름은 올린 뒤에 적어도 돼요`;
 
   const err = document.getElementById("m-error");
   const go = (file) => {
@@ -1791,7 +1838,7 @@ function showMatchHome() {
     document.getElementById("m-history-list").replaceChildren(...items.map((h) =>
       el("li", {}, el("a", { href: `#/job/${h.id}` },
         el("span", {}, el("b", {}, `${h.us} vs ${h.them}`), h.set_no ? ` · ${h.set_no}세트` : "",
-          h.final ? ` · ${h.final[0]}:${h.final[1]}` : ""),
+          h.sets ? ` · ${h.sets}세트 경기 · 세트 ${h.final[0]}:${h.final[1]}` : h.final ? ` · ${h.final[0]}:${h.final[1]}` : ""),
         el("span", { class: "muted small" }, new Date(h.at).toLocaleString("ko-KR", { dateStyle: "short", timeStyle: "short" }))))));
   }
 }
@@ -1901,7 +1948,10 @@ async function streamMatch(file, settings, live, trim) {
       async close() { await chain; },
     }), { chunked: true, chunkSize: up.chunk_size || 4 * 1024 * 1024 });
     const output = new mb.Output({ format: new mb.Mp4OutputFormat({ fastStart: "fragmented" }), target });
-    const video = { width: even(w * scale), codec: "avc", bitrate: MATCH_BITRATE, forceTranscode: true,
+    // 경기 전체(여러 세트)처럼 긴 영상은 조금 더 줄여 올린다(1시간 ≈ 0.8GB)
+    let dur = trim ? trim.end - trim.start : 0;
+    if (!dur) try { dur = await input.computeDuration(); } catch {}
+    const video = { width: even(w * scale), codec: "avc", bitrate: dur > 35 * 60 ? 1_600_000 : MATCH_BITRATE, forceTranscode: true,
       ...(fps && fps > 31 ? { frameRate: 30 } : {}) };
     const conv = await mb.Conversion.init({ input, output, video, audio: { codec: "aac", bitrate: 96000 }, showWarnings: false,
       ...(trim ? { trim: { start: trim.start, end: trim.end } } : {}) });
@@ -2316,31 +2366,46 @@ function renderMatch(id, body) {
 
   const paint = () => {
     const n = names();
-    const score = scoreRallies(rallies, settings.our_side, overrides, setTarget(settings.set_no));
-    const rows = score.filter((s) => !s.after_end);
+    const score = scoreRallies(rallies, settings.our_side, overrides, setTarget(settings.set_no), settings.set_no);
+    const sets = setsOf(score), multi = sets.length > 1;
+    const lastSet = sets[sets.length - 1] || { no: settings.set_no || 1, target: setTarget(settings.set_no) };
+    const rows = score.filter((s) => !s.after_end && (s.set || 1) === lastSet.no);
     const fin = rows.length ? rows[rows.length - 1].after : [0, 0];
-    const done = setOver(fin[0], fin[1], setTarget(settings.set_no));
-    const unknown = rows.filter((s) => !s.winner).length;
+    const tgtNow = lastSet.target;
+    const done = setOver(fin[0], fin[1], tgtNow);
+    const unknown = score.filter((s) => !s.after_end && !s.winner).length;
     const after = score.filter((s) => s.after_end);
+    const won = [sets.filter((x) => setOver(...x.final, x.target) && x.final[0] > x.final[1]).length,
+      sets.filter((x) => setOver(...x.final, x.target) && x.final[1] > x.final[0]).length];
     head.replaceChildren(...[
-      el("p", { class: "muted small center" }, `${settings.set_no ? `${settings.set_no}세트 · ` : ""}9인제 ${setTarget(settings.set_no)}점`),
-      el("div", { class: "scoreline" },
+      multi ? el("p", { class: "muted small center" }, `세트 ${sets.length}개를 찾았어요 · 9인제 (1·2세트 21점, 3세트 15점)`) : null,
+      multi ? el("div", { class: "scoreline" },
+        el("span", { class: "team us" }, n.us), el("b", { class: won[0] > won[1] ? "win" : "" }, won[0]),
+        el("span", { class: "colon" }, ":"),
+        el("b", { class: won[1] > won[0] ? "win" : "" }, won[1]), el("span", { class: "team them" }, n.them)) : null,
+      multi ? el("div", { class: "chips center" }, ...sets.map((x) => el("span", { class: "chip on" },
+        `${x.no}세트 ${x.final[0]}:${x.final[1]}${x.forced ? " ⚠️" : ""}`))) : null,
+      multi && sets.some((x) => x.forced) ? el("p", { class: "note-warn small" }, "⚠️ 표시된 세트는 세트 끝 점수(21점·3세트 15점, 2점 차)가 안 됐는데 오래 쉬어서 세트가 바뀐 것으로 봤어요. 그 세트에 득점 팀이 틀린 랠리가 있는지 확인해 주세요.") : null,
+      multi ? null : el("p", { class: "muted small center" }, `${settings.set_no ? `${settings.set_no}세트 · ` : ""}9인제 ${setTarget(settings.set_no)}점`),
+      multi ? null : el("div", { class: "scoreline" },
         el("span", { class: "team us" }, n.us), el("b", { class: fin[0] > fin[1] ? "win" : "" }, fin[0]),
         el("span", { class: "colon" }, ":"),
         el("b", { class: fin[1] > fin[0] ? "win" : "" }, fin[1]), el("span", { class: "team them" }, n.them)),
-      el("p", { class: "muted small center" }, done ? `${fin[0] > fin[1] ? n.us : n.them} 세트 승리` : "세트 끝을 찾지 못했어요 · 아래에서 고쳐 주세요",
+      el("p", { class: "muted small center" }, multi ? (done ? "" : `마지막 ${lastSet.no}세트는 끝나는 점수가 안 됐어요`)
+        : done ? `${fin[0] > fin[1] ? n.us : n.them} 세트 승리` : "세트 끝을 찾지 못했어요 · 아래에서 고쳐 주세요",
         unknown ? ` · 득점 팀 모름 ${unknown}개` : ""),
+      el("p", { class: "muted small" }, "한 영상에 여러 세트를 이어 찍어도 돼요. 세트가 끝나는 점수 뒤 오래 쉬면 다음 세트로 나누고, 세트마다 코트를 바꿔서 세요(3세트는 8점에서도 교대)."),
       el("p", { class: "muted small" }, "서브하는 쪽으로 득점 팀을 자동으로 알아낸 결과예요. 틀린 랠리는 아래 목록에서 눌러 고쳐 주세요."),
-      after.length ? el("p", { class: "note-warn small" }, `⚠️ ${fin[0]}:${fin[1]}에서 세트가 끝났는데(${setTarget(settings.set_no)}점 이상·2점 차) 뒤에 랠리가 ${after.length}개 더 있어요. `
-        + "영상에 다음 세트가 이어진 게 아니라면, 앞쪽에 득점 팀이 틀린 랠리가 있는지 확인해 주세요.") : null,
-      !done && rows.length >= 10 ? el("p", { class: "note-warn small" }, `⚠️ 영상 끝까지 세트가 끝나는 점수(${setTarget(settings.set_no)}점 이상·2점 차)가 안 됐어요. `
+      after.length ? el("p", { class: "note-warn small" }, `⚠️ 세트가 끝나는 점수(${after[0].target}점 이상·2점 차)가 됐는데 쉬는 시간 없이 랠리가 ${after.length}개 더 있어요(목록의 '세트 끝난 뒤'). `
+        + "앞쪽에 득점 팀이 틀린 랠리가 있는지 확인해 주세요.") : null,
+      !done && rows.length >= 10 ? el("p", { class: "note-warn small" }, `⚠️ 영상 끝까지 세트가 끝나는 점수(${tgtNow}점 이상·2점 차)가 안 됐어요. `
         + "영상이 세트 중간에 끝난 게 아니라면, 빠진 랠리나 득점 팀이 틀린 랠리가 있는지 확인해 주세요.") : null].filter(Boolean));
 
     // 통계
     const st = matchStats(rallies, score);
     const pct = ([a, b]) => (b ? `${Math.round((a / b) * 100)}%` : "-");
     const stat = (label, value, sub) => el("div", { class: "stat" }, el("span", { class: "muted small" }, label), el("b", {}, value), sub ? el("span", { class: "muted small" }, sub) : null);
-    statsCard.replaceChildren(el("h2", {}, "📊 세트 한눈에"),
+    statsCard.replaceChildren(el("h2", {}, multi ? "📊 경기 한눈에" : "📊 세트 한눈에"),
       el("div", { class: "stats" },
         stat("랠리 수", `${st.n}개`, `평균 ${st.avgLen.toFixed(1)}초`),
         stat(`${n.us} 서브 때 득점`, pct(st.breakUs), `${st.breakUs[0]}/${st.breakUs[1]} (연속 득점)`),
@@ -2348,26 +2413,39 @@ function renderMatch(id, body) {
         stat("최다 연속 득점", `${st.run.us} : ${st.run.them}`, `${n.us} : ${n.them}`),
         stat("최대 점수 차", `${st.lead.us} : ${st.lead.them}`, `${n.us} 앞섬 : ${n.them} 앞섬`),
         st.longest ? stat("가장 긴 랠리", `${(st.longest.end - st.longest.start).toFixed(0)}초`, `영상 ${clock(st.longest.start)}`) : null),
-      scoreFlow(score, n) || el("p", { class: "muted small" }, "랠리가 적어 점수 흐름을 그리지 않았어요."),
+      ...(multi ? sets.flatMap((x) => [el("p", { class: "pick-title" }, `${x.no}세트 점수 흐름`),
+        scoreFlow(score.filter((s) => (s.set || 1) === x.no), n) || el("p", { class: "muted small" }, "랠리가 적어 그리지 않았어요.")])
+        : [scoreFlow(score, n) || el("p", { class: "muted small" }, "랠리가 적어 점수 흐름을 그리지 않았어요.")]),
       el("p", { class: "muted small" }, `${n.us} 서브 때 득점률이 높으면 서브·수비가 좋았고, ${n.them} 서브 때 득점률이 높으면 리시브·공격으로 서브권을 잘 되찾은 거예요.`));
 
     // 랠리 목록
     const byId = Object.fromEntries(score.map((s) => [s.id, s]));
     cur.byId = byId; cur.names = n;
-    let k = 0;
+    let k = 0, curSet = null;
+    const items = [];
+    for (const r of rallies) {
+      const no = byId[r.id]?.set;
+      if (multi && no && no !== curSet) {
+        curSet = no;
+        const x = sets.find((y) => y.no === no);
+        items.push(el("li", { class: "set-head" }, el("b", {}, `${no}세트`), x ? el("span", { class: "muted small" }, ` · ${x.final[0]}:${x.final[1]}`) : null));
+      }
+      items.push(r);
+    }
     listCard.replaceChildren(...[el("h2", {}, `🏐 랠리 ${rallies.length}개`),
       m.whistles?.length ? el("p", { class: "muted small" }, `🔊 주심 호루라기 ${m.whistles.length}번을 듣고 랠리 시작·끝을 맞췄어요.`) : null,
       m.referee?.signals ? el("p", { class: "muted small" }, `🧑‍⚖️ 주심 팔 신호 ${m.referee.signals}번으로 서브 팀을 다시 확인했어요`
         + (m.referee.changed ? ` (공 궤적과 달라 ${m.referee.changed}번은 주심 신호대로 고침).` : " (모두 일치).")) : null,
       m.referee?.no_games?.length ? el("p", { class: "muted small" }, `🧑‍⚖️ 노게임(재경기) 신호처럼 보이는 장면이 ${m.referee.no_games.length}번 있어요. '노게임?' 표시된 랠리를 확인해 주세요.`) : null,
       el("p", { class: "muted small" }, "사진을 누르면 그 랠리 영상이 나와요(빨간 동그라미가 서브 공). 득점 팀이 틀렸으면 버튼을 눌러 고치고, 랠리가 아니면 '랠리 아님'을 눌러 주세요."),
-      el("ol", { class: "rallies" }, ...rallies.map((r) => {
+      el("ol", { class: "rallies" }, ...items.map((r) => {
+        if (r instanceof Node) { k = 0; return r; }     // 세트가 바뀌면 랠리 번호를 1부터
         const s = byId[r.id];
         const ov = overrides[String(r.id)];
         const skip = ov === "skip";
         if (!skip && s && !s.after_end) k++;
         const set = (v) => setWinner(r.id, v);
-        const tag = skip ? "랠리 아님" : s?.after_end ? "세트 끝난 뒤" : `랠리 ${k}`;
+        const tag = skip ? "랠리 아님" : s?.after_end ? "세트 끝난 뒤" : multi ? `${s?.set}세트 랠리 ${k}` : `랠리 ${k}`;
         tags[r.id] = tag;
         return el("li", { class: `rally ${skip || s?.after_end ? "off" : ""}` },
           el("button", { type: "button", class: "thumb", "aria-label": `${tag} 영상 보기`,
@@ -2385,7 +2463,7 @@ function renderMatch(id, body) {
             skip && r.quiet ? el("div", { class: "muted small" }, "서브 호루라기가 안 들려 랠리 아님으로 뺐어요(공 주고받기·심판 합의 중일 때가 많아요). 진짜 랠리면 '랠리 아님'을 한 번 더 눌러 주세요.") : null,
             skip ? null : el("div", { class: "muted small" },
               `서브 ${s?.server === "us" ? n.us : n.them}`, s?.winner ? ` → ${s.after[0]}:${s.after[1]}` : " → 득점 팀 모름",
-              s?.winner && !s.after_end && pointLabel(s.after, setTarget(settings.set_no)) ? el("b", { class: "pt" }, ` ${pointLabel(s.after, setTarget(settings.set_no))}`) : null,
+              s?.winner && !s.after_end && pointLabel(s.after, s.target) ? el("b", { class: "pt" }, ` ${pointLabel(s.after, s.target)}`) : null,
               s?.fixed ? " (고침)" : ""),
             el("div", { class: "seg" },
               el("button", { type: "button", class: !skip && s?.winner === "us" ? "on us" : "", onclick: () => set("us") }, `${n.us.slice(0, 6)} 득점`),
@@ -2401,7 +2479,7 @@ function renderMatch(id, body) {
         ? el("button", { class: "btn small", type: "button", onclick: (e) => saveMatch(id, settings, overrides, e.target) }, "저장하고 영상 다시 만들기")
         : el("button", { class: "btn small", type: "button", onclick: (e) => saveMatch(id, settings, overrides, e.target) }, "점수 저장"),
       body.can_rerender ? null : el("span", { class: "muted small" }, "원본 영상이 서버에서 지워져 영상은 다시 만들 수 없어요.")].filter(Boolean));
-    rememberMatch(id, { us: n.us, them: n.them, set_no: settings.set_no, final: fin });
+    rememberMatch(id, { us: n.us, them: n.them, set_no: multi ? null : settings.set_no, final: multi ? won : fin, sets: multi ? sets.length : undefined });
   };
 
   // 팀 이름·코트 고치기
@@ -2416,9 +2494,9 @@ function renderMatch(id, body) {
   editCard.append(el("h2", {}, "✏️ 팀 정보 고치기"),
     el("div", { class: "team-row" }, el("label", { class: "field" }, "우리 팀", nameInput("us")), el("span", { class: "vs" }, "vs"),
       el("label", { class: "field" }, "상대 팀", nameInput("them"))),
-    el("p", { class: "pick-title" }, "몇 세트예요? (3세트는 15점에 끝나요)"),
+    el("p", { class: "pick-title" }, "몇 세트예요? (3세트는 15점에 끝나요 · 여러 세트 영상이면 첫 세트 번호)"),
     el("div", { class: "chips" }, setBtn(1), setBtn(2), setBtn(3)),
-    el("p", { class: "pick-title" }, "우리 팀 코트"),
+    el("p", { class: "pick-title" }, "우리 팀 코트 (영상 첫 세트 기준)"),
     el("div", { class: "chips" }, sideBtn("near", "카메라 가까운 쪽"), sideBtn("far", "카메라 먼 쪽")),
     el("p", { class: "muted small" }, "코트를 반대로 골랐다면 여기서 바꾸면 모든 점수가 한 번에 뒤집혀요."),
     el("button", { class: "btn ghost small", type: "button", onclick: async () => {

@@ -255,21 +255,59 @@ def set_over(a: int, b: int, target: int = TARGET) -> bool:
     return max(a, b) >= target and abs(a - b) >= 2
 
 
-def score_rallies(rallies: list[dict], our_side: str, overrides: dict | None = None, target: int = TARGET) -> list[dict]:
-    """랠리별 서브 팀·득점 팀·점수. overrides: {랠리 id(문자열): "us" | "them" | "skip"}.
+SET_BREAK = 100.0        # 세트 사이 쉬는 시간: 세트가 끝나는 점수 뒤로 이만큼 랠리가 없으면 다음 세트(초)
+SET_BREAK_FORCE = 180.0  # 점수가 덜 맞아도 이만큼 오래 쉬면 세트가 바뀐 것으로 본다(초)
+SWITCH_AT = 8            # 마지막 세트(15점)는 한 팀이 8점이 되면 코트를 바꾼다
+SWITCH_PAUSE = 40.0      # 코트를 바꾸느라 랠리 사이가 이만큼 길어진다(초)
 
-    서브 팀: 첫 랠리는 영상에서 본 쪽, 그 뒤로는 직전 랠리를 이긴 팀(규칙).
-    득점 팀: 다음 랠리의 서브 쪽. 마지막 랠리는 세트가 끝나는 쪽으로 추정(모르면 None)."""
+
+def target_of(set_no) -> int:
+    return 15 if set_no == 3 else TARGET
+
+
+def score_rallies(rallies: list[dict], our_side: str, overrides: dict | None = None, target: int = TARGET,
+                  first_set: int | None = None) -> list[dict]:
+    """랠리별 서브 팀·득점 팀·점수·세트. overrides: {랠리 id(문자열): "us" | "them" | "skip"}.
+
+    서브 팀: 세트 첫 랠리는 영상에서 본 쪽, 그 뒤로는 직전 랠리를 이긴 팀(규칙).
+    득점 팀: 다음 랠리의 서브 쪽. 세트 마지막 랠리는 세트가 끝나는 쪽.
+    여러 세트를 한 영상에 찍었으면: 세트가 끝나는 점수 뒤 오래 쉬면(SET_BREAK) 다음 세트로 넘어가고,
+    세트마다 코트를 바꾼다(우리 코트가 반대쪽이 된다). 마지막 세트(15점)는 8점에서 한 번 더 바꾼다.
+    our_side·target은 영상 첫 세트 기준. first_set: 영상 첫 세트 번호(모르면 None → 1세트부터 센다)."""
     overrides = {str(k): v for k, v in (overrides or {}).items()}
-    team = lambda side: "us" if side == our_side else "them"   # noqa: E731
     act = [r for r in rallies if overrides.get(str(r["id"])) != "skip"]
-    out, us, them, over = [], 0, 0, False
+    flip = {"near": "far", "far": "near"}
+    n = n0 = first_set if isinstance(first_set, int) else 1
+    tgt = target if not isinstance(first_set, int) else target_of(n)
+    side, swapped = our_side, False
+    out, us, them, over, fresh = [], 0, 0, False, True
     for k, r in enumerate(act):
-        server = team(r["serve_side"]) if k == 0 else (out[-1]["winner"] or team(r["serve_side"]))
-        if k + 1 < len(act):
-            auto = team(act[k + 1]["serve_side"])
-        else:                                  # 마지막 랠리: 이 점수로 세트가 끝나는 팀
-            auto = "us" if set_over(us + 1, them, target) else "them" if set_over(us, them + 1, target) else None
+        team = lambda s, side=side: "us" if s == side else "them"   # noqa: E731
+        server = team(r["serve_side"]) if fresh or not out else (out[-1]["winner"] or team(r["serve_side"]))
+        fresh = False
+        nxt = act[k + 1] if k + 1 < len(act) else None
+        gap = (nxt["start"] - r["end"] if "start" in nxt and "end" in r else 0.0) if nxt else None
+        finishing = "us" if set_over(us + 1, them, tgt) else "them" if set_over(us, them + 1, tgt) else None
+        deciding = tgt == 15
+
+        def next_side(w):                      # w가 이기면 다음 랠리 때 우리 코트(마지막 세트 8점 코트 교대)
+            a, b = (us + 1, them) if w == "us" else (us, them + 1)
+            return flip[side] if deciding and not swapped and max(a, b) >= SWITCH_AT else side
+
+        if nxt is None:
+            auto = finishing
+        elif over:
+            auto = team(nxt["serve_side"])
+        elif finishing and gap >= SET_BREAK:
+            auto = finishing                   # 세트 포인트 뒤 긴 휴식: 세트를 끝낸 팀
+        elif gap >= SET_BREAK_FORCE and max(us, them) >= tgt - 6 and us != them:
+            auto = "us" if us > them else "them"
+        else:
+            ok = [w for w in ("us", "them") if ("us" if nxt["serve_side"] == next_side(w) else "them") == w]
+            if len(ok) == 2:                   # 8점 코트 교대 여부로 둘 다 말이 됨: 코트를 바꾸느라 오래 쉬었으면 교대
+                sw = [w for w in ok if next_side(w) != side]
+                ok = sw if gap >= SWITCH_PAUSE else [w for w in ok if w not in sw]
+            auto = ok[0] if len(ok) == 1 else team(nxt["serve_side"])
         fixed = overrides.get(str(r["id"]))
         winner = fixed if fixed in ("us", "them") else auto
         before = (us, them)
@@ -277,10 +315,47 @@ def score_rallies(rallies: list[dict], our_side: str, overrides: dict | None = N
             us += 1
         elif not over and winner == "them":
             them += 1
-        out.append({"id": r["id"], "server": server, "winner": winner, "auto": auto, "fixed": fixed in ("us", "them"),
-                    "before": list(before), "after": [us, them], "after_end": over})
-        over = over or set_over(us, them, target)
+        if not over and winner and deciding and not swapped and max(us, them) >= SWITCH_AT:
+            side, swapped = flip[side], True
+        row = {"id": r["id"], "server": server, "winner": winner, "auto": auto, "fixed": fixed in ("us", "them"),
+               "before": list(before), "after": [us, them], "after_end": over, "set": n, "target": tgt}
+        out.append(row)
+        ended = set_over(us, them, tgt)
+        forced = not over and not ended and gap is not None and gap >= SET_BREAK_FORCE \
+            and max(us, them) >= tgt - 6 and us != them
+        over = over or ended
+        if nxt is not None and gap >= SET_BREAK and (over or forced) and n < 5:
+            if forced:
+                row["set_forced"] = True       # 세트 끝 점수가 안 됐는데 오래 쉼: 점수 확인 필요
+            row["set_end"] = True
+            n += 1                             # 다음 세트: 점수 0:0, 코트 교대
+            tgt = target_of(n)
+            us = them = 0
+            over, fresh = False, True
+            side, swapped = (our_side if (n - n0) % 2 == 0 else flip[our_side]), False
     return out
+
+
+def sets_of(score: list[dict]) -> list[dict]:
+    """세트별 마지막 점수: [{no, final, target, forced}]."""
+    sets: dict[int, dict] = {}
+    for s in score:
+        d = sets.setdefault(s.get("set", 1), {"no": s.get("set", 1), "final": [0, 0], "target": s.get("target", TARGET),
+                                              "forced": False})
+        if not s["after_end"]:
+            d["final"] = s["after"]
+        d["forced"] = d["forced"] or bool(s.get("set_forced"))
+    return list(sets.values())
+
+
+def score_match(res: dict) -> dict:
+    """결과(res)의 점수·세트·최종 점수를 다시 센다."""
+    st = res["settings"]
+    res["target"] = set_target(st)
+    res["score"] = score_rallies(res["rallies"], st["our_side"], res.get("overrides"), res["target"], st.get("set_no"))
+    res["sets"] = sets_of(res["score"])
+    res["final"] = res["sets"][-1]["final"] if res["sets"] else [0, 0]
+    return res
 
 
 # ---------------------------------------------------------------- 4) 장면·모음 영상
@@ -395,6 +470,7 @@ def make_ass(rallies: list[dict], scored: list[dict], segs: list[dict], names: d
         right = (y if hi == "them" else "") + str(b) + w_ + " " + them + (" " + dot.strip() if serve == "them" else "")
         return f"{left}  :  {right}"
 
+    multi = len({s.get("set", 1) for s in scored}) > 1     # 여러 세트 영상: 랠리마다 그 세트 번호
     lines = []
     for s in segs:
         for k, rid in enumerate(s["ids"]):
@@ -402,7 +478,8 @@ def make_ass(rallies: list[dict], scored: list[dict], segs: list[dict], names: d
             t_start = s["a"] if k == 0 else by_id[s["ids"][k - 1]]["end"] + 0.01
             t_end = r["end"]
             t_post = min(r["end"] + POST_ROLL, by_id[s["ids"][k + 1]]["start"] - 0.5) if k + 1 < len(s["ids"]) else s["b"]
-            label = f"{set_no}세트 · " if set_no else ""
+            no = sc.get("set") if multi else set_no
+            label = f"{no}세트 · " if no else ""
             lines.append((to_out(t_start), to_out(t_end), board(*sc["before"], sc["server"]),
                           f"{label}랠리 {rid + 1}"))
             if t_post > t_end:
@@ -610,11 +687,7 @@ def rerender(video_path: str | Path, out_dir: str | Path, result: dict, on_progr
     """설정·수정(overrides)대로 점수를 다시 세고 모음 영상을 만든다. result에 score·highlight를 채워 돌려준다."""
     out_dir = Path(out_dir)
     st = result["settings"]
-    result["target"] = set_target(st)
-    scored = score_rallies(result["rallies"], st["our_side"], result.get("overrides"), result["target"])
-    result["score"] = scored
-    final = scored[-1]["after"] if scored else [0, 0]
-    result["final"] = final
+    scored = score_match(result)["score"]
     result["highlight"] = None
     try:
         result["highlight"] = render_highlight(video_path, result["rallies"], scored, st, out_dir / "highlight.mp4",

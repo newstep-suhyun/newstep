@@ -348,8 +348,10 @@ def test_deuce_set_ends_only_with_two_point_lead():
 def test_third_set_ends_at_15():
     assert match.set_target({"set_no": 1}) == 21 and match.set_target({"set_no": 2}) == 21
     assert match.set_target({"set_no": 3}) == 15 and match.set_target({}) == 21 and match.set_target(None) == 21
-    rallies = [{"id": k, "serve_side": "near"} for k in range(18)]          # 우리가 계속 득점
-    sc = match.score_rallies(rallies, "near", target=match.set_target({"set_no": 3}))
+    # 우리가 계속 득점. 3세트는 8점에서 코트를 바꿔 그 뒤로 우리 서브가 먼 쪽에서 나온다
+    rallies = [{"id": k, "start": k * 30.0 + (60 if k >= 8 else 0), "end": k * 30.0 + 8 + (60 if k >= 8 else 0),
+                "serve_side": "near" if k < 8 else "far"} for k in range(18)]
+    sc = match.score_rallies(rallies, "near", target=match.set_target({"set_no": 3}), first_set=3)
     assert [s for s in sc if not s["after_end"]][-1]["after"] == [15, 0]
 
 
@@ -506,3 +508,31 @@ def test_pending_highlight_lost_after_restart(tmp_path):
     c = TestClient(server.create_app(data_dir=tmp_path / "d", archive_dir=tmp_path / "a"))
     b = c.get("/api/jobs/abcdef1234567890abcdef1234567890").json()
     assert b["match"]["highlight_pending"] is False and b["highlight_lost"] is True
+
+
+def test_whole_match_video_split_into_sets():
+    """여러 세트를 이어 찍은 영상: 세트 끝 점수 뒤 긴 휴식이면 다음 세트(0:0, 코트 교대), 3세트는 15점·8점 교대."""
+    rallies, t = [], 0.0
+
+    def add(side, n=1, gap=20.0):
+        nonlocal t
+        for _ in range(n):
+            rallies.append({"id": len(rallies), "start": t, "end": t + 8, "serve_side": side})
+            t += 8 + gap
+
+    add("near", 21)                        # 1세트: 우리(가까운 쪽) 21:0
+    t += 240                               # 세트 사이 휴식
+    add("near", 1)                         # 2세트 첫 서브: 우리 팀이 먼 쪽으로 옮겨서 가까운 쪽은 상대
+    add("near", 20)                        # 상대 21:0 (마지막 랠리 다음은 휴식)
+    t += 240
+    add("near", 8)                         # 3세트: 우리 다시 가까운 쪽, 8점까지
+    t += 60                                # 코트 교대
+    add("far", 7)                          # 8점 코트 교대 뒤 우리가 먼 쪽에서 서브 → 15:0
+    sc = match.score_rallies(rallies, "near")
+    sets = match.sets_of(sc)
+    assert [(x["no"], x["final"], x["target"]) for x in sets] == [(1, [21, 0], 21), (2, [0, 21], 21), (3, [15, 0], 15)]
+    assert sc[21]["server"] == "them" and sc[21]["before"] == [0, 0]
+    # 세트 중간 짧은 쉬는 시간(작전 타임)으로는 세트가 바뀌지 않는다
+    short = [{"id": k, "start": k * 30.0 + (60 if k > 5 else 0), "end": k * 30.0 + 8 + (60 if k > 5 else 0),
+              "serve_side": "near"} for k in range(10)]
+    assert {x["set"] for x in match.score_rallies(short, "near")} == {1}

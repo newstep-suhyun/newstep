@@ -30,7 +30,7 @@ from fastapi.staticfiles import StaticFiles
 from .knowledge import REASONS, Knowledge, catalog
 from .pose import cut_clip
 from . import gcs
-from .match import (analyze_match, rerender as match_rerender, score_rallies, set_target, shrink_source, split_rally,
+from .match import (analyze_match, rerender as match_rerender, score_match, score_rallies, set_target, shrink_source, split_rally,
                     thumb_at)
 from .referee import find_no_games
 from .report import analyze_player, find_players
@@ -214,9 +214,7 @@ class Jobs:
             # 분석하는 동안 바꾼 팀 이름·코트를 반영(영상을 먼저 올리고 나중에 적어도 된다)
             res["settings"] = {**res["settings"], **((self.read(job_id) or {}).get("match") or {})}
             # 점수·랠리 목록을 먼저 보여 준다(모음 영상은 그 뒤에 만든다)
-            pre = dict(res, target=set_target(res["settings"]), highlight=None, highlight_pending=True)
-            pre["score"] = score_rallies(pre["rallies"], pre["settings"]["our_side"], pre.get("overrides"), pre["target"])
-            pre["final"] = pre["score"][-1]["after"] if pre["score"] else [0, 0]
+            pre = score_match(dict(res, highlight=None, highlight_pending=True))
             self.save_match(job_id, pre)
             self.write(job_id, stage="랠리 모음 영상 만드는 중", progress=lo + span * 0.7)
             # 노게임 신호 찾기(표시만)는 모음 영상을 만드는 동안 함께 한다
@@ -320,9 +318,7 @@ class Jobs:
         ids = {str(r["id"]) for r in res["rallies"]}
         res["settings"] = {**res["settings"], **settings}
         res["overrides"] = {k: v for k, v in overrides.items() if k in ids}
-        res["target"] = set_target(res["settings"])
-        res["score"] = score_rallies(res["rallies"], res["settings"]["our_side"], res["overrides"], res["target"])
-        res["final"] = res["score"][-1]["after"] if res["score"] else [0, 0]
+        score_match(res)
         video = next(self.dir(job_id).glob("input.*"), None)
         if video is None:                # 원본이 지워졌으면 점수만 저장(영상 속 점수판은 그대로)
             res["highlight_stale"] = True
