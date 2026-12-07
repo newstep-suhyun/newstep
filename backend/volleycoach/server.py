@@ -49,6 +49,8 @@ SHARE_TOKEN = re.compile(r"^[A-Za-z0-9_-]{20,40}$")
 KEEP_JOBS = 50          # 오래된 분석 결과는 이 개수만 남기고 삭제
 CHUNK_MAX = 10 * 1024 * 1024   # 나눠 올리기 한 조각 최대 크기 (Cloud Run 요청 한도 32MB 아래)
 UPLOAD_TTL = 3600       # 끝내지 않은 업로드는 1시간 뒤 정리
+BOARD_TTL = 6 * 3600    # 올려 두고 경기 영상과 묶지 않은 점수판 영상은 6시간 뒤 정리
+BOARD_MAX_MB = int(os.environ.get("VOLLEYCOACH_BOARD_MAX_MB", "800"))
 CHOOSE_TTL = 86400      # 선수를 고르지 않고 둔 작업은 하루 뒤 정리
 REANALYZE_TTL = 3600    # 분석이 끝난 원본 영상은 '고정밀로 다시 분석'용으로 1시간만 보관
 MATCH_MAX_MB = int(os.environ.get("VOLLEYCOACH_MATCH_MAX_MB", "1500"))   # 세트 영상(15~25분)
@@ -138,7 +140,7 @@ class Jobs:
         finally:
             if not keep:                 # 실패하면 원본 영상 바로 삭제 (개인정보·용량)
                 video.unlink(missing_ok=True)
-                for f in [*self.dir(job_id).glob("input.*"), self.dir(job_id) / "clip.mp4"]:
+                for f in [*self.dir(job_id).glob("input.*"), *self.dir(job_id).glob("board.*"), self.dir(job_id) / "clip.mp4"]:
                     f.unlink(missing_ok=True)
                 (self.dir(job_id) / "out" / "detections.pkl").unlink(missing_ok=True)
                 (self.dir(job_id) / "out" / "cache.pkl").unlink(missing_ok=True)
@@ -213,7 +215,11 @@ class Jobs:
                 video.unlink(missing_ok=True)
                 video = small.replace(self.dir(job_id) / "input.mp4")
                 lo, span = 0.3, 0.7
-            res = analyze_match(video, out, settings, on_progress=lambda st, f: prog(st, lo + span * 0.9 * f))
+            board = self.take_board(job_id, settings.get("board_video"))
+            res = analyze_match(video, out, settings, on_progress=lambda st, f: prog(st, lo + span * 0.9 * f),
+                                board_video=board)
+            if board is not None:            # 점수판 영상은 분석에만 쓴다
+                board.unlink(missing_ok=True)
             # 분석하는 동안 바꾼 팀 이름·코트를 반영(영상을 먼저 올리고 나중에 적어도 된다)
             res["settings"] = {**res["settings"], **((self.read(job_id) or {}).get("match") or {})}
             # 점수·랠리 목록을 먼저 보여 준다(모음 영상은 그 뒤에 만든다)
@@ -353,6 +359,21 @@ class Jobs:
         self.match_pool.submit(self._safe, job_id, video, step, back={"state": "done", "stage": "완료", "progress": 1.0})
         return {"rerender": True}
 
+    def take_board(self, job_id: str, board_id: str | None) -> Path | None:
+        """먼저 올려 둔 점수판 영상을 이 경기 폴더로 옮긴다(board.확장자). 없으면 None."""
+        if not board_id or not JOB_ID.match(board_id):
+            return None
+        mine = next(self.dir(job_id).glob("board.*"), None)
+        if mine:
+            return mine
+        src = next(self.dir(board_id).glob("input.*"), None)
+        if src is None:
+            return None
+        dest = self.dir(job_id) / f"board{src.suffix}"
+        shutil.move(str(src), dest)
+        shutil.rmtree(self.dir(board_id), ignore_errors=True)
+        return dest
+
     def trim_match_inputs(self, keep: str):
         """세트 영상 원본은 최근 몇 개만 남긴다(임시 폴더가 메모리를 쓰는 서버에서 공간 확보)."""
         inputs = []
@@ -460,10 +481,11 @@ class Jobs:
                 if time.time() - st.get("created", 0) > DIRECT_TTL:
                     gcs.delete(UPLOAD_BUCKET, st["gcs_name"])
                     shutil.rmtree(d, ignore_errors=True)
-            elif (st.get("state") == "uploading" and age > UPLOAD_TTL) or (st.get("state") == "choose" and age > CHOOSE_TTL):
+            elif (st.get("state") == "uploading" and age > UPLOAD_TTL) or (st.get("state") == "choose" and age > CHOOSE_TTL) \
+                    or (st.get("kind") == "board" and st.get("state") == "ready" and age > BOARD_TTL):
                 shutil.rmtree(d, ignore_errors=True)
             elif st.get("state") in ("done", "error") and age > (MATCH_TTL if st.get("kind") == "match" else REANALYZE_TTL):
-                for f in d.glob("input.*"):
+                for f in [*d.glob("input.*"), *d.glob("board.*")]:
                     f.unlink(missing_ok=True)
                 (d / "out" / "detections.pkl").unlink(missing_ok=True)
                 (d / "out" / "cache.pkl").unlink(missing_ok=True)
@@ -644,6 +666,8 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
             return start_direct_upload(request, filename, size, match)
         if kind == "match":
             return start_match_upload(filename, size, match, stream)
+        if kind == "board":
+            return start_board_upload(filename, size, stream)
         if not (0 <= start_sec <= 6 * 3600 and 0 <= source_start <= 6 * 3600):
             raise HTTPException(400, "구간 시작 시각이 올바르지 않습니다.")
         past = clean_past(past)
@@ -728,6 +752,13 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
             if not isinstance(v, list) or len(v) > 2 or any(x not in ("near", "far", None) for x in v):
                 raise HTTPException(400, "점수판 칸의 팀이 올바르지 않습니다.")
             out["board_sides"] = v or None
+        if "board_video" in m:                          # 먼저 올려 둔 점수판 영상 번호
+            v = m.get("board_video")
+            if v:
+                bst = jobs.read(v) if isinstance(v, str) and JOB_ID.match(v) else None
+                if not bst or bst.get("kind") != "board" or bst.get("state") not in ("ready", "used"):
+                    raise HTTPException(400, "점수판 영상을 찾을 수 없어요. 다시 올려 주세요.")
+            out["board_video"] = v or None
         if "fit" in m:                                  # 실제 점수 맞추기: {finals: [[우리, 상대] | None], changed: {랠리 id: us/them/skip}}
             v = m.get("fit")
             out["fit"] = None
@@ -806,6 +837,21 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
                    match=settings, created=time.time())
         return {"upload_id": job_id, "chunk_size": 4 * 1024 * 1024}
 
+    def start_board_upload(filename: str, size: int, stream: bool):
+        """점수판만 찍은 영상: 경기 영상보다 먼저 올려 두고, 경기 영상 설정(board_video)에 이 번호를 적는다."""
+        ext = check_ext(filename)
+        limit = BOARD_MAX_MB * 1024 * 1024
+        if not stream and size <= 0:
+            raise HTTPException(400, "빈 파일입니다.")
+        if size > limit:
+            raise HTTPException(413, f"점수판 영상이 너무 큽니다. {BOARD_MAX_MB}MB 이하로 올려 주세요.")
+        job_id = uuid.uuid4().hex
+        jobs.dir(job_id).mkdir(parents=True)
+        (jobs.dir(job_id) / "upload.part").touch()
+        jobs.write(job_id, state="uploading", size=limit if stream else size, stream=stream, ext=ext, kind="board",
+                   created=time.time())
+        return {"upload_id": job_id, "chunk_size": 4 * 1024 * 1024}
+
     @app.put("/api/uploads/{job_id}")
     async def upload_chunk(request: Request, job_id: str, offset: int):
         gate.check(request)
@@ -853,6 +899,9 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
         if part.stat().st_size != expect or not expect:
             raise HTTPException(400, "영상이 끝까지 올라가지 않았습니다. 다시 올려 주세요.")
         video = part.rename(jobs.dir(job_id) / f"input{st['ext']}")
+        if st.get("kind") == "board":            # 분석은 경기 영상과 함께
+            jobs.write(job_id, state="ready", ready=time.time())
+            return {"board_id": job_id}
         if st.get("kind") == "match":
             if match:                    # 올리는 동안 적은 팀 이름·코트
                 jobs.write(job_id, match={**(st.get("match") or {}), **clean_match_settings(match)})

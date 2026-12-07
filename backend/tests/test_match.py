@@ -2,6 +2,7 @@
 
 import json
 import time
+from pathlib import Path
 
 import numpy as np
 
@@ -74,7 +75,7 @@ def test_segments_merge_and_ass_board():
 
 # ---------------------------------------------------------------- 서버
 
-def fake_analyze_match(video, out, settings, on_progress=None):
+def fake_analyze_match(video, out, settings, on_progress=None, board_video=None):
     out.mkdir(parents=True, exist_ok=True)
     (out / "rally_0.jpg").write_bytes(b"jpg")
     return {"kind": "match", "settings": {"set_no": None, **settings}, "duration": 60, "size": [1280, 720],
@@ -415,7 +416,7 @@ def test_no_game_scan_runs_after_scores(tmp_path, monkeypatch):
     """노게임 신호 찾기는 점수를 먼저 보여 준 뒤(모음 영상 만들 때) 하고, 찾은 표시를 결과에 붙인다."""
     from volleycoach import referee
 
-    def analyze(video, out, settings, on_progress=None):
+    def analyze(video, out, settings, on_progress=None, board_video=None):
         res = fake_analyze_match(video, out, settings, on_progress)
         res["referee"] = {"signals": 5, "pos": [0.9, 0.4]}
         return res
@@ -858,3 +859,88 @@ def test_fit_finds_no_court_swap():
     res = {"settings": {"our_side": "near", "set_no": None, "sets_total": 2}, "rallies": R, "overrides": {}}
     out = fit_finals(res, [[21, 0], [21, 0]])
     assert out["swap_sets"] is False and out["matched"] and not out["changed"]
+
+
+def test_board_video_upload_links_to_match(tmp_path, monkeypatch):
+    """점수판 영상을 먼저 올리고, 경기 영상 설정에 그 번호를 적으면 분석에 함께 넘어간다(다 쓰면 지움)."""
+    got = {}
+
+    def analyze(video, out, settings, on_progress=None, board_video=None):
+        got["board"] = board_video
+        got["exists"] = board_video is not None and Path(board_video).exists()
+        return fake_analyze_match(video, out, settings, on_progress)
+
+    monkeypatch.setattr(server, "analyze_match", analyze)
+    monkeypatch.setattr(server, "match_rerender", fake_rerender)
+    c = TestClient(server.create_app(data_dir=tmp_path / "d", archive_dir=tmp_path / "a"))
+    r = c.post("/api/uploads", json={"filename": "board.mp4", "size": 0, "stream": True, "kind": "board"})
+    assert r.status_code == 200
+    bid = r.json()["upload_id"]
+    assert c.put(f"/api/uploads/{bid}?offset=0", content=b"b" * 500).status_code == 200
+    r = c.post(f"/api/uploads/{bid}/complete", json={"size": 500})
+    assert r.status_code == 200 and r.json()["board_id"] == bid
+    bad = c.post("/api/uploads", json={"filename": "set.mp4", "size": 10, "kind": "match",
+                                       "match": {"board_video": "0" * 32, "board": [[0.1, 0.1, 0.2, 0.2]]}})
+    assert bad.status_code == 400                                   # 없는 점수판 영상
+    r = c.post("/api/uploads", json={"filename": "set.mp4", "size": 0, "stream": True, "kind": "match",
+                                     "match": {"board_video": bid, "board": [[0.1, 0.1, 0.2, 0.2], [0.3, 0.1, 0.4, 0.2]],
+                                               "board_sides": ["near", None]}})
+    assert r.status_code == 200
+    up = r.json()["upload_id"]
+    assert c.put(f"/api/uploads/{up}?offset=0", content=b"x" * 1000).status_code == 200
+    job = c.post(f"/api/uploads/{up}/complete", json={"size": 1000}).json()["job_id"]
+    b = wait_done(c, job)
+    assert b["state"] == "done"
+    assert got["exists"] and Path(got["board"]).name == "board.mp4"
+    assert not Path(got["board"]).exists()                          # 분석에만 쓰고 지움
+    assert not (tmp_path / "d" / "jobs" / bid).exists()             # 따로 올린 자리도 정리
+
+
+def test_board_states_ignore_hands_and_find_changes():
+    """점수판 칸: 넘기는 손·지나가는 사람(앞뒤 모습이 같음)은 무시하고, 숫자가 바뀐 순간만 찾는다."""
+    from volleycoach import board
+    rng = np.random.default_rng(0)
+    looks = [rng.normal(0, 1, 192) for _ in range(4)]          # 점수 0, 1, 2, 3의 칸 모습
+    hand = rng.normal(0, 1, 192)
+    t = np.arange(0, 120, 0.5)
+    seq = []
+    for x in t:
+        k = 0 if x < 30 else 1 if x < 60 else 2 if x < 95 else 3
+        v = looks[k]
+        if 28.5 <= x < 31.5 or 45 <= x < 48 or 93 <= x < 96:    # 넘기는 손(30, 95초), 그냥 가림(45초)
+            v = hand
+        seq.append(v + rng.normal(0, 0.05, 192))
+    got = board.cell_changes(t, np.array(seq, np.float32))
+    assert [round(x) for x, _ in got] == [30, 60, 95] or [abs(x - y) <= 2 for (x, _), y in zip(got, (30, 60, 95))] == [True] * 3
+    assert len(got) == 3
+
+
+def test_assign_points_skips_fragments_and_revives():
+    """점수판이 바뀐 순간마다 랠리 하나: 득점 뒤 공 주고받기 조각은 빠지고, 뺐던 진짜 랠리는 살아난다."""
+    R = [{"id": 0, "start": 10, "end": 20, "flights": 10},
+         {"id": 1, "start": 20.3, "end": 22, "flights": 2},          # 득점 뒤 공 주고받기(점수판은 23초에 넘김)
+         {"id": 2, "start": 40, "end": 50, "flights": 12},
+         {"id": 3, "start": 70, "end": 78, "flights": 9}]            # 랠리 아님으로 뺐던 진짜 랠리
+    assigned, missed = match.assign_points(R, [(23.0, 0, 1.0), (54.0, 1, 1.0), (82.0, 0, 1.0), (200.0, 1, 1.0)])
+    assert {i: c for i, (c, _, _) in assigned.items()} == {0: 0, 2: 1, 3: 0}
+    assert missed == [200.0]
+
+
+def test_huddle_dips_trim_rally_end_and_skip_celebration_play():
+    spread = [[0.1, 0.1], [0.9, 0.1], [0.5, 0.4], [0.2, 0.35], [0.8, 0.3]]     # 흩어져 선 자리
+    huddle = [[0.48, 0.2], [0.52, 0.21], [0.5, 0.23], [0.46, 0.22], [0.9, 0.05]]
+    samples = [(t, huddle if 20 <= t <= 22 or 40 <= t <= 41 or t == 60 else spread) for t in range(70)]
+    dips = match.huddle_dips(samples)
+    assert dips == [(20.0, 22.0), (40.0, 41.0)]                 # 한 장만 모인 60초는 세레모니가 아니다
+    assert match.huddle_spread([[0.5, 0.2], [0.5, 0.21]]) is None   # 셋보다 적으면 모름
+    rallies = [{"id": 0, "start": 10.0, "end": 26.0},             # 세레모니가 끝에 붙은 랠리 → 끝을 당긴다
+               {"id": 1, "start": 40.5, "end": 44.0},             # 세레모니 중 공 주고받기 → 랠리 아님
+               {"id": 2, "start": 50.0, "end": 58.0}]
+    ov = {}
+    match.apply_huddles(rallies, dips, ov)
+    assert rallies[0]["end"] == 20.0 and rallies[0]["huddle"]
+    assert rallies[1]["quiet"] and rallies[1]["huddle_skip"] and ov == {"1": "skip"}
+    assert rallies[2]["end"] == 58.0 and "huddle" not in rallies[2]
+    long = [{"id": 0, "start": 10.0, "end": 40.0}]               # 세레모니 뒤로 오래 이어지면(붙은 랠리) 건드리지 않음
+    match.apply_huddles(long, dips[:1], {})
+    assert long[0]["end"] == 40.0

@@ -138,3 +138,49 @@ def whistles_in(video_path: str | Path) -> list[dict]:
     except Exception:                                  # 소리 분석이 실패해도 경기 분석은 계속
         log.exception("whistle detection failed")
         return []
+
+
+# ---------------------------------------------------------------- 두 영상 시간 맞추기
+SYNC_HOP = 0.02          # 소리 세기 변화를 이 간격(초)으로 본다
+SYNC_MAX_LAG = 3600.0    # 두 영상 시작 시각 차이는 이만큼까지
+
+
+def _onsets(x: np.ndarray) -> np.ndarray:
+    """소리가 갑자기 커지는 정도(20ms마다). 공 치는 소리·호루라기·함성은 두 폰에 다 같은 순간에 들어온다."""
+    hop = int(SR * SYNC_HOP)
+    n = len(x) // hop
+    if n < 10:
+        return np.zeros(0, np.float32)
+    fr = x[:n * hop].reshape(n, hop)
+    # 낮은 소리(웅웅거림·바람)는 폰마다 달라서 뺀다: 한 칸 앞과의 차이(고역 통과)로 세기를 잰다
+    hi = np.diff(fr, axis=1)
+    e = np.log10((hi.astype(np.float64) ** 2).mean(1) + 1e-10)
+    d = np.maximum(0.0, np.diff(e, prepend=e[0]))
+    d -= d.mean()
+    return (d / (d.std() + 1e-9)).astype(np.float32)
+
+
+def audio_offset(a: np.ndarray | None, b: np.ndarray | None) -> tuple[float, float] | None:
+    """영상 a와 b의 시간 차이: b의 시각 = a의 시각 - lag. (lag 초, 확신 0~1). 맞출 수 없으면 None.
+
+    두 영상 소리의 '갑자기 커지는 순간'들을 통째로 겹쳐 보며 가장 잘 겹치는 어긋남을 찾는다."""
+    if a is None or b is None:
+        return None
+    oa, ob = _onsets(a), _onsets(b)
+    if len(oa) < 500 or len(ob) < 500:          # 10초도 안 되는 소리
+        return None
+    n = 1 << int(np.ceil(np.log2(len(oa) + len(ob))))
+    c = np.fft.irfft(np.fft.rfft(oa, n) * np.conj(np.fft.rfft(ob, n)), n)
+    lags = np.concatenate([np.arange(0, len(oa)), np.arange(-len(ob) + 1, 0)])   # a의 k칸 = b의 k - lag 칸
+    val = np.concatenate([c[:len(oa)], c[n - len(ob) + 1:]])
+    over = np.minimum(len(oa), len(ob) + lags) - np.maximum(0, lags)            # 겹치는 길이
+    ok = (over >= min(len(oa), len(ob)) * 0.3) & (np.abs(lags) * SYNC_HOP <= SYNC_MAX_LAG)
+    if not ok.any():
+        return None
+    score = np.where(ok, val / np.maximum(over, 1), -np.inf)
+    k = int(np.argmax(score))
+    best = score[k]
+    far = np.abs(lags - lags[k]) * SYNC_HOP > 1.0                               # 1초 넘게 떨어진 곳 중 두 번째
+    second = float(np.max(np.where(ok & far, score, -np.inf)))
+    conf = float(np.clip((best - second) / max(best, 1e-9) * 2, 0, 1)) if np.isfinite(second) else 1.0
+    return round(float(lags[k]) * SYNC_HOP, 3), round(conf, 3)

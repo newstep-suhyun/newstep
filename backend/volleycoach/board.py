@@ -37,7 +37,8 @@ def clean_boxes(boxes) -> list[list[float]] | None:
     return out if 1 <= len(out) <= 2 else None
 
 
-def read_board(video_path: str | Path, boxes: list[list[float]]) -> tuple[np.ndarray, list[np.ndarray]] | None:
+def read_board(video_path: str | Path, boxes: list[list[float]], grid: tuple[int, int] | None = None
+               ) -> tuple[np.ndarray, list[np.ndarray]] | None:
     """영상 전체에서 점수판 둘레만 잘라 1초 두 장씩 읽는다. (시각들, 칸별 [장, 픽셀] 정규화 밝기)."""
     cap = cv2.VideoCapture(str(video_path))
     w, h = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
@@ -69,6 +70,8 @@ def read_board(video_path: str | Path, boxes: list[list[float]]) -> tuple[np.nda
         if min(a.shape[1:]) < MIN_SIDE:            # 아주 작은 칸: 키워서(보간) 비교
             k = MIN_SIDE / max(1, min(a.shape[1:]))
             a = np.stack([cv2.resize(f, None, fx=k, fy=k, interpolation=cv2.INTER_LINEAR) for f in a])
+        if grid:                                   # 칸을 작은 격자로 줄여 본다: 폰이 조금 흔들려도 숫자 모양은 그대로
+            a = np.stack([cv2.resize(f, grid, interpolation=cv2.INTER_AREA) for f in a])
         a = a.reshape(n, -1)
         a = (a - a.mean(1, keepdims=True)) / (a.std(1, keepdims=True) + 1e-3)   # 밝기(노출) 변화는 빼고 모양만
         cells.append(a)
@@ -133,3 +136,83 @@ def changed_cells(changes: list[list[float | None]]) -> list[tuple[int | None, f
             # 칸 하나: 바뀌었으면 0번 칸 팀 득점, 아니면 상대 득점(-1로 표시)
             out.append((0 if x > cut else -1, float(min(1.0, abs(x - cut) / (0.5 * spread)))))
     return out
+
+
+# ---------------------------------------------------------------- 점수판만 찍은 영상: 점수가 바뀐 순간들
+STABLE_SEC = 2.0         # 이만큼 넘게 그대로인 모습만 '점수판 상태'로 본다(넘기는 손·지나가는 사람은 짧다)
+OCCLUDE_SEC = 20.0
+MIN_STATE_SEC = 5.0      # 점수 한 상태는 적어도 이만큼(랠리 한 번 + 쉬는 시간)       # 앞뒤 상태가 같고 가운데가 이보다 짧으면 가린 것(사람이 서 있었음): 바뀐 게 아님
+NOISE_K = 5.0
+BOARD_GRID = (12, 16)    # 칸을 가로 12 × 세로 16 격자로 줄여 비교            # 바뀌지 않을 때 흔들림의 이만큼 배 넘게 달라야 다른 모습
+
+
+def _dist(a: np.ndarray, b: np.ndarray) -> float:
+    return float(np.abs(a - b).mean())
+
+
+def stable_states(times: np.ndarray, cell: np.ndarray) -> list[dict]:
+    """칸 모습이 한동안 그대로였던 구간들: [{t0, t1, v(가운데 모습)}]. 가린 구간은 빼고 같은 상태는 합친다."""
+    n = len(times)
+    if n < 6:
+        return []
+    steps = np.array([_dist(cell[i], cell[i + 1]) for i in range(n - 1)])
+    noise = float(np.median(steps)) + 1e-6
+    thr = NOISE_K * noise
+    segs: list[list[int]] = []
+    for i in range(n):                         # 바로 앞 모습들(가운데 값)과 비슷하면 같은 구간
+        if segs:
+            cur = segs[-1]
+            ref = np.median(cell[cur[:6]], 0)          # 구간 처음 모습 기준(조금씩 바뀌며 끌려가지 않게)
+            if _dist(cell[i], ref) <= thr:
+                cur.append(i)
+                continue
+        segs.append([i])
+    min_len = max(2, int(STABLE_SEC * FPS))
+    st = [{"t0": float(times[g[0]]), "t1": float(times[g[-1]]), "v": np.median(cell[g], 0)} for g in segs if len(g) >= min_len]
+    dur = lambda x: x["t1"] - x["t0"]           # noqa: E731
+
+    def merge_equal():
+        k = 0
+        while k < len(st) - 1:
+            if _dist(st[k]["v"], st[k + 1]["v"]) <= thr:
+                st[k] = {"t0": st[k]["t0"], "t1": st[k + 1]["t1"], "v": st[k]["v"]}
+                del st[k + 1]
+            else:
+                k += 1
+
+    merge_equal()
+    while True:                                # 앞뒤가 같은 모습인 짧은 가운데(가림)를 짧은 것부터 뺀다
+        cand = [k for k in range(1, len(st) - 1) if dur(st[k]) < OCCLUDE_SEC
+                and dur(st[k]) <= min(dur(st[k - 1]), dur(st[k + 1])) and _dist(st[k - 1]["v"], st[k + 1]["v"]) <= thr]
+        if not cand:
+            break
+        del st[min(cand, key=lambda k: dur(st[k]))]
+        merge_equal()
+    # 점수는 몇 초 만에 또 바뀌지 않는다: 아주 짧은 가운데 상태는 넘기는 중인 모습
+    st[:] = [x for k, x in enumerate(st) if k in (0, len(st) - 1) or dur(x) >= MIN_STATE_SEC]
+    merge_equal()
+    for x in st:
+        x["thr"] = thr
+    return st
+
+
+def cell_changes(times: np.ndarray, cell: np.ndarray) -> list[tuple[float, float]]:
+    """칸의 점수가 바뀐 순간들 [(시각, 세기 0~1)]: 앞 상태가 끝나고 새 상태가 자리 잡은 사이 가운데."""
+    st = stable_states(times, cell)
+    out = []
+    for a, b in zip(st, st[1:]):
+        d = _dist(a["v"], b["v"])
+        out.append((round((a["t1"] + b["t0"]) / 2, 2), round(float(min(1.0, d / (3 * a["thr"]))), 3)))
+    return out
+
+
+def board_events(video_path: str | Path, boxes) -> dict | None:
+    """점수판 영상에서 칸별로 점수가 바뀐 순간들: {"cells": [[(시각, 세기), ...], ...], "duration": 초}."""
+    boxes = clean_boxes(boxes)
+    if not boxes:
+        return None
+    got = read_board(video_path, boxes, BOARD_GRID)
+    if got is None:
+        return None
+    times, cells = got
+    return {"cells": [cell_changes(times, c) for c in cells], "duration": float(times[-1]) if len(times) else 0.0}

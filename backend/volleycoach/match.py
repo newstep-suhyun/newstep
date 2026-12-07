@@ -429,6 +429,134 @@ def apply_board(video_path, rallies: list[dict], boxes, whistles, settings: dict
     return board_sides(act, cells, set_of, fixed)
 
 
+SYNC_MIN = 0.3           # 두 영상 소리 맞추기 확신이 이만큼은 돼야 점수판 영상을 쓴다
+BOARD_EVENT_MIN = 0.3    # 점수판 칸 변화 세기가 이보다 약하면 버린다
+BOARD_DELAY = 30.0       # 랠리가 끝나고 이 안에 점수판을 넘긴다(초)
+BOARD_SOON = 15.0        # 보통은 랠리가 끝나고 이 안에 넘긴다
+SET_REST = 40.0          # 두 칸이 함께 바뀐 뒤 이만큼 넘게 랠리가 없으면 세트가 바뀐 것(0:0)
+
+
+def board_points(events: list[list[tuple[float, float]]], lag: float, starts: list[float] | None = None
+                 ) -> tuple[list[tuple[float, int, float]], list[float]]:
+    """칸별 변화 → 득점 [(경기 영상 시각, 칸, 세기)]과 세트가 바뀐 시각(두 칸이 같이 바뀜: 0:0으로).
+    starts: 랠리 시작 시각들. 두 칸이 함께 바뀌어도 곧바로 랠리가 이어지면 세트가 바뀐 게 아니다(세트 사이는 오래 쉰다)."""
+    ev = sorted((t + lag, c, s) for c, lst in enumerate(events) for t, s in lst if s >= BOARD_EVENT_MIN)
+    out: list[tuple[float, int, float]] = []
+    resets: list[float] = []
+    for e in ev:
+        if out and e[1] != out[-1][1] and e[0] - out[-1][0] <= 3.0:
+            prev = out[-1]
+            rest = min((x - e[0] for x in starts or [] if x > e[0]), default=1e9)
+            if len(events) == 2 and min(e[2], prev[2]) >= 0.6 and rest >= SET_REST:   # 함께 크게 바뀌고 오래 쉼: 새 세트
+                out.pop()
+                resets.append(prev[0])
+            elif len(events) == 2 and min(e[2], prev[2]) >= 0.6:
+                out.append(e)                  # 두 팀이 잇달아 득점한 것으로(드묾)
+            elif e[2] > prev[2]:
+                out[-1] = e
+            continue
+        out.append(e)
+    return out, resets
+
+
+def assign_points(R: list[dict], points: list[tuple[float, int, float]]) -> tuple[dict, list[float]]:
+    """점수판이 바뀐 순간마다 그 득점을 낸 랠리(R: 시작 순)를 고른다. ({R 번호: (칸, 세기, 시각)}, 못 짝지은 시각들)"""
+    assigned: dict[int, tuple[int, float, float]] = {}
+    missed, last, prev_t = [], -1, -1e9
+    for t, c, conf in points:
+        # 이 득점을 낸 랠리는 앞 득점(점수판이 넘어간 때) 뒤에 시작해 이번에 넘기기 전에 시작했다
+        cands = [i for i in range(last + 1, len(R)) if prev_t - 1.0 < R[i]["start"] < t - 2.0]
+        if not cands:
+            cands = [i for i in range(last + 1, len(R)) if R[i]["start"] < t - 2.0 and R[i]["end"] >= t - BOARD_DELAY]
+        if not cands:
+            missed.append(round(t, 1))
+            continue
+        # 그중 점수판을 넘기기 전까지 가장 오래 이어진 랠리(득점 뒤 공 주고받기 조각은 짧고, 뒤늦게 시작한다)
+        i = max(cands, key=lambda i: (not R[i].get("between"), R[i]["end"] >= t - BOARD_SOON,
+                                      min(R[i]["end"], t) - R[i]["start"]))
+        assigned[i] = (c, conf, t)
+        last, prev_t = i, t
+    return assigned, missed
+
+
+def apply_board_video(video_path, board_path, rallies: list[dict], boxes, sides, whistles, settings: dict,
+                      overrides: dict, on_progress=None) -> dict:
+    """점수판만 찍은 영상으로 득점 순간을 찾아 랠리마다 득점 팀(won)을 정한다. overrides(랠리 아님)도 고친다.
+
+    1) 두 영상 소리로 시간 맞추기 2) 점수판 칸이 바뀐 순간들 3) 순간마다 그 직전에 끝난 랠리에 짝짓기:
+    점수가 안 바뀐 '랠리'는 랠리 아님, 랠리 아님으로 뺐어도 점수가 바뀌었으면 되살린다.
+    4) 칸이 어느 코트 쪽 팀인지는 세트마다 '다음 서브 쪽'과 가장 잘 맞는 쪽(사용자가 알려 줬으면 그걸 먼저)."""
+    from .audio import audio_offset, read_audio
+    from .board import board_events
+
+    info: dict = {"used": False}
+    sync = audio_offset(read_audio(video_path), read_audio(board_path))
+    info["sync"] = {"lag": sync[0], "conf": sync[1]} if sync else None
+    if not sync or sync[1] < SYNC_MIN:
+        info["error"] = "두 영상의 소리로 시간을 맞추지 못했어요. 두 폰 다 소리를 켜고 같은 경기를 찍어 주세요."
+        return info
+    if on_progress:
+        on_progress(0.3)
+    ev = board_events(board_path, boxes)
+    if ev is None:
+        info["error"] = "점수판 영상을 읽지 못했어요."
+        return info
+    points, resets = board_points(ev["cells"], sync[0], [r["start"] for r in rallies])
+    info.update(points=len(points), resets=[round(t, 1) for t in resets])
+    two = len(ev["cells"]) == 2
+    R = sorted(rallies, key=lambda r: r["start"])
+    assigned, missed = assign_points(R, points)
+    if len(assigned) < 6:
+        info["error"] = "점수판이 바뀌는 걸 거의 찾지 못했어요. 점수 숫자 칸을 다시 감싸 주세요."
+        return info
+    lo, hi = min(assigned), max(assigned)
+    for i, r in enumerate(R):
+        key = str(r["id"])
+        if i in assigned:
+            c, conf, t = assigned[i]
+            r["won_cell"], r["board_t"] = c, round(t, 1)
+            if overrides.get(key) == "skip":   # 랠리 아님으로 뺐지만 점수가 바뀌었다: 진짜 랠리
+                overrides.pop(key, None)
+                r.pop("quiet", None)
+                r.pop("between", None)
+                r["board_revived"] = True
+        elif two and lo <= i <= hi and overrides.get(key) != "skip":
+            overrides[key] = "skip"            # 점수판이 그대로: 랠리가 아니었다
+            r["quiet"] = r["board_none"] = True
+    for t in resets:                           # 0:0으로 돌아간 뒤 첫 랠리부터 새 세트
+        nxt = next((r for r in R if r["start"] > t and overrides.get(str(r["id"])) != "skip"), None)
+        if nxt is not None:
+            nxt["board_set"] = True
+    # 칸 → 코트 쪽: 세트마다 다음 서브 쪽과 맞춰 보기
+    act = [r for r in R if overrides.get(str(r["id"])) != "skip"]
+    sc = score_rallies(act, settings.get("our_side") or "near", None, set_target(settings), settings.get("set_no"),
+                       settings.get("set_starts"), settings.get("sets_total"), swap=settings.get("swap_sets") is not False)
+    set_of = {x["id"]: x.get("set", 1) for x in sc}
+    flip = {"near": "far", "far": "near"}
+    hint = (sides or [None])[0] if (sides or [None])[0] in ("near", "far") else None
+    maps = {}
+    for n in sorted(set(set_of.values())):
+        pairs = [(a["won_cell"], b["serve_side"]) for a, b in zip(act, act[1:])
+                 if set_of.get(a["id"]) == n and set_of.get(b["id"]) == n and "won_cell" in a]
+        if not pairs:
+            continue
+        agree = {first: sum(1 for c, s in pairs if (first if c == 0 else flip[first]) == s) / len(pairs)
+                 for first in ("near", "far")}
+        first = max(agree, key=agree.get)
+        if hint and agree[hint] >= agree[flip[hint]] - 0.15:
+            first = hint                        # 비슷하면 사용자가 알려 준 쪽
+        maps[n] = {"first": first, "agree": round(agree[first], 3)}
+        for a in act:
+            if set_of.get(a["id"]) == n and "won_cell" in a:
+                if two:
+                    a["won"] = first if a["won_cell"] == 0 else flip[first]
+                elif a["won_cell"] == 0:       # 칸이 하나: 그 팀이 득점한 랠리만 확실
+                    a["won"] = first
+    info.update(used=True, maps=maps, missed=missed, assigned=len(assigned),
+                skipped=sum(1 for r in R if r.get("board_none")), revived=sum(1 for r in R if r.get("board_revived")))
+    return info
+
+
 # ---------------------------------------------------------------- 3) 점수
 
 def set_target(settings: dict | None) -> int:
@@ -489,6 +617,7 @@ def score_rallies(rallies: list[dict], our_side: str, overrides: dict | None = N
     overrides = {str(k): v for k, v in (overrides or {}).items()}
     starts = {int(x) for x in (starts or [])}
     act = [r for r in rallies if overrides.get(str(r["id"])) != "skip"]
+    starts |= {r["id"] for r in act if r.get("board_set")}   # 점수판이 0:0으로 돌아간 뒤 첫 랠리
     auto_split = not n_sets                   # 세트 수를 알면 쉬는 시간 규칙 대신 가장 긴 휴식으로 나눈다
     if n_sets:
         starts = starts | plan_sets(act, n_sets)
@@ -536,6 +665,8 @@ def score_rallies(rallies: list[dict], our_side: str, overrides: dict | None = N
                 sw = [w for w in ok if next_side(w) != side]
                 ok = sw if gap >= SWITCH_PAUSE else [w for w in ok if w not in sw]
             auto = ok[0] if len(ok) == 1 else team(nxt["serve_side"])
+        if r.get("won") in ("near", "far") and brk != "warmup":
+            auto = team(r["won"])              # 점수판 영상에서 바뀐 칸: 다음 서브 쪽보다 확실하다
         fixed = overrides.get(str(r["id"]))
         winner = fixed if fixed in ("us", "them") else auto
         before = (us, them)
@@ -954,6 +1085,107 @@ QUIET_KEEP_SEC = 8.0      # 이만큼 넘게 이어지고
 QUIET_KEEP_GAP = 25.0     # 앞 랠리가 끝나고 이만큼 안에 시작했으면 랠리로 남긴다(작전 타임·교체 중 공 놀이는 더 오래 쉰 뒤)
 
 
+HUDDLE_SPREAD = 1.6      # 가까운 코트 선수들이 이만큼(m, 무게중심까지 거리 중앙값) 안으로 모이면 세레모니·하이파이브
+HUDDLE_MIN = 2           # 1초 간격 표본으로 이만큼 이어져야 모인 것으로 본다
+HUDDLE_FPS = 1.0
+HUDDLE_TAIL = 8.0         # 세레모니 뒤로 랠리가 이만큼(초) 안에서 끝나면 세레모니 시작을 랠리 끝으로 본다
+
+
+def huddle_spread(pts) -> float | None:
+    """한 장면의 가까운 코트 선수 발 위치(코트 비율 x, y) → 흩어진 정도(m). 셋보다 적으면 None."""
+    P = np.array([[x * 9, y * 18] for x, y in pts if -0.1 <= x <= 1.1 and -0.1 <= y <= 0.42], dtype=float).reshape(-1, 2)
+    if len(P) < 3:
+        return None
+    return float(np.median(np.linalg.norm(P - np.median(P, axis=0), axis=1)))
+
+
+def huddle_dips(samples: list) -> list[tuple[float, float]]:
+    """[(시각, 발 위치들)] → 선수들이 한데 모였던 구간 [(시작, 끝)]."""
+    out, run = [], []
+    for t, pts in samples:
+        s = huddle_spread(pts)
+        if s is not None and s < HUDDLE_SPREAD:
+            run.append(float(t))
+            continue
+        if len(run) >= HUDDLE_MIN:
+            out.append((run[0], run[-1]))
+        run = []
+    if len(run) >= HUDDLE_MIN:
+        out.append((run[0], run[-1]))
+    return out
+
+
+def huddle_scan(video_path: str | Path, court, on_progress=None) -> list:
+    """1초에 한 장씩 가까운 코트만 잘라 사람을 찾아 발 위치(코트 비율)를 모은다: [(시각, [[x, y], ...])]."""
+    import subprocess
+
+    from .wide import _detect, _detector, _nms, _tiles
+
+    H = court_map(court)
+    if H is None:
+        return []
+    cap = cv2.VideoCapture(str(video_path))
+    w0, h0 = cap.get(cv2.CAP_PROP_FRAME_WIDTH), cap.get(cv2.CAP_PROP_FRAME_HEIGHT)
+    total = cap.get(cv2.CAP_PROP_FRAME_COUNT) / max(cap.get(cv2.CAP_PROP_FPS) or 30, 1)
+    cap.release()
+    if not w0 or not h0:
+        return []
+    sc = min(1.0, 1280 / max(w0, h0))
+    W, Hh = int(w0 * sc) // 2 * 2, int(h0 * sc) // 2 * 2
+    q = cv2.perspectiveTransform(np.float32([[[-0.15, -0.12]], [[1.15, -0.12]], [[1.15, 0.5]], [[-0.15, 0.5]]]),
+                                 np.linalg.inv(H))[:, 0]
+    x0, x1 = max(0, int(q[:, 0].min() * W)), min(W, int(q[:, 0].max() * W))
+    y0 = max(0, int(q[:, 1].min() * Hh) - int(0.11 * Hh))
+    cw, ch = x1 - x0, Hh - y0
+    if cw < 32 or ch < 32:
+        return []
+    side = min(cw, ch, int(Hh * 0.5))
+    tiles = _tiles(cw, ch, side)
+    det = _detector(0.3)
+    p = subprocess.Popen(["ffmpeg", "-v", "error", "-i", str(video_path), "-an", "-vf",
+                          f"fps={HUDDLE_FPS},scale={W}:{Hh}", "-f", "rawvideo", "-pix_fmt", "bgr24", "-"],
+                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    out, i, n = [], 0, W * Hh * 3
+    try:
+        while True:
+            buf = p.stdout.read(n)
+            if len(buf) < n:
+                break
+            img = np.frombuffer(buf, np.uint8).reshape(Hh, W, 3)[y0:, x0:x1]
+            bx = []
+            for tx, ty in tiles:
+                bx += _detect(det, img[ty:ty + side, tx:tx + side], x0 + tx, y0 + ty)
+            bx = _nms([b for b in bx if b[3] > 0.04 * Hh and b[3] > b[2] * 0.8])
+            pts = np.float32([[[(x + bw / 2) / W, (y + bh) / Hh]] for x, y, bw, bh, _ in bx]).reshape(-1, 1, 2)
+            cp = cv2.perspectiveTransform(pts, H)[:, 0] if len(pts) else []
+            out.append((round(i / HUDDLE_FPS, 2), [[round(float(a), 3), round(float(b), 3)] for a, b in cp]))
+            i += 1
+            if on_progress and total and i % 30 == 0:
+                on_progress(min(i / HUDDLE_FPS / total, 1.0))
+    finally:
+        p.stdout.close()
+        p.wait()
+    return out
+
+
+def apply_huddles(rallies: list[dict], dips: list[tuple[float, float]], overrides: dict) -> None:
+    """세레모니(선수들이 모임)는 랠리가 끝났다는 뜻: 랠리 안에 있으면 끝을 당기고,
+    세레모니 중에 시작한 '랠리'는 축하하며 공을 주고받은 장면이라 랠리 아님."""
+    for r in rallies:
+        if r.get("quiet"):
+            continue
+        for a, b in dips:
+            if a - 0.5 <= r["start"] <= b + 0.5:
+                r["quiet"] = r["between"] = r["huddle_skip"] = True
+                overrides[str(r["id"])] = "skip"
+                break
+            # 끝 바로 앞의 세레모니만(뒤에 오래 이어지면 다음 랠리가 붙은 것일 수 있어 건드리지 않는다)
+            if r["start"] + 3 < a < r["end"] and r["end"] - b <= HUDDLE_TAIL:
+                r["end"] = round(a, 2)
+                r["huddle"] = True
+                break
+
+
 def mark_quiet(rallies: list[dict], whistles: list[dict]) -> dict:
     """서브 호루라기 없이 시작한 랠리를 '랠리 아님'으로 둔다(우리 주심 호루라기를 믿을 만큼 들었을 때만).
 
@@ -987,8 +1219,10 @@ def mark_quiet(rallies: list[dict], whistles: list[dict]) -> dict:
     return out
 
 
-def analyze_match(video_path: str | Path, out_dir: str | Path, settings: dict, on_progress=None) -> dict:
-    """세트 영상 분석 전체. settings: us·them(팀 이름), our_side(near/far), set_no."""
+def analyze_match(video_path: str | Path, out_dir: str | Path, settings: dict, on_progress=None,
+                  board_video: str | Path | None = None) -> dict:
+    """세트 영상 분석 전체. settings: us·them(팀 이름), our_side(near/far), set_no.
+    board_video: 점수판만 따로 찍은 영상(있으면 settings["board"] 칸은 이 영상 기준)."""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1031,17 +1265,34 @@ def analyze_match(video_path: str | Path, out_dir: str | Path, settings: dict, o
         for r in rallies:                      # 카메라가 움직이면 서브 공 위치로 정한 서브 쪽은 믿기 어렵다
             if r.get("receive") is None and not r.get("ref"):
                 r["sure"] = False
+    huddles = []
+    if court:
+        progress("선수들 세레모니로 랠리 끝 확인 중", 0.756)
+        try:
+            huddles = huddle_dips(huddle_scan(video_path, court,
+                                              lambda r: progress("선수들 세레모니로 랠리 끝 확인 중", 0.756 + 0.004 * r)))
+        except Exception:
+            log.exception("huddle scan failed")
     progress("랠리 장면 저장 중", 0.76)
     save_thumbs(video_path, rallies, out_dir)
     quiet = mark_quiet(rallies, whistles)
+    apply_huddles(rallies, huddles, quiet)
     for r in rallies:                          # 코트가 비어 있던 '랠리': 작전 타임·세트 사이 공 놀이
         # 서브·끝 호루라기를 다 듣고 공이 여러 번 오갔으면 진짜 랠리(교체 직후라 서브 무렵 코트가 비어 보였을 뿐)
         real = r["heard"]["serve"] and r["heard"]["end"] and r["flights"] >= 8
         if r.get("on_court") is not None and r["on_court"] <= EMPTY_COURT and not real:
             r["quiet"] = True
             quiet[str(r["id"])] = "skip"
-    board = None
-    if settings.get("board"):
+    board = board_info = None
+    if settings.get("board") and board_video:
+        progress("점수판 영상 읽는 중", 0.77)
+        try:
+            board_info = apply_board_video(video_path, board_video, rallies, settings["board"], settings.get("board_sides"),
+                                           whistles, settings, quiet, lambda r: progress("점수판 영상 읽는 중", 0.77 + 0.01 * r))
+        except Exception:
+            log.exception("board video failed")
+            board_info = {"used": False, "error": "점수판 영상을 읽다가 문제가 생겼어요."}
+    elif settings.get("board"):
         progress("점수판 읽는 중", 0.77)
         try:
             board = apply_board(video_path, rallies, settings["board"], whistles, settings, quiet, settings.get("board_sides"))
@@ -1054,16 +1305,20 @@ def analyze_match(video_path: str | Path, out_dir: str | Path, settings: dict, o
                      "sets_total": settings.get("sets_total")} | ({"court": court} if court else {})
                     | ({"board": settings["board"], "board_sides": settings.get("board_sides")} if settings.get("board") else {}),
         "board": board,
+        "board_video": board_info,
         "camera": camera,
         "duration": scan["duration"],
         "size": scan["size"],
         "whistles": whistles,
+        "huddles": [[a, b] for a, b in huddles],
         "referee": referee,
         "rallies": [{k: r[k] for k in ("id", "start", "end", "serve_side", "sure", "flights", "heard")} |
                     {"serve_x": r["serve"]["x0"], "serve_y": r["serve"]["y0"]} | ({"ref": r["ref"]} if "ref" in r else {})
                     | ({"quiet": True} if r.get("quiet") else {})
                     | ({"no_whistle": True} if r.get("no_whistle") else {})
                     | ({"between": True} if r.get("between") else {})
+                    | {k: True for k in ("huddle", "huddle_skip") if r.get(k)}
+                    | {k: r[k] for k in ("won", "won_cell", "board_t", "board_none", "board_revived", "board_set") if k in r}
                     | ({"receive": r["receive"], "on_court": r.get("on_court")} if r.get("receive") is not None else {})
                     | {k: r[k] for k in ("board", "by_board", "board_disagree") if k in r}
                     | ({"no_game": r["no_game"]} if r.get("no_game") is not None else {})
