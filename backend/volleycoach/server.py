@@ -62,6 +62,7 @@ MEDIA_CHUNK = 8 * 1024 * 1024   # 영상 한 번에 보내는 최대 크기(호�
 COOKIE = "__session"   # Firebase Hosting을 거칠 때 전달되는 유일한 쿠키 이름
 log = logging.getLogger(__name__)
 RESULT_FILES = ("coach.json", "report.json")   # report.json을 마지막에 복사: 있으면 보관 완료
+MATCH_GONE = "경기 분석 결과를 불러오지 못했어요. 서버가 방금 다시 시작됐을 수 있어요. 화면을 새로고침한 뒤 다시 해 주세요."
 
 
 class Jobs:
@@ -258,11 +259,19 @@ class Jobs:
             traceback.print_exc()
 
     def load_match(self, job_id: str) -> dict | None:
-        path = self.result_dir(job_id) / "report.json"
-        if not path.exists():
-            return None
-        res = json.loads(path.read_text("utf-8"))
-        return res if res.get("kind") == "match" else None
+        # 로컬 폴더가 있어도 report.json이 없을 수 있다(서버가 다시 시작된 뒤 등): 보관본도 본다
+        for d in (self.result_dir(job_id), self.dir(job_id) / "out", self.archive / job_id if self.archive else None):
+            path = d / "report.json" if d else None
+            if not path or not path.exists():
+                continue
+            try:
+                res = json.loads(path.read_text("utf-8"))
+            except (OSError, ValueError):        # 보관 폴더 복사 중 등 반쯤 쓰인 파일
+                log.warning("bad report.json: job=%s path=%s", job_id, path)
+                continue
+            if res.get("kind") == "match":
+                return res
+        return None
 
     def edit_rallies(self, job_id: str, op: str, rid: int, at: float | None, settings: dict, overrides: dict) -> dict:
         """붙은 랠리 나누기(split, at초에서) / 앞 랠리와 합치기(merge). 그다음은 점수 수정과 같다."""
@@ -271,7 +280,7 @@ class Jobs:
             raise HTTPException(409, "아직 분석 중이에요. 끝난 뒤에 고쳐 주세요.")
         res = self.load_match(job_id)
         if res is None:
-            raise HTTPException(404, "경기 분석 결과를 찾을 수 없습니다.")
+            raise HTTPException(404, MATCH_GONE)
         rallies = res["rallies"]
         idx = next((i for i, r in enumerate(rallies) if r["id"] == rid), None)
         if idx is None:
@@ -315,7 +324,7 @@ class Jobs:
                                 if (self.load_match(job_id) or {}).get("highlight_pending") else "아직 분석 중이에요. 끝난 뒤에 고쳐 주세요.")
         res = res if res is not None else self.load_match(job_id)
         if res is None:
-            raise HTTPException(404, "경기 분석 결과를 찾을 수 없습니다.")
+            raise HTTPException(404, MATCH_GONE)
         ids = {str(r["id"]) for r in res["rallies"]}
         res["settings"] = {**res["settings"], **settings}
         res["overrides"] = {k: v for k, v in overrides.items() if k in ids}
@@ -1113,7 +1122,7 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
         check_id(job_id)
         res = jobs.load_match(job_id)
         if res is None:
-            raise HTTPException(404, "경기 분석 결과를 찾을 수 없습니다.")
+            raise HTTPException(404, MATCH_GONE)
         res = {**res, "settings": {**res["settings"], **clean_match_settings(settings)}}
         return fit_finals(res, clean_finals(finals), clean_overrides(overrides))
 

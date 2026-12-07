@@ -785,3 +785,17 @@ def test_board_sides_votes_and_user_given_side():
     bad = [{"id": k, "serve_side": "near", "sure": True} for k in range(10)]
     info = match.board_sides(bad, cells, set_of, fixed="near")
     assert info[1]["given"] and [r["serve_side"] for r in bad[1:]] == truth_winner
+
+
+def test_load_match_falls_back_to_archive(tmp_path):
+    """로컬 out 폴더는 있는데 report.json이 없으면(서버 재시작 등) 보관본을 읽는다."""
+    import json as _json
+    from volleycoach.server import Jobs
+    jobs = Jobs(tmp_path / "jobs", archive=tmp_path / "arc")
+    jid = "a" * 32
+    (jobs.dir(jid) / "out").mkdir(parents=True)
+    (tmp_path / "arc" / jid).mkdir(parents=True)
+    (tmp_path / "arc" / jid / "report.json").write_text(_json.dumps({"kind": "match", "rallies": []}), "utf-8")
+    assert jobs.load_match(jid) == {"kind": "match", "rallies": []}
+    (jobs.dir(jid) / "out" / "report.json").write_text("{bad", "utf-8")   # 반쯤 쓰인 파일도 건너뛴다
+    assert jobs.load_match(jid) is not None
