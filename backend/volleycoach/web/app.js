@@ -2507,7 +2507,7 @@ function renderMatch(id, body) {
   const checked = new Set();
   const fitChanged = (rid) => { const c = settings.fit?.changed || {}; return c[rid] != null && overrides[String(rid)] === c[rid]; };
   const doubtful = () => rallies.filter((r) => clipOf(r.id) && !checked.has(r.id) && (fitChanged(r.id)
-    || (!overrides[String(r.id)] && !cur.byId[r.id]?.after_end && (r.sure === false || r.board_disagree || (r.ref && !r.ref.agree) || r.no_game != null))))
+    || (!overrides[String(r.id)] && !cur.byId[r.id]?.after_end && (r.sure === false || r.no_whistle || r.board_disagree || (r.ref && !r.ref.agree) || r.no_game != null))))
     .map((r) => r.id);
   const startReview = () => {
     const q = doubtful();
@@ -2678,6 +2678,7 @@ function renderMatch(id, body) {
     const won = [sets.filter((x) => setOver(...x.final, x.target) && x.final[0] > x.final[1]).length,
       sets.filter((x) => setOver(...x.final, x.target) && x.final[1] > x.final[0]).length];
     head.replaceChildren(...[
+      m.camera?.moving ? el("p", { class: "note-warn small" }, "📷 영상 중간에 카메라가 움직였어요(흔들림·방향 바꾸기·줌). 서브 쪽 판정을 믿기 어려워 점수가 틀릴 수 있어요. '실제 점수 알려 주기'와 '헷갈리는 랠리 확인하기'로 꼭 확인해 주세요. 다음엔 삼각대에 고정하고 줌 없이 찍어 주세요.") : null,
       multi ? el("p", { class: "muted small center" }, `세트 ${sets.length}개를 찾았어요 · 9인제 (1·2세트 21점, 3세트 15점)`) : null,
       multi ? el("div", { class: "scoreline" },
         el("span", { class: "team us" }, n.us), el("b", { class: won[0] > won[1] ? "win" : "" }, won[0]),
@@ -2771,6 +2772,7 @@ function renderMatch(id, body) {
               fitChanged(r.id) ? el("span", { class: "flag" }, "실제 점수에 맞추려고 바꿈 · 확인 필요")
                 : r.no_game != null && !ov ? el("span", { class: "flag" }, "노게임? · 확인 필요")
                 : r.board_disagree && !ov ? el("span", { class: "flag" }, "🔢 점수판과 판단이 달라요 · 확인 필요")
+                : r.no_whistle && !ov ? el("span", { class: "flag" }, "서브 호루라기를 못 들음 · 진짜 랠리인지 확인 필요")
                 : r.ref && !r.ref.agree && !ov ? el("span", { class: "flag" }, "주심 신호로 서브 쪽 고침 · 확인 필요")
                 : r.sure === false && !ov ? el("span", { class: "flag" }, "확인 필요") : null),
             r.no_game != null && !ov ? el("div", { class: "muted small" }, `🧑‍⚖️ 랠리 뒤 ${clock(r.no_game)}에 주심이 두 팔을 앞으로 내밀었어요. 노게임(재경기)이었다면 '랠리 아님'을 눌러 주세요(공을 받은 것일 수도 있어요).`) : null,

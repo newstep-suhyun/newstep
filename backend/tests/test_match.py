@@ -803,3 +803,32 @@ def test_load_match_falls_back_to_archive(tmp_path):
     assert jobs.load_match(jid) == {"kind": "match", "rallies": []}
     (jobs.dir(jid) / "out" / "report.json").write_text("{bad", "utf-8")   # 반쯤 쓰인 파일도 건너뛴다
     assert jobs.load_match(jid) is not None
+
+
+def test_mark_quiet_keeps_long_rally_without_whistle():
+    from volleycoach.match import mark_quiet
+    wh = [{"t": t, "kind": "serve"} for t in (0, 30, 60)]
+    R = [{"id": 0, "start": 1, "end": 20, "flights": 15, "heard": {"serve": True}},
+         {"id": 1, "start": 26, "end": 40, "flights": 14, "heard": {"serve": False}},   # 길고 바로 이어짐: 남김
+         {"id": 2, "start": 44, "end": 46, "flights": 3, "heard": {"serve": False}},    # 짧음: 뺌
+         {"id": 3, "start": 90, "end": 105, "flights": 14, "heard": {"serve": False}}]  # 오래 쉰 뒤: 뺌
+    out = mark_quiet(R, wh)
+    assert out == {"2": "skip", "3": "skip"}
+    assert R[1].get("no_whistle") and not R[1].get("quiet")
+
+
+def test_camera_check_static_and_moving(tmp_path):
+    import cv2
+    from volleycoach.camera import camera_check
+    rng = np.random.default_rng(0)
+    bg = (rng.random((400, 1200)) * 255).astype(np.uint8)
+    bg = cv2.GaussianBlur(bg, (5, 5), 0)
+    for name, pan in (("still.mp4", 0), ("pan.mp4", 6)):
+        p = str(tmp_path / name)
+        vw = cv2.VideoWriter(p, cv2.VideoWriter_fourcc(*"mp4v"), 10, (480, 270))
+        for i in range(300):
+            x = min(700, (i * pan) % 700)
+            vw.write(cv2.cvtColor(cv2.resize(bg[:, x:x + 480], (480, 270)), cv2.COLOR_GRAY2BGR))
+        vw.release()
+        got = camera_check(p)
+        assert got is not None and got["moving"] == (pan > 0), (name, got)

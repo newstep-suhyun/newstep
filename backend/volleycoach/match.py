@@ -648,7 +648,7 @@ def fit_finals(res: dict, finals: list, overrides: dict | None = None) -> dict:
             r = rallies[order[row["id"]]]
             flip_cost = 1.2 - (doubt.get(nxt, 0.7) if nxt is not None else 0.7)
             short = (r.get("end", 0) - r.get("start", 0)) < 5 or r.get("flights", 99) <= 5
-            skip_cost = (0.4 if short else 1.1) + (0.4 if (r.get("heard") or {}).get("serve") else 0.0)
+            skip_cost = (0.4 if short or r.get("no_whistle") else 1.1) + (0.4 if (r.get("heard") or {}).get("serve") else 0.0)
             for v, cost in ((("them" if row["winner"] == "us" else "us"), flip_cost), ("skip", skip_cost)):
                 if row["winner"] is None and v != "skip":
                     continue
@@ -935,6 +935,11 @@ def render_highlight(video_path: str | Path, rallies: list[dict], scored: list[d
 
 # ---------------------------------------------------------------- 전체
 
+QUIET_KEEP_FLIGHTS = 10   # 서브 호루라기를 못 들었어도 공이 이만큼 넘게 오가고
+QUIET_KEEP_SEC = 8.0      # 이만큼 넘게 이어지고
+QUIET_KEEP_GAP = 25.0     # 앞 랠리가 끝나고 이만큼 안에 시작했으면 랠리로 남긴다(작전 타임·교체 중 공 놀이는 더 오래 쉰 뒤)
+
+
 def mark_quiet(rallies: list[dict], whistles: list[dict]) -> dict:
     """서브 호루라기 없이 시작한 랠리를 '랠리 아님'으로 둔다(우리 주심 호루라기를 믿을 만큼 들었을 때만).
 
@@ -944,10 +949,17 @@ def mark_quiet(rallies: list[dict], whistles: list[dict]) -> dict:
     if sum(1 for w in whistles if w["kind"] == "serve") < 3:
         return {}
     out = {}
+    prev_end = None
     for r in rallies:
         if not r["heard"]["serve"]:
-            r["quiet"] = True
-            out[str(r["id"])] = "skip"
+            gap = r["start"] - prev_end if prev_end is not None else 1e9
+            if r["flights"] >= QUIET_KEEP_FLIGHTS and r["end"] - r["start"] >= QUIET_KEEP_SEC and gap <= QUIET_KEEP_GAP:
+                # 길고 공이 여러 번 오간 랠리가 앞 랠리 바로 뒤에 이어졌다: 호루라기를 못 들었을 뿐인 진짜 랠리로 본다
+                r["no_whistle"] = True
+            else:
+                r["quiet"] = True
+                out[str(r["id"])] = "skip"
+        prev_end = r["end"]
     return out
 
 
@@ -983,6 +995,18 @@ def analyze_match(video_path: str | Path, out_dir: str | Path, settings: dict, o
         # 노게임 신호(표시만)는 오래 걸려서 점수를 먼저 보여 준 뒤 따로 찾는다(find_no_games)
         referee = check_serves(video_path, rallies, whistles,
                                lambda r: progress("주심 팔 신호로 서브 팀 확인 중", 0.72 + 0.04 * r), no_games=False)
+    progress("카메라 고정 여부 확인 중", 0.755)
+    from .camera import camera_check
+
+    try:
+        camera = camera_check(video_path)
+    except Exception:
+        log.exception("camera check failed")
+        camera = None
+    if camera and camera["moving"]:
+        for r in rallies:                      # 카메라가 움직이면 서브 공 위치로 정한 서브 쪽은 믿기 어렵다
+            if r.get("receive") is None and not r.get("ref"):
+                r["sure"] = False
     progress("랠리 장면 저장 중", 0.76)
     save_thumbs(video_path, rallies, out_dir)
     quiet = mark_quiet(rallies, whistles)
@@ -1004,6 +1028,7 @@ def analyze_match(video_path: str | Path, out_dir: str | Path, settings: dict, o
                      "sets_total": settings.get("sets_total")} | ({"court": court} if court else {})
                     | ({"board": settings["board"], "board_sides": settings.get("board_sides")} if settings.get("board") else {}),
         "board": board,
+        "camera": camera,
         "duration": scan["duration"],
         "size": scan["size"],
         "whistles": whistles,
@@ -1011,6 +1036,7 @@ def analyze_match(video_path: str | Path, out_dir: str | Path, settings: dict, o
         "rallies": [{k: r[k] for k in ("id", "start", "end", "serve_side", "sure", "flights", "heard")} |
                     {"serve_x": r["serve"]["x0"], "serve_y": r["serve"]["y0"]} | ({"ref": r["ref"]} if "ref" in r else {})
                     | ({"quiet": True} if r.get("quiet") else {})
+                    | ({"no_whistle": True} if r.get("no_whistle") else {})
                     | ({"receive": r["receive"], "on_court": r.get("on_court")} if r.get("receive") is not None else {})
                     | {k: r[k] for k in ("board", "by_board", "board_disagree") if k in r}
                     | ({"no_game": r["no_game"]} if r.get("no_game") is not None else {})
