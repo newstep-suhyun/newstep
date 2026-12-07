@@ -2489,7 +2489,7 @@ function renderMatch(id, body) {
   const afterWindow = (rid) => {                 // 원본 시각: 랠리 끝 5.5초 전 ~ 다음 랠리 시작 직후(최대 30초)
     const i = rallies.findIndex((r) => r.id === rid), r = rallies[i], nx = rallies[i + 1];
     const a = Math.max(r.start, r.end - 5.5);
-    let b = nx ? nx.start + 1 : r.end + 15;
+    let b = nx ? nx.start + 2.5 : r.end + 15;        // 다음 서브를 누가 넣는지까지(서브 팀 = 앞 랠리 득점 팀)
     b = Math.min(b, r.end + 30, m.duration || 1e9);
     return { a, b: Math.max(b, r.end + 3) };
   };
@@ -2523,6 +2523,8 @@ function renderMatch(id, body) {
     pInfo.replaceChildren(...[
       review ? el("p", { class: "review-head" }, el("b", {}, `🔎 확인 ${i + 1} / ${ids.length}`),
         player.loopFrom != null ? (pv.dataset.mode === "source" ? " · 랠리 끝 ~ 다음 서브 전까지(심판 신호 포함) 반복해요" : " · 랠리 끝 몇 초를 반복해서 보여 줘요") : " · 랠리 전체") : null,
+      review && pv.dataset.mode === "source" ? el("p", { class: "muted small" },
+        "공이 화면 밖으로 나가 안 보이면: ① 모여서 하이파이브하는 팀 ② 주심이 팔을 뻗는 쪽 ③ 마지막에 나오는 다음 서브를 넣는 팀이 득점 팀이에요.") : null,
       review && fitV ? el("p", { class: "note-warn small" }, fitV === "skip"
         ? "실제 점수에 맞추려고 '랠리 아님'으로 뺐어요. 진짜 랠리였나요?"
         : `실제 점수에 맞추려고 ${fitV === "us" ? n.us : n.them} 득점으로 바꿨어요. 맞나요?`) : null,
