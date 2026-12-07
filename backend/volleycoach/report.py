@@ -234,9 +234,10 @@ def _extend_track(video_path, cand: dict, fps: float, size: tuple[int, int], ski
     def make():
         hi = HiFrames(video_path, (h, w), keep=lambda i: abs(i - seed) <= span)
         return track_wide(hi, fps, seed, (float(c[0]), float(c[1])), window=span / fps,
+                          jumps=skill in ("spike", "block"),
                           on_progress=lambda r: progress(stage, 0.86 + 0.03 * r))
     try:
-        more = cache.get(("extend",) + tuple(who) + (seed,), make)
+        more = cache.get(("extend",) + tuple(who) + (seed, skill in ("spike", "block")), make)
     except Exception:                          # 못 이으면 원래 기록 그대로
         import traceback
         traceback.print_exc()
@@ -371,6 +372,9 @@ def _refine(video_path, cache: _Cache, who, seq30, fps: float, step: int, w: int
     return seq, [None] * a + win
 
 
+JUMP_AHEAD = 4.0       # 풀샷에서 누른 선수의 점프를 찾아 앞으로 더 따라가는 최대 시간(초)
+
+
 def _wide_player(video_path, out_dir: Path, saved: dict, choice: int, point, skill: str, progress, cache=None) -> dict:
     """풀샷 영상: 고른 후보(또는 누른 위치)의 선수를 고해상도로 따라가 분석한다(항상 고정밀 모델)."""
     from .wide import HiFrames, pick_guide, track_wide, world_for
@@ -389,9 +393,12 @@ def _wide_player(video_path, out_dir: Path, saved: dict, choice: int, point, ski
     progress(stage, 0.86)
     f, x, y = point
     span = int(3.2 * fps)                      # 따라가는 범위(앞뒤 3초)만 고해상도로 들고 있는다
-    hi = HiFrames(video_path, (h, w), keep=lambda i: abs(i - int(f)) <= span)
-    who = ("wide2", int(f), round(float(x), 4), round(float(y), 4))
-    make = lambda: track_wide(hi, fps, int(f), (x * w, y * h), precise=True, guide=guide,  # noqa: E731
+    # 점프하는 기술은 누른 뒤 3초 안에 점프가 없으면 더 따라간다(도움닫기 시작에서 누른 경우)
+    ahead = JUMP_AHEAD if skill in ("spike", "block") else 0.0
+    hi = HiFrames(video_path, (h, w), keep=lambda i: -span <= i - int(f) <= span + int(ahead * fps))
+    who = ("wide4", int(f), round(float(x), 4), round(float(y), 4), ahead)
+    make = lambda: track_wide(hi, fps, int(f), (x * w, y * h), precise=True, guide=guide, ahead=ahead,  # noqa: E731
+                              jumps=ahead > 0,
                               on_progress=lambda r: progress(stage, 0.86 + 0.08 * r))
     cand = cache.get(who, make) if cache is not None else make()
     seq = sequence_for(cand, fps, w, h, "풀샷 영상에서 고른 선수를 확대해 분석했습니다", skill=skill)

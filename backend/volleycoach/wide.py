@@ -279,8 +279,22 @@ def pick_guide(tracks: list[dict], frame: int, xy: tuple[float, float]) -> dict 
     return best[1] if best else None
 
 
+def _jump_done(track: dict, fps: float) -> bool:
+    """지금까지 따라간 자세에 뚜렷한 점프가 있고, 착지까지 들어왔나."""
+    if len(track) < int(fps):
+        return False
+    s0, s1 = min(track), max(track)
+    pts, _, _ = _track_arrays(track, s0, s1)
+    jump, peak = jump_score(smooth(pts), fps)
+    return jump >= JUMP_CLEAR and s1 - (s0 + peak) >= 0.6 * fps
+
+
+JUMP_CLEAR = 0.25      # 몸통 길이 비율: 이만큼 뜨면 뚜렷한 점프
+
+
 def track_wide(hi: HiFrames, fps: float, start: int, xy: tuple[float, float], precise: bool = False,
-               on_progress=None, window: float = 3.0, guide: dict | None = None) -> dict:
+               on_progress=None, window: float = 3.0, guide: dict | None = None, ahead: float = 0.0,
+               jumps: bool = False) -> dict:
     """누른 위치(축소 좌표)의 선수를 고해상도에서 앞뒤 window초 따라가며 자세(2D·3D)를 인식한다.
 
     프레임마다: 예상 위치 주변에서 사람 상자를 찾고(못 찾으면 예상 위치 그대로), 그 주변을 잘라 자세를 인식한다.
@@ -288,6 +302,10 @@ def track_wide(hi: HiFrames, fps: float, start: int, xy: tuple[float, float], pr
     돌려주는 후보(dict)는 track_from_point와 같은 형식이고, 3D 좌표(world: 프레임→(33,3))가 더 붙는다.
     guide: 후보 찾기 때 이어 둔 이 선수의 상자 경로(축소 좌표). 있으면 그 경로에서 옆으로 벗어난 사람은
     고르지 않는다(같은 색 유니폼 선수와 겹쳤다 떨어질 때 다른 선수로 넘어가지 않게).
+    ahead: 앞으로 window초를 따라갔는데도 뚜렷한 점프(와 착지)가 없으면 최대 이만큼(초) 더 따라간다.
+      도움닫기 시작할 때 선수를 누르면 점프가 3초 뒤에 나와 분석 구간에서 빠지곤 했다.
+    jumps: 점프하는 기술(스파이크·블로킹). 선수를 놓치면 위쪽도 찾아본다(높이 뛰면 예상 위치보다 한참 위에 있다).
+      다른 기술에선 끄는데, 뒤쪽에 서 있는 다른 선수(화면에선 위에 보임)로 넘어갈 수 있어서다.
     """
     import mediapipe as mp
     from mediapipe.tasks.python import BaseOptions, vision
@@ -322,6 +340,7 @@ def track_wide(hi: HiFrames, fps: float, start: int, xy: tuple[float, float], pr
     track, world = {}, {}
     ref = _hist(img, first)
     lo_i, hi_i = max(0, start - int(window * fps)), min(n - 1, start + int(window * fps))
+    far_i = min(n - 1, start + int((window + ahead) * fps))
     total = hi_i - lo_i + 1
 
     with vision.PoseLandmarker.create_from_options(opts) as lm:
@@ -353,13 +372,18 @@ def track_wide(hi: HiFrames, fps: float, start: int, xy: tuple[float, float], pr
             for L2, L3 in zip(r.pose_landmarks or [], r.pose_world_landmarks or []):
                 q = np.array([(p.x * side + x0, p.y * side + y0) for p in L2])
                 cq = q[core_ids].mean(0)
-                d = float(np.linalg.norm(cq - expect) / tall)
+                dv = cq - expect
+                up = -dv[1] if dv[1] < 0 and misses and jumps else 0.0
+                # 점프로 놓쳤을 때: 몸이 예상보다 위로 크게 올라가 있을 수 있다 → 위쪽 거리는 덜 따진다(대신 크기가 비슷해야)
+                gap = float(np.hypot(dv[0], dv[1] + 0.65 * up))
+                d = gap / tall
                 if off_guide(cq[0], g, tall):
                     continue
                 if torso:
                     ref_t = float(np.median(torso[-15:]))
                     tq = torso_of(q)
-                    if np.linalg.norm(cq - expect) > (0.6 + 0.15 * misses) * ref_t or not 0.55 <= tq / ref_t <= 1.6:
+                    lo_r, hi_r = (0.75, 1.35) if up > 0.6 * ref_t else (0.55, 1.6)
+                    if gap > (0.6 + 0.15 * misses) * ref_t or not lo_r <= tq / ref_t <= hi_r:
                         continue
                 if d < 0.5 and (best is None or d < best[0]):
                     best = (d, q, np.array([p.visibility or 0.0 for p in L2]), np.array([(p.x, p.y, p.z) for p in L3]))
@@ -370,7 +394,13 @@ def track_wide(hi: HiFrames, fps: float, start: int, xy: tuple[float, float], pr
             core = box[:2] + box[2:] * (0.5, 0.45)          # 몸 중심(어깨·엉덩이) 예상
             tall, vel, misses = box[3], np.zeros(2), 0
             i = start if step == 1 else start - 1
-            while lo_i <= i <= hi_i and hi.has(i) and misses <= int(0.5 * fps):
+            end_i = hi_i
+            while lo_i <= i and hi.has(i) and misses <= int(0.5 * fps):
+                if i > end_i:
+                    if step != 1 or i > far_i or _jump_done(track, fps):
+                        break
+                    end_i = i + int(0.3 * fps)          # 점프가 아직 없으면 조금씩 더 따라간다
+                    total += int(0.3 * fps)
                 frame = hi.get(i)
                 pred = core + vel
                 g = guide_box(guide, i, hi.scale)
@@ -400,6 +430,8 @@ def track_wide(hi: HiFrames, fps: float, start: int, xy: tuple[float, float], pr
                 # 못 찾으면 크기·위치를 바꿔 다시(점프 중엔 몸이 위로 올라가 있음)
                 tries += [(pred - (0, 0.1 * tall), 1.9 * tall), (pred - (0, 0.35 * tall), 1.6 * tall),
                           (pred, 2.6 * tall)]
+                if misses and jumps:        # 놓쳤으면 위쪽도 본다(높이 뛰면 몸이 예상 위치보다 한참 위에 있다)
+                    tries += [(pred - (0, 0.7 * tall), 1.8 * tall), (pred - (0, 1.1 * tall), 2.0 * tall)]
                 got = None
                 for c_try, side_try in tries:
                     got = pose_in(frame, c_try, side_try, pred, tall, g, misses)

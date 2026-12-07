@@ -9,6 +9,7 @@
   file   영상 파일 이름(영상 폴더 기준)
   skill  기술(spike/toss/serve/receive/block). kind가 "smoke"면 분석이 끝나는지만 본다
   pick   분석할 선수: 그 시각(t, 초)에 그 선수 몸 가운데 위치(x, y: 화면 너비·높이 비율)
+  tap    pick 대신 '직접 지정하기'로 고른 선수(같은 형식). precise: 고정밀 모드로 분석
   events 정답 장면: {"contact": [시각, 허용 오차]} (report의 phases 이름)
   track  같은 선수를 끝까지 따라갔나: [{"t": 시각, "x": .., "y": ..}] — 그 시각 몸 가운데가 근처(r, 화면 높이 비율)
   checked_by  정답을 누가 확인했나(user: 사용자, claude: 장면을 보고 Claude가 정함 → 사용자 확인 필요)
@@ -84,12 +85,19 @@ def run_one(video: Path, sample: dict) -> dict:
     try:
         found = R.find_players(video, out)
         res = {"wide": bool(found.get("wide"))}
+        point = None
         if sample.get("kind") == "smoke":
             choice = 0
+        elif sample.get("tap"):                  # 앱의 '직접 지정하기': 그 시각 장면에서 선수 몸을 누름
+            import pickle
+            with (out / "detections.pkl").open("rb") as f:
+                fps = pickle.load(f)["fps"]
+            tap = sample["tap"]
+            choice, point = 0, (int(round(tap["t"] * fps)), tap["x"], tap["y"])
         else:
             choice = resolve_pick(out, sample["pick"])
-        rep = R.analyze_player(video, out, choice=choice, chosen_by_user=True,
-                               skill=sample.get("skill", "spike"))
+        rep = R.analyze_player(video, out, choice=choice, chosen_by_user=True, point=point,
+                               precise=bool(sample.get("precise")), skill=sample.get("skill", "spike"))
         res["choice"] = choice
         res["phases"] = {k: v.get("time_sec") for k, v in rep["phases"].items() if v.get("time_sec") is not None}
         res["warnings"] = rep.get("warnings", [])
