@@ -50,7 +50,7 @@ KEEP_JOBS = 50          # 오래된 분석 결과는 이 개수만 남기고 삭
 CHUNK_MAX = 10 * 1024 * 1024   # 나눠 올리기 한 조각 최대 크기 (Cloud Run 요청 한도 32MB 아래)
 UPLOAD_TTL = 3600       # 끝내지 않은 업로드는 1시간 뒤 정리
 BOARD_TTL = 6 * 3600    # 올려 두고 경기 영상과 묶지 않은 점수판 영상은 6시간 뒤 정리
-BOARD_MAX_MB = int(os.environ.get("VOLLEYCOACH_BOARD_MAX_MB", "800"))
+BOARD_MAX_MB = int(os.environ.get("VOLLEYCOACH_BOARD_MAX_MB", "1500"))   # 두 번째 영상(반대편 경기 영상도 됨)
 CHOOSE_TTL = 86400      # 선수를 고르지 않고 둔 작업은 하루 뒤 정리
 REANALYZE_TTL = 3600    # 분석이 끝난 원본 영상은 '고정밀로 다시 분석'용으로 1시간만 보관
 MATCH_MAX_MB = int(os.environ.get("VOLLEYCOACH_MATCH_MAX_MB", "1500"))   # 세트 영상(15~25분)
@@ -742,6 +742,15 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
             if pts is not None and (len(pts) != 4 or not all(-0.5 <= a <= 1.5 for p in pts for a in p)):
                 raise HTTPException(400, "코트 모서리는 화면 안의 네 점이어야 합니다.")
             out["court"] = [[round(x, 4), round(y, 4)] for x, y in pts] if pts else None
+        if "court2" in m:                                # 두 번째(반대편) 영상의 코트 네 모서리
+            v = m.get("court2")
+            try:
+                pts = [[float(x), float(y)] for x, y in v] if v else None
+            except (TypeError, ValueError):
+                pts = []
+            if pts is not None and (len(pts) != 4 or not all(-0.5 <= a <= 1.5 for p in pts for a in p)):
+                raise HTTPException(400, "코트 모서리는 화면 안의 네 점이어야 합니다.")
+            out["court2"] = [[round(x, 4), round(y, 4)] for x, y in pts] if pts else None
         if "board" in m:                                # 점수판 숫자 칸(화면 비율 네모 1~2개)
             v = m.get("board")
             boxes = clean_boxes(v) if v else None
@@ -753,7 +762,9 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
             if not isinstance(v, list) or len(v) > 2 or any(x not in ("near", "far", None) for x in v):
                 raise HTTPException(400, "점수판 칸의 팀이 올바르지 않습니다.")
             out["board_sides"] = v or None
-        if "board_video" in m:                          # 먼저 올려 둔 점수판 영상 번호
+        if "board_second" in m:                         # 점수판 칸이 두 번째 영상 기준인가(아니면 경기 영상 기준)
+            out["board_second"] = bool(m.get("board_second"))
+        if "board_video" in m:                          # 먼저 올려 둔 두 번째 영상(반대편 경기 영상·점수판 영상) 번호
             v = m.get("board_video")
             if v:
                 bst = jobs.read(v) if isinstance(v, str) and JOB_ID.match(v) else None
@@ -845,7 +856,7 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
         if not stream and size <= 0:
             raise HTTPException(400, "빈 파일입니다.")
         if size > limit:
-            raise HTTPException(413, f"점수판 영상이 너무 큽니다. {BOARD_MAX_MB}MB 이하로 올려 주세요.")
+            raise HTTPException(413, f"두 번째 영상이 너무 큽니다. {BOARD_MAX_MB}MB 이하로 올려 주세요.")
         job_id = uuid.uuid4().hex
         jobs.dir(job_id).mkdir(parents=True)
         (jobs.dir(job_id) / "upload.part").touch()

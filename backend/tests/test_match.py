@@ -947,3 +947,37 @@ def test_huddle_dips_trim_rally_end_and_skip_celebration_play():
     long = [{"id": 0, "start": 10.0, "end": 40.0}]               # 세레모니 뒤로 오래 이어지면(붙은 랠리) 건드리지 않음
     match.apply_huddles(long, dips[:1], {})
     assert long[0]["end"] == 40.0
+
+
+def test_two_views_decide_serve_side_and_drop_bad_view():
+    """반대편 영상: 각 영상이 자기 쪽 코트 뒤쪽 사람 수를 센다. 서브하는 팀 뒤가 비어 있다."""
+    truth = ["near", "far"] * 6 + ["near"] * 2 + ["far"] * 2
+    near = [1.0 if s == "near" else 5.0 for s in truth]
+    far = [1.0 if s == "far" else 5.0 for s in truth]
+    near[3] = 1.0                                  # 경기 영상이 하나 잘못 셈(먼 쪽 서브인데 가까운 뒤가 비어 보임)
+    far[3] = 1.0
+    ball = [dict(id=k, serve_side=s, sure=True) for k, s in enumerate(truth)]
+    ball[5]["serve_side"] = "near"                 # 공 궤적 판단도 하나 틀림
+    R = [dict(r) for r in ball]
+    info = match.decide_sides(R, near, far)
+    assert info["used"] == ["far", "near"]
+    assert [r["serve_side"] for r in R][:3] == truth[:3] and R[5]["serve_side"] == "far"
+    assert R[3]["sure"] is False                   # 두 영상이 엇갈리면 확인 필요
+    assert all(r["sure"] for k, r in enumerate(R) if k != 3)
+    assert R[0]["receive"] == 1.0 and R[0]["receive_far"] == 5.0
+    # 반대편 영상이 사람을 제대로 못 센 경우(멀거나 가림): 공 궤적과 안 맞으니 빼고 경기 영상만 쓴다
+    junk = [1.0, 1.0, 5.0, 1.0, 5.0, 5.0, 1.0, 5.0, 1.0, 1.0, 5.0, 1.0, 5.0, 1.0, 5.0, 1.0]
+    R = [dict(r) for r in ball]
+    info = match.decide_sides(R, [1.0 if s == "near" else 5.0 for s in truth], junk)
+    assert info["used"] == ["near"] and [r["serve_side"] for r in R] == truth
+
+
+def test_second_video_whistles_and_huddles_merge():
+    main = [{"t": 10.0, "kind": "serve"}, {"t": 30.0, "kind": "end"}]
+    extra = [{"t": 5.2, "kind": "serve"}, {"t": 40.0, "kind": "serve"}, {"t": -10.0, "kind": "end"}]
+    assert match.merge_whistles(main, extra, 5.0) == 1          # 10.2는 이미 들은 것, 음수 시각은 버림
+    assert [w["t"] for w in main] == [10.0, 30.0, 45.0] and main[2]["second"]
+    assert match.merge_spans([(10, 12), (12.5, 14), (30, 31)]) == [(10, 14), (30, 31)]
+    assert match.court_empty({"on_court": 1.0, "on_court_far": 6.0}) is False   # 반대편엔 선수들이 있다
+    assert match.court_empty({"on_court": 1.0, "on_court_far": 0.0})
+    assert match.court_empty({"on_court": 1.0}) and not match.court_empty({})

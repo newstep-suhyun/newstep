@@ -301,26 +301,27 @@ def split_formations(counts: list[float]) -> tuple[float, float] | None:
     return lo, hi
 
 
-def formation_sides(video_path: str | Path, rallies: list[dict], court, whistles: list[dict] | None = None,
-                    on_progress=None) -> bool:
-    """코트 모서리를 알면: 서브 직전 가까운 코트 뒤쪽의 사람 수로 서브 쪽을 정한다.
-    상대가 서브하면 우리 쪽은 리시브 대형(뒤쪽에 여럿), 우리가 서브하면 서버는 엔드라인 밖이고 나머지는 앞쪽.
-    공 위치보다 훨씬 믿을 만하다(공은 작고, 선심 깃발·관중석 물건을 공으로 볼 때가 있다). 바꿨으면 True."""
+def formation_counts(video_path: str | Path, rallies: list[dict], court, whistles: list[dict] | None = None,
+                     shift: float = 0.0, on_progress=None) -> tuple[list, list] | None:
+    """랠리마다 서브 직전 (가까운 코트 뒤쪽 사람 수, 가까운 코트 전체 사람 수). 못 세면 None.
+    shift: 이 영상 시각 = 경기 영상 시각 - shift(두 번째 영상)."""
     H = court_map(court)
     if H is None or not rallies:
-        return False
+        return None
     from .wide import _detector, find_boxes
 
     det = _detector(0.3)
     cap = cv2.VideoCapture(str(video_path))
     serves = sorted(w["t"] for w in whistles or [] if w["kind"] == "serve")
     counts: list[float | None] = []
+    halves_all: list[float | None] = []
     try:
         for k, r in enumerate(rallies):
             heard = [w for w in serves if 0 <= r["start"] - w <= 10]
             times = [heard[-1] + dt for dt in FORMATION_AFTER_WHISTLE] if heard else [r["start"] + dt for dt in FORMATION_AT]
             vals, halves = [], []
             for t in times:
+                t -= shift
                 if t < 0:
                     continue
                 cap.set(cv2.CAP_PROP_POS_MSEC, t * 1000)
@@ -332,25 +333,103 @@ def formation_sides(video_path: str | Path, rallies: list[dict], court, whistles
                 vals.append(back)
                 halves.append(half)
             counts.append(float(np.median(vals)) if vals else None)
-            r["on_court"] = float(np.median(halves)) if halves else None
+            halves_all.append(float(np.median(halves)) if halves else None)
             if on_progress:
                 on_progress((k + 1) / len(rallies))
     finally:
         cap.release()
+    return counts, halves_all
+
+
+def _one_view_sides(counts: list) -> list | None:
+    """한 카메라의 가까운 코트 뒤쪽 수만으로: 랠리마다 (그 코트 팀이 서브했나, 확신). 갈리지 않으면 None."""
     split = split_formations(counts)
     if split is None:
-        return False
+        return None
     lo, hi = split
     # 서브하는 쪽 뒤는 늘 거의 비어 있지만(서버는 밖, 나머지는 앞), 리시브 대형은 팀마다 3~7명으로 들쭉날쭉:
     # 가운데보다 적은 쪽에 가깝게 자른다
     cut = lo + 0.3 * (hi - lo)
-    for r, c in zip(rallies, counts):
-        r["receive"] = c
-        if c is None:
+    return [None if c is None else (c <= cut, bool(abs(c - cut) >= 0.2 * (hi - lo))) for c in counts]
+
+
+TWO_VIEW_DIFF = 2.0      # 두 영상 판단이 다를 때 양쪽 코트 뒤쪽 사람 수가 이만큼 차이 나면 수 비교를 따른다
+VIEW_GAP = 0.15          # 두 영상 중 공 궤적 판단과 이만큼 덜 맞고
+VIEW_OK = 0.8            # 이보다 덜 맞는 영상은 믿지 않는다(멀거나 가려 사람을 잘못 센 영상)
+
+
+def decide_sides(rallies: list[dict], near: list | None, far: list | None) -> dict:
+    """서브 쪽 정하기. near: 경기 영상이 센 가까운 코트 뒤쪽 수들, far: 반대편 영상이 센 (경기 영상 기준) 먼 코트 뒤쪽 수들.
+    영상마다 자기 쪽 코트만 센다(가까운 코트가 잘 보인다). 각 영상은 그 수가 '적은 무리'(서브하는 팀)인지로 판단하고,
+    두 영상이 있으면 공 궤적 판단(rallies의 serve_side)과 덜 맞는 영상은 빼고 합친다.
+    반환: {"near": 맞은 정도, "far": …, "used": [쓴 영상]}."""
+    flip = {"near": "far", "far": "near"}
+    views = {}
+    for mine, counts in (("near", near), ("far", far)):
+        one = _one_view_sides(counts) if counts else None
+        if one is None:
             continue
-        r["serve_side"] = "near" if c <= cut else "far"
-        r["sure"] = bool(abs(c - cut) >= 0.2 * (hi - lo))
-    return True
+        votes = [None if v is None else ((mine if v[0] else flip[mine]), v[1]) for v in one]
+        pairs = [v[0] == r["serve_side"] for v, r in zip(votes, rallies) if v and r.get("sure")]
+        views[mine] = {"votes": votes, "agree": sum(pairs) / len(pairs) if len(pairs) >= 6 else None}
+    for k, r in enumerate(rallies):
+        if near and near[k] is not None:
+            r["receive"] = near[k]
+        if far and far[k] is not None:
+            r["receive_far"] = far[k]
+    agree = {m: (None if v["agree"] is None else round(v["agree"], 3)) for m, v in views.items()}
+    if len(views) == 2:
+        ag = {m: v["agree"] for m, v in views.items() if v["agree"] is not None}
+        if ag:
+            best = max(ag.values())
+            for m in list(views):
+                if m in ag and ag[m] < best - VIEW_GAP and ag[m] < VIEW_OK:
+                    views.pop(m)
+    for k, r in enumerate(rallies):
+        votes = {m: v["votes"][k] for m, v in views.items() if v["votes"][k]}
+        if not votes:
+            continue
+        sides = {v[0] for v in votes.values()}
+        if len(sides) == 1:
+            side = sides.pop()
+            sure = all(v[1] for v in votes.values()) or len(votes) == 2
+        else:                                  # 두 영상이 다르다: 수 차이가 크면 비교로, 아니면 더 믿을 만한 영상
+            cn, cf = near[k], far[k]
+            if abs(cf - cn) >= TWO_VIEW_DIFF:
+                side = "near" if cn < cf else "far"
+            else:
+                m = max(votes, key=lambda m: views[m]["agree"] or 0)
+                side = votes[m][0]
+            sure = False
+        r["serve_side"], r["sure"], r["formation"] = side, bool(sure), True
+    return {"near": agree.get("near"), "far": agree.get("far"), "used": sorted(views)}
+
+
+def formation_sides(video_path: str | Path, rallies: list[dict], court, whistles: list[dict] | None = None,
+                    on_progress=None, second: tuple | None = None) -> bool:
+    """코트 모서리를 알면: 서브 직전 코트 뒤쪽의 사람 수로 서브 쪽을 정한다.
+    상대가 서브하면 우리 쪽은 리시브 대형(뒤쪽에 여럿), 우리가 서브하면 서버는 엔드라인 밖이고 나머지는 앞쪽.
+    공 위치보다 훨씬 믿을 만하다(공은 작고, 선심 깃발·관중석 물건을 공으로 볼 때가 있다).
+    second: (반대편 영상, 그 영상의 코트 모서리, 시각 차이) — 그 영상의 가까운 코트 = 경기 영상의 먼 코트. 바꿨으면 True."""
+    prog = (lambda a, b: (lambda r: on_progress(a + (b - a) * r))) if on_progress else (lambda a, b: None)
+    near = formation_counts(video_path, rallies, court, whistles, 0.0, prog(0, 0.5 if second else 1)) if court else None
+    far = None
+    if second:
+        far = formation_counts(second[0], rallies, second[1], whistles, second[2], prog(0.5 if court else 0, 1))
+    if near:
+        for r, h in zip(rallies, near[1]):
+            r["on_court"] = h
+    if far:
+        for r, h in zip(rallies, far[1]):
+            r["on_court_far"] = h
+    got = decide_sides(rallies, near[0] if near else None, far[0] if far else None)
+    return got if got["used"] else None
+
+
+def court_empty(r: dict) -> bool:
+    """서브 무렵 코트가 비었나(작전 타임·세트 사이). 두 코트를 다 봤으면 둘 다 비어야."""
+    vals = [r.get(k) for k in ("on_court", "on_court_far") if r.get(k) is not None]
+    return bool(vals) and all(v <= EMPTY_COURT for v in vals)
 
 
 BOARD_USE = 0.5          # 점수판 판단 확신이 이만큼 넘으면, 애매한 서브 쪽 대신 점수판을 따른다
@@ -480,7 +559,7 @@ def assign_points(R: list[dict], points: list[tuple[float, int, float]]) -> tupl
 
 
 def apply_board_video(video_path, board_path, rallies: list[dict], boxes, sides, whistles, settings: dict,
-                      overrides: dict, on_progress=None) -> dict:
+                      overrides: dict, on_progress=None, sync: tuple | None = None) -> dict:
     """점수판만 찍은 영상으로 득점 순간을 찾아 랠리마다 득점 팀(won)을 정한다. overrides(랠리 아님)도 고친다.
 
     1) 두 영상 소리로 시간 맞추기 2) 점수판 칸이 바뀐 순간들 3) 순간마다 그 직전에 끝난 랠리에 짝짓기:
@@ -490,7 +569,8 @@ def apply_board_video(video_path, board_path, rallies: list[dict], boxes, sides,
     from .board import board_events
 
     info: dict = {"used": False}
-    sync = audio_offset(read_audio(video_path), read_audio(board_path))
+    if sync is None:
+        sync = audio_offset(read_audio(video_path), read_audio(board_path))
     info["sync"] = {"lag": sync[0], "conf": sync[1]} if sync else None
     if not sync or sync[1] < SYNC_MIN:
         info["error"] = "두 영상의 소리로 시간을 맞추지 못했어요. 두 폰 다 소리를 켜고 같은 경기를 찍어 주세요."
@@ -726,7 +806,9 @@ def _serve_doubt(rallies: list[dict]) -> dict[int, float]:
     split = split_formations([r.get("receive") for r in rallies])
     out = {}
     for r in rallies:
-        if split and r.get("receive") is not None:
+        if r.get("receive") is not None and r.get("receive_far") is not None:
+            d = 1.0 - min(1.0, abs(r["receive_far"] - r["receive"]) / (TWO_VIEW_DIFF + 1))    # 양쪽 코트를 다 셌으면 차이로
+        elif split and r.get("receive") is not None:
             lo, hi = split
             cut = lo + 0.3 * (hi - lo)
             d = 1.0 - min(1.0, abs(r["receive"] - cut) / max(0.5 * (hi - lo), 1e-6))
@@ -1219,10 +1301,66 @@ def mark_quiet(rallies: list[dict], whistles: list[dict]) -> dict:
     return out
 
 
+SECOND_WHISTLE_GAP = 1.0   # 두 번째 영상 호루라기가 경기 영상 호루라기와 이만큼 안이면 같은 것
+
+
+def merge_spans(spans: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    """겹치거나 1초 안으로 붙은 구간을 합친다."""
+    out: list[list[float]] = []
+    for a, b in sorted(spans):
+        if out and a <= out[-1][1] + 1.0:
+            out[-1][1] = max(out[-1][1], b)
+        else:
+            out.append([a, b])
+    return [(round(a, 2), round(b, 2)) for a, b in out]
+
+
+def merge_whistles(main: list[dict], extra: list[dict], shift: float) -> int:
+    """두 번째 영상에서 들린 호루라기(경기 영상 시각 = 그 시각 + shift) 중 경기 영상이 놓친 것을 넣는다.
+    두 폰이 코트 양쪽 끝에 있으면 주심 호루라기는 한쪽에서 묻혀도 다른 쪽에서 들린다. 넣은 수."""
+    added = 0
+    for w in extra:
+        t = w["t"] + shift
+        if t < 0 or any(abs(m["t"] - t) <= SECOND_WHISTLE_GAP for m in main):
+            continue
+        main.append({**w, "t": round(t, 2), "second": True})
+        added += 1
+    main.sort(key=lambda w: w["t"])
+    return added
+
+
+def sync_second(video_path, second_path, whistles: list[dict]) -> tuple[dict, dict | None]:
+    """두 번째 영상과 소리로 시간 맞추기 + 그 영상 호루라기 합치기(whistles를 고친다).
+    반환: (결과 화면용 정보, {"lag", "conf"} 또는 맞추지 못했으면 None). 두 번째 시각 = 경기 시각 - lag."""
+    from .audio import audio_offset, find_whistles, read_audio
+
+    info: dict = {"used": False}
+    try:
+        b = read_audio(second_path)
+        sync = audio_offset(read_audio(video_path), b)
+    except Exception:
+        log.exception("second video sync failed")
+        info["error"] = "두 번째 영상을 읽지 못했어요."
+        return info, None
+    if not sync or sync[1] < SYNC_MIN:
+        info["error"] = "두 영상의 소리로 시간을 맞추지 못했어요. 두 폰 다 소리를 켜고 같은 경기를 찍어 주세요."
+        return info, None
+    lag, conf = sync
+    try:
+        extra = find_whistles(b)
+    except Exception:
+        log.exception("second video whistles failed")
+        extra = []
+    info.update(used=True, lag=round(lag, 2), conf=round(conf, 3), whistles_added=merge_whistles(whistles, extra, lag))
+    return info, {"lag": lag, "conf": conf}
+
+
 def analyze_match(video_path: str | Path, out_dir: str | Path, settings: dict, on_progress=None,
                   board_video: str | Path | None = None) -> dict:
     """세트 영상 분석 전체. settings: us·them(팀 이름), our_side(near/far), set_no.
-    board_video: 점수판만 따로 찍은 영상(있으면 settings["board"] 칸은 이 영상 기준)."""
+    board_video: 두 번째 영상(반대편에서 찍은 경기 영상 또는 점수판만 찍은 영상). 소리로 시간을 맞춘 뒤
+    settings["court2"](그 영상의 코트 모서리)가 있으면 그 영상 쪽 코트는 그 영상으로 보고(서브 쪽·세레모니),
+    호루라기도 두 영상 것을 합친다. settings["board_second"]면 settings["board"] 칸은 그 영상 기준."""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1236,15 +1374,24 @@ def analyze_match(video_path: str | Path, out_dir: str | Path, settings: dict, o
     from .audio import whistles_in
 
     whistles = whistles_in(video_path)
+    second = second_info = None
+    if board_video:
+        progress("두 번째 영상과 시간 맞추는 중", 0.705)
+        second_info, second = sync_second(video_path, board_video, whistles)
+    court2 = settings.get("court2") if second else None
     rallies = find_rallies(scan["flights"], whistles=whistles)
     if not rallies:
         raise ValueError("랠리를 찾지 못했습니다. 코트 전체가 보이게 고정해서 찍은 영상인지 확인해 주세요.")
     serve_sides(rallies)
     court = settings.get("court")
-    if court:
+    if court or court2:
         progress("코트 위치로 서브 쪽 확인 중", 0.71)
-        formation_sides(video_path, rallies, court, whistles,
-                        lambda r: progress("코트 위치로 서브 쪽 확인 중", 0.71 + 0.01 * r))
+        views = formation_sides(video_path, rallies, court, whistles,
+                                lambda r: progress("코트 위치로 서브 쪽 확인 중", 0.71 + 0.01 * r),
+                                second=(board_video, court2, second["lag"]) if court2 else None)
+        if court2:
+            second_info["formation"] = sum(1 for r in rallies if r.get("receive_far") is not None)
+            second_info["views"] = views
     referee = None
     if whistles:
         progress("주심 팔 신호로 서브 팀 확인 중", 0.72)
@@ -1263,16 +1410,21 @@ def analyze_match(video_path: str | Path, out_dir: str | Path, settings: dict, o
         camera = None
     if camera and camera["moving"]:
         for r in rallies:                      # 카메라가 움직이면 서브 공 위치로 정한 서브 쪽은 믿기 어렵다
-            if r.get("receive") is None and not r.get("ref"):
+            if not r.get("formation") and not r.get("ref"):
                 r["sure"] = False
     huddles = []
-    if court:
-        progress("선수들 세레모니로 랠리 끝 확인 중", 0.756)
-        try:
-            huddles = huddle_dips(huddle_scan(video_path, court,
-                                              lambda r: progress("선수들 세레모니로 랠리 끝 확인 중", 0.756 + 0.004 * r)))
+    views = ([(video_path, court, 0.0)] if court else []) + ([(board_video, court2, second["lag"])] if court2 else [])
+    for k, (path, corners, shift) in enumerate(views):
+        progress("선수들 세레모니로 랠리 끝 확인 중", 0.756 + 0.004 * k / len(views))
+        try:                                   # 두 번째 영상은 반대편 코트(그 영상의 가까운 코트) 세레모니
+            found = huddle_dips(huddle_scan(path, corners, lambda r: progress(
+                "선수들 세레모니로 랠리 끝 확인 중", 0.756 + 0.004 * (k + r) / len(views))))
+            huddles += [(a + shift, b + shift) for a, b in found]
+            if k and second_info is not None:
+                second_info["huddles"] = len(found)
         except Exception:
             log.exception("huddle scan failed")
+    huddles = merge_spans(huddles)
     progress("랠리 장면 저장 중", 0.76)
     save_thumbs(video_path, rallies, out_dir)
     quiet = mark_quiet(rallies, whistles)
@@ -1280,15 +1432,16 @@ def analyze_match(video_path: str | Path, out_dir: str | Path, settings: dict, o
     for r in rallies:                          # 코트가 비어 있던 '랠리': 작전 타임·세트 사이 공 놀이
         # 서브·끝 호루라기를 다 듣고 공이 여러 번 오갔으면 진짜 랠리(교체 직후라 서브 무렵 코트가 비어 보였을 뿐)
         real = r["heard"]["serve"] and r["heard"]["end"] and r["flights"] >= 8
-        if r.get("on_court") is not None and r["on_court"] <= EMPTY_COURT and not real:
+        if court_empty(r) and not real:
             r["quiet"] = True
             quiet[str(r["id"])] = "skip"
     board = board_info = None
-    if settings.get("board") and board_video:
+    if settings.get("board") and board_video and settings.get("board_second", True):
         progress("점수판 영상 읽는 중", 0.77)
         try:
             board_info = apply_board_video(video_path, board_video, rallies, settings["board"], settings.get("board_sides"),
-                                           whistles, settings, quiet, lambda r: progress("점수판 영상 읽는 중", 0.77 + 0.01 * r))
+                                           whistles, settings, quiet, lambda r: progress("점수판 영상 읽는 중", 0.77 + 0.01 * r),
+                                           sync=(second["lag"], second["conf"]) if second else None)
         except Exception:
             log.exception("board video failed")
             board_info = {"used": False, "error": "점수판 영상을 읽다가 문제가 생겼어요."}
@@ -1303,9 +1456,11 @@ def analyze_match(video_path: str | Path, out_dir: str | Path, settings: dict, o
         "settings": {"us": settings.get("us") or "우리팀", "them": settings.get("them") or "상대팀",
                      "our_side": settings.get("our_side") or "near", "set_no": settings.get("set_no"),
                      "sets_total": settings.get("sets_total")} | ({"court": court} if court else {})
-                    | ({"board": settings["board"], "board_sides": settings.get("board_sides")} if settings.get("board") else {}),
+                    | ({"board": settings["board"], "board_sides": settings.get("board_sides")} if settings.get("board") else {})
+                    | ({"court2": court2} if court2 else {}),
         "board": board,
         "board_video": board_info,
+        "second": second_info,
         "camera": camera,
         "duration": scan["duration"],
         "size": scan["size"],
@@ -1320,6 +1475,7 @@ def analyze_match(video_path: str | Path, out_dir: str | Path, settings: dict, o
                     | {k: True for k in ("huddle", "huddle_skip") if r.get(k)}
                     | {k: r[k] for k in ("won", "won_cell", "board_t", "board_none", "board_revived", "board_set") if k in r}
                     | ({"receive": r["receive"], "on_court": r.get("on_court")} if r.get("receive") is not None else {})
+                    | {k: r[k] for k in ("receive_far", "on_court_far") if r.get(k) is not None}
                     | {k: r[k] for k in ("board", "by_board", "board_disagree") if k in r}
                     | ({"no_game": r["no_game"]} if r.get("no_game") is not None else {})
                     for r in rallies],
