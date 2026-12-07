@@ -126,6 +126,12 @@ def ankle_lift(seq: PoseSequence) -> np.ndarray:
     return local_lift(ankle_y, int(0.6 * seq.fps)) / body_scale(seq)
 
 
+def hip_lift(seq: PoseSequence) -> np.ndarray:
+    """프레임별 엉덩이가 뜬 정도(앞뒤 기준, 몸통 길이 비율). 점프 때 발보다 조금 크게 움직여 0.8을 곱한다."""
+    hip_y = (seq.joint("l_hip")[:, 1] + seq.joint("r_hip")[:, 1]) / 2
+    return 0.8 * local_lift(hip_y, int(0.6 * seq.fps)) / body_scale(seq)
+
+
 def camera_view(seq: PoseSequence, frames: slice | None = None) -> str:
     """어깨 폭/몸통 길이로 촬영 방향 추정. 측면이면 두 어깨가 겹쳐 작게 보인다."""
     sel = frames or slice(None)
@@ -143,6 +149,12 @@ def find_phases(seq: PoseSequence) -> tuple[Phases, str, list[str]]:
     warnings: list[str] = []
     n, fps = len(seq), seq.fps
     lift = ankle_lift(seq)
+    if lift.max() <= 0.10:
+        # 발로는 점프가 안 보임(겹친 선수 다리가 붙었거나 발이 가려짐) → 엉덩이 높이로 찾는다
+        hip = hip_lift(seq)
+        if hip.max() > 0.15:
+            lift = hip
+            warnings.append("발이 잘 보이지 않아 엉덩이 높이로 점프 순간을 찾았습니다.")
     ph = Phases()
     ph.peak = int(np.argmax(lift))
 

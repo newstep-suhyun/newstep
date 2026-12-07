@@ -510,14 +510,20 @@ def jump_score(pts: np.ndarray, fps: float) -> tuple[float, int]:
 
 
 def lift_series(pts: np.ndarray, fps: float) -> np.ndarray:
-    """프레임별 발이 뜬 정도(몸통 길이 비율). 점프마다 봉우리가 생긴다."""
+    """프레임별 몸이 뜬 정도(몸통 길이 비율). 점프마다 봉우리가 생긴다.
+
+    발 높이와 엉덩이 높이 중 큰 쪽. 네트 앞에서 다른 선수와 겹치면 자세 인식기가 옆 선수(서 있는) 다리를
+    붙여 발이 안 뜬 것처럼 나오는데, 엉덩이는 그 선수 것이라 점프가 그대로 보인다. 그러지 않으면
+    점프 대신 도움닫기 발걸음을 점프로 잡아, 분석 구간이 점프 전에서 끝나 버린다.
+    엉덩이는 점프 때 발보다 조금 더 크게 움직여서 0.8을 곱해 발 기준과 비슷하게 맞춘다."""
     from .geometry import local_lift, rolling_median
 
     ankle_y = np.maximum(pts[:, LM["l_ankle"], 1], pts[:, LM["r_ankle"], 1])
     sh = (pts[:, LM["l_shoulder"]] + pts[:, LM["r_shoulder"]]) / 2
     hip = (pts[:, LM["l_hip"]] + pts[:, LM["r_hip"]]) / 2
-    torso = rolling_median(np.linalg.norm(sh - hip, axis=1), int(fps * 0.5))
-    lift = local_lift(ankle_y, int(0.6 * fps)) / np.maximum(torso, 1.0)
+    torso = np.maximum(rolling_median(np.linalg.norm(sh - hip, axis=1), int(fps * 0.5)), 1.0)
+    k = int(0.6 * fps)
+    lift = np.maximum(local_lift(ankle_y, k), 0.8 * local_lift(hip[:, 1], k)) / torso
     # 1~2프레임짜리 튐 제거: 3프레임 최솟값
     return np.array([lift[max(0, i - 1):i + 2].min() for i in range(len(lift))])
 

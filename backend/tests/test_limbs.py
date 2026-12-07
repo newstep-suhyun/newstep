@@ -82,3 +82,19 @@ def test_left_right_names_kept_steady_between_frames():
     vis = np.ones((n, 33))
     _steady_sides(flipped, vis, np.ones(n, dtype=bool))
     assert np.allclose(flipped, pts)
+
+
+def test_jump_found_from_hips_when_legs_are_stolen():
+    """네트 앞에서 옆 선수 다리가 붙어 발이 안 뜬 것처럼 보여도, 엉덩이가 뜨면 그 순간을 점프로 잡는다."""
+    from volleycoach.pose import jump_score
+
+    fps, n = 30, 90
+    pts = np.stack([body(100, 100) for _ in range(n)])
+    for i in range(10, 30, 6):                       # 도움닫기: 발걸음마다 발이 살짝 뜸
+        pts[i:i + 2, [LM["l_ankle"], LM["r_ankle"]], 1] -= 6
+    up = 40 * np.sin(np.linspace(0, np.pi, 16))      # 점프: 몸은 뜨는데 발목은 서 있는 옆 선수 것
+    for k, i in enumerate(range(60, 76)):
+        for name in ("nose", "l_shoulder", "r_shoulder", "l_elbow", "r_elbow", "l_wrist", "r_wrist", "l_hip", "r_hip"):
+            pts[i, LM[name], 1] -= up[k]
+    jump, peak = jump_score(pts, fps)
+    assert 64 <= peak <= 72 and jump > 0.5
