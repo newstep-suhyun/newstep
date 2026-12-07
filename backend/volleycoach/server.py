@@ -44,6 +44,7 @@ ALLOWED_EXT = {".mp4", ".mov", ".m4v", ".webm", ".avi", ".3gp", ".mkv"}
 JOB_ID = re.compile(r"^[0-9a-f]{32}$")
 IMAGE_NAME = re.compile(r"^[a-z]+(_[a-z0-9]+)*\.jpg$")
 MEDIA_NAME = re.compile(r"^[a-z]+\.mp4$")
+SOURCE_NAME = "source.mp4"      # 원본 영상을 가리키는 이름(파일은 input.*)
 SHARE_TOKEN = re.compile(r"^[A-Za-z0-9_-]{20,40}$")
 KEEP_JOBS = 50          # 오래된 분석 결과는 이 개수만 남기고 삭제
 CHUNK_MAX = 10 * 1024 * 1024   # 나눠 올리기 한 조각 최대 크기 (Cloud Run 요청 한도 32MB 아래)
@@ -904,6 +905,8 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
                 body["match"] = res
                 body["persistent"] = bool(jobs.archive)
                 body["can_rerender"] = next(jobs.dir(job_id).glob("input.*"), None) is not None
+                if body["can_rerender"]:
+                    body["source_url"] = media_link(job_id, SOURCE_NAME)
                 hl = (res.get("highlight") or {}).get("file") or "highlight.mp4"
                 if res.get("highlight") and not any(
                         (d / hl).exists() for d in (jobs.result_dir(job_id), jobs.archive / job_id if jobs.archive else None) if d):
@@ -1006,7 +1009,11 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
         if not MEDIA_NAME.match(name):
             raise HTTPException(404)
         path = jobs.result_dir(job_id) / name
-        if not path.exists() and jobs.archive:          # 큰 영상은 보관 폴더에만 있다
+        if name == SOURCE_NAME:                          # 경기 원본(줄인 것): 랠리 사이 심판 신호까지 확인용
+            path = next(jobs.dir(job_id).glob("input.*"), None)
+            if path is None:
+                raise HTTPException(404, "원본 영상이 서버에 남아 있지 않아요.")
+        elif not path.exists() and jobs.archive:          # 큰 영상은 보관 폴더에만 있다
             path = jobs.archive / job_id / name
         if not path.exists() or path.stat().st_size == 0:
             log.warning("media missing: job=%s name=%s local=%s archive=%s", job_id, name,
@@ -1194,6 +1201,8 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
 
     @app.get("/api/shared/{token}/media/{name}")
     def shared_media(request: Request, token: str, name: str, v: str = ""):
+        if name == SOURCE_NAME:                  # 공유 링크로는 경기 원본 전체를 보여 주지 않는다
+            raise HTTPException(404)
         return media_file(shared_job(token), name, v=v, rng=request.headers.get("range"))
 
     @app.exception_handler(HTTPException)

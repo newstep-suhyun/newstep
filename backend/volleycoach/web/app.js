@@ -2441,6 +2441,11 @@ function renderMatch(id, body) {
     } }, "↻ 다시 불러오기"));
   const pDiag = el("p", { class: "muted small diag" });
   pv.addEventListener("error", async () => {
+    if (pv.dataset.mode === "source") {           // 원본을 못 받으면 모음 영상 끝부분으로 확인
+      srcUrl = null; pv.dataset.mode = "";
+      if (player.rid != null) playRally(player.rid, player.loopFrom != null);
+      return;
+    }
     if (body.highlight_url && !pv.dataset.fallback) {      // 직접 주소가 안 되면 한 번은 앱 주소로
       pv.dataset.fallback = "1";
       pv.src = `${hlPath}?v=${Date.now()}`;
@@ -2472,6 +2477,22 @@ function renderMatch(id, body) {
     } catch (e) { if (e.name !== "AbortError") info.push(`요청 실패: ${e.message}`); }
     pDiag.textContent = info.join(" | ");
   });
+  // 확인 모드에서는 원본 영상으로 랠리 끝 ~ 다음 랠리 서브 전까지 보여 준다(심판 신호·판정 번복까지)
+  let srcUrl = m.highlight ? body.source_url || null : null;
+  const useSrc = (on) => {
+    const want = on && srcUrl ? "source" : "";
+    if ((pv.dataset.mode || "") === want) return false;
+    pv.dataset.mode = want;
+    pv.src = want ? srcUrl : (pv.dataset.fallback ? `${hlPath}?v=${Date.now()}` : hlSrc);
+    return true;
+  };
+  const afterWindow = (rid) => {                 // 원본 시각: 랠리 끝 5.5초 전 ~ 다음 랠리 시작 직후(최대 30초)
+    const i = rallies.findIndex((r) => r.id === rid), r = rallies[i], nx = rallies[i + 1];
+    const a = Math.max(r.start, r.end - 5.5);
+    let b = nx ? nx.start + 1 : r.end + 15;
+    b = Math.min(b, r.end + 30, m.duration || 1e9);
+    return { a, b: Math.max(b, r.end + 3) };
+  };
   const pInfo = el("div", { class: "pinfo" });
   const player = el("dialog", { class: "rally-player" },
     el("form", { method: "dialog" }, el("button", { class: "close", "aria-label": "닫기" }, "✕")), pv, pErr, pDiag, pInfo);
@@ -2501,7 +2522,7 @@ function renderMatch(id, body) {
     const fitV = fitChanged(rid) ? settings.fit.changed[rid] : null;
     pInfo.replaceChildren(...[
       review ? el("p", { class: "review-head" }, el("b", {}, `🔎 확인 ${i + 1} / ${ids.length}`),
-        player.loopFrom != null ? " · 랠리 끝 몇 초를 반복해서 보여 줘요" : " · 랠리 전체") : null,
+        player.loopFrom != null ? (pv.dataset.mode === "source" ? " · 랠리 끝 ~ 다음 서브 전까지(심판 신호 포함) 반복해요" : " · 랠리 끝 몇 초를 반복해서 보여 줘요") : " · 랠리 전체") : null,
       review && fitV ? el("p", { class: "note-warn small" }, fitV === "skip"
         ? "실제 점수에 맞추려고 '랠리 아님'으로 뺐어요. 진짜 랠리였나요?"
         : `실제 점수에 맞추려고 ${fitV === "us" ? n.us : n.them} 득점으로 바꿨어요. 맞나요?`) : null,
@@ -2539,12 +2560,16 @@ function renderMatch(id, body) {
     const c = clipOf(rid);
     if (!c) return;
     player.rid = rid;
-    // 확인 모드: 득점은 랠리 끝에 정해지니 끝 5초쯤만 반복(공이 떨어지는 장면)
-    player.loopFrom = tail ? Math.max(c.t0, c.t1 - 5.5) : null;
+    // 확인 모드: 득점은 랠리 끝에 정해지니 끝부분만 반복. 원본이 있으면 다음 서브 전까지(심판 신호·번복 확인)
+    const changed = useSrc(tail);
+    let t0 = c.t0, t1 = c.t1;
+    if (tail && pv.dataset.mode === "source") ({ a: t0, b: t1 } = afterWindow(rid));
+    else if (tail) t0 = Math.max(c.t0, c.t1 - 5.5);
+    player.loopFrom = tail ? t0 : null;
     paintPlayer();
     if (!player.open) player.showModal();
-    const go = () => { pv.currentTime = player.loopFrom ?? c.t0; player.stopAt = c.t1; pv.play().catch(() => {}); };
-    if (pv.readyState >= 1) go(); else { pv.preload = "auto"; pv.addEventListener("loadedmetadata", go, { once: true }); pv.load(); }
+    const go = () => { pv.currentTime = t0; player.stopAt = t1; pv.play().catch(() => {}); };
+    if (pv.readyState >= 1 && !changed) go(); else { pv.preload = "auto"; pv.addEventListener("loadedmetadata", go, { once: true }); pv.load(); }
   };
   app.append(player);
 

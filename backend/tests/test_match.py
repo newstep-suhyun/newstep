@@ -127,6 +127,10 @@ def test_match_upload_score_fix_and_download(tmp_path, monkeypatch):
     assert r.status_code == 200 and r.content == b"mp4" * 100
     assert "attachment" in r.headers["content-disposition"] and "1%EC%84%B8%ED%8A%B8" in r.headers["content-disposition"]
     assert c.get(f"/api/jobs/{up}/images/rally_0.jpg").status_code == 200
+    # 확인용 원본 영상: 구간 요청으로 받는다
+    assert "source.mp4" in b["source_url"]
+    r = c.get(f"/api/jobs/{up}/media/source.mp4", headers={"Range": "bytes=0-9"})
+    assert r.status_code == 206 and r.content == data[:10]
     saved = json.loads((tmp_path / "a" / up / "report.json").read_text("utf-8"))
     assert saved["kind"] == "match"
 
