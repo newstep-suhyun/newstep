@@ -204,7 +204,7 @@ def find_rallies(flights: list[dict], gap: float = RALLY_GAP, whistles: list[dic
     keep = []
     for k, r in enumerate(rallies):
         nxt = rallies[k + 1] if k + 1 < len(rallies) else None
-        if nxt and r["end"] - r["start"] < 2.0 and r["flights"] <= 2 and nxt["start"] - r["end"] < 8.0:
+        if nxt and r["end"] - r["start"] < PRESERVE_SEC and r["flights"] <= 3 and nxt["start"] - r["end"] < 8.0:
             if not r["heard"]["serve"]:
                 continue
             # 서브 호루라기 직후 서버에게 공 건네기·튀기기: 다음 랠리가 같은 호루라기로 시작(사이에 호루라기 없음)
@@ -946,6 +946,9 @@ def render_highlight(video_path: str | Path, rallies: list[dict], scored: list[d
 
 # ---------------------------------------------------------------- 전체
 
+BETWEEN_TOUCH = 1.0      # 앞 랠리 끝과 이만큼(초) 안에 붙어 시작하면 '득점 뒤 공 주고받기'일 수 있다
+BETWEEN_MAX_SEC = 10.0
+PRESERVE_SEC = 2.5       # 서브 호루라기 직후 이보다 짧은 비행(3번 이하)은 서버에게 공 건네기
 QUIET_KEEP_FLIGHTS = 10   # 서브 호루라기를 못 들었어도 공이 이만큼 넘게 오가고
 QUIET_KEEP_SEC = 8.0      # 이만큼 넘게 이어지고
 QUIET_KEEP_GAP = 25.0     # 앞 랠리가 끝나고 이만큼 안에 시작했으면 랠리로 남긴다(작전 타임·교체 중 공 놀이는 더 오래 쉰 뒤)
@@ -959,10 +962,20 @@ def mark_quiet(rallies: list[dict], whistles: list[dict]) -> dict:
     지우지는 않아서, 진짜 랠리면 사용자가 '랠리 아님'을 한 번 더 눌러 되살릴 수 있다."""
     if sum(1 for w in whistles if w["kind"] == "serve") < 3:
         return {}
+    serves = [w["t"] for w in whistles if w["kind"] == "serve"]
     out = {}
     prev_end = None
-    for r in rallies:
-        if not r["heard"]["serve"]:
+    for k, r in enumerate(rallies):
+        prev = rallies[k - 1] if k else None
+        nxt = rallies[k + 1] if k + 1 < len(rallies) else None
+        if prev and nxt and r["start"] - prev["end"] <= BETWEEN_TOUCH and not prev["heard"]["end"] \
+                and r["end"] - r["start"] <= BETWEEN_MAX_SEC and nxt["start"] - r["end"] > 1.5 \
+                and any(r["end"] - 0.5 <= w <= nxt["start"] for w in serves):
+            # 앞 랠리에 바로 붙어 시작했고, 끝나자마자 서브 호루라기가 또 울렸다: 길게 분 '랠리 끝' 호루라기를
+            # 서브 허락으로 잘못 들어 생긴 조각(득점 뒤 공 주고받기). 진짜 서브는 그다음 호루라기 뒤
+            r["quiet"] = r["between"] = True
+            out[str(r["id"])] = "skip"
+        elif not r["heard"]["serve"]:
             gap = r["start"] - prev_end if prev_end is not None else 1e9
             if r["flights"] >= QUIET_KEEP_FLIGHTS and r["end"] - r["start"] >= QUIET_KEEP_SEC and gap <= QUIET_KEEP_GAP:
                 # 길고 공이 여러 번 오간 랠리가 앞 랠리 바로 뒤에 이어졌다: 호루라기를 못 들었을 뿐인 진짜 랠리로 본다
@@ -1022,7 +1035,9 @@ def analyze_match(video_path: str | Path, out_dir: str | Path, settings: dict, o
     save_thumbs(video_path, rallies, out_dir)
     quiet = mark_quiet(rallies, whistles)
     for r in rallies:                          # 코트가 비어 있던 '랠리': 작전 타임·세트 사이 공 놀이
-        if r.get("on_court") is not None and r["on_court"] <= EMPTY_COURT:
+        # 서브·끝 호루라기를 다 듣고 공이 여러 번 오갔으면 진짜 랠리(교체 직후라 서브 무렵 코트가 비어 보였을 뿐)
+        real = r["heard"]["serve"] and r["heard"]["end"] and r["flights"] >= 8
+        if r.get("on_court") is not None and r["on_court"] <= EMPTY_COURT and not real:
             r["quiet"] = True
             quiet[str(r["id"])] = "skip"
     board = None
@@ -1048,6 +1063,7 @@ def analyze_match(video_path: str | Path, out_dir: str | Path, settings: dict, o
                     {"serve_x": r["serve"]["x0"], "serve_y": r["serve"]["y0"]} | ({"ref": r["ref"]} if "ref" in r else {})
                     | ({"quiet": True} if r.get("quiet") else {})
                     | ({"no_whistle": True} if r.get("no_whistle") else {})
+                    | ({"between": True} if r.get("between") else {})
                     | ({"receive": r["receive"], "on_court": r.get("on_court")} if r.get("receive") is not None else {})
                     | {k: r[k] for k in ("board", "by_board", "board_disagree") if k in r}
                     | ({"no_game": r["no_game"]} if r.get("no_game") is not None else {})

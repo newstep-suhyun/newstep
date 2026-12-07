@@ -817,6 +817,22 @@ def test_mark_quiet_keeps_long_rally_without_whistle():
     assert R[1].get("no_whistle") and not R[1].get("quiet")
 
 
+def test_mark_quiet_skips_ball_play_after_long_end_whistle():
+    """길게 분 '랠리 끝' 호루라기를 서브로 잘못 들으면 득점 뒤 공 주고받기가 랠리처럼 붙는다: 뺀다."""
+    from volleycoach.match import mark_quiet
+    wh = [{"t": t, "kind": "serve"} for t in (0, 15.2, 18.5, 40, 60)]
+    R = [{"id": 0, "start": 5, "end": 15.2, "flights": 12, "heard": {"serve": True, "end": False}},
+         {"id": 1, "start": 15.3, "end": 16.5, "flights": 2, "heard": {"serve": True, "end": False}},   # 공 주고받기
+         {"id": 2, "start": 22, "end": 30, "flights": 10, "heard": {"serve": True, "end": True}},
+         {"id": 3, "start": 44, "end": 50, "flights": 8, "heard": {"serve": True, "end": False}},
+         {"id": 4, "start": 50.5, "end": 54, "flights": 6, "heard": {"serve": True, "end": False}},     # 진짜 랠리: 뒤에 바로 이어짐
+         {"id": 5, "start": 54.3, "end": 58, "flights": 6, "heard": {"serve": True, "end": False}},
+         {"id": 6, "start": 62, "end": 70, "flights": 9, "heard": {"serve": True, "end": True}}]
+    out = mark_quiet(R, wh)
+    assert out == {"1": "skip", "5": "skip"}
+    assert R[1].get("between") and not R[4].get("between")
+
+
 def test_camera_check_static_and_moving(tmp_path):
     import cv2
     from volleycoach.camera import camera_check

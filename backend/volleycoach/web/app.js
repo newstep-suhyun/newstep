@@ -2784,6 +2784,7 @@ function renderMatch(id, body) {
                 : r.ref && !r.ref.agree && !ov ? el("span", { class: "flag" }, "주심 신호로 서브 쪽 고침 · 확인 필요")
                 : r.sure === false && !ov ? el("span", { class: "flag" }, "확인 필요") : null),
             r.no_game != null && !ov ? el("div", { class: "muted small" }, `🧑‍⚖️ 랠리 뒤 ${clock(r.no_game)}에 주심이 두 팔을 앞으로 내밀었어요. 노게임(재경기)이었다면 '랠리 아님'을 눌러 주세요(공을 받은 것일 수도 있어요).`) : null,
+            skip && r.between ? el("div", { class: "muted small" }, "앞 랠리가 끝난 뒤 공을 주고받는 장면으로 보여 랠리 아님으로 뺐어요. 영상을 보고 진짜 랠리면 '랠리 아님'을 한 번 더 눌러 주세요.") :
             skip && r.quiet ? el("div", { class: "muted small" }, "서브 호루라기가 안 들려 랠리 아님으로 뺐어요(공 주고받기·심판 합의 중일 때가 많아요). 진짜 랠리면 '랠리 아님'을 한 번 더 눌러 주세요.") : null,
             skip ? null : el("div", { class: "muted small" },
               `서브 ${s?.server === "us" ? n.us : n.them}`, s?.winner ? ` → ${s.after[0]}:${s.after[1]}` : " → 득점 팀 모름",
