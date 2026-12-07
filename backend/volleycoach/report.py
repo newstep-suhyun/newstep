@@ -428,8 +428,28 @@ def _candidate(saved: dict, choice: int, chosen_by_user: bool):
     return cands[choice], prefix
 
 
+def _fix_limbs(seq, frames, hi, progress):
+    """겹친 다른 선수에게서 온 팔다리를 바로잡는다(limbs.py). 실패하면 원래 자세 그대로."""
+    try:
+        from .limbs import fix_limbs
+
+        def frame_at(i):
+            f = seq.offset + i
+            if hi is not None:
+                return hi.get(f), hi.scale
+            if frames is None or f >= len(frames) or frames[f] is None:
+                return None
+            return frames[f], frames[f].shape[1] / seq.width
+        return fix_limbs(seq, frame_at, on_progress=lambda r: progress("겹친 선수 팔다리 확인 중", 0.945 + 0.005 * r))
+    except Exception:
+        import traceback
+        traceback.print_exc()
+        return seq, None
+
+
 def _finish_report(seq, frames, truncated: bool, out_dir: Path, progress, precise: bool = False,
                    skill: str = DEFAULT, world=None, hi=None, extra=None) -> dict:
+    seq, limb_info = _fix_limbs(seq, frames, hi, progress)
     progress("동작 분석 중", 0.95)
     analysis = analyze_any_view(seq, skill, frames, precise,
                                 lambda r: progress("3D 자세 계산 중", 0.95 + 0.01 * r), world=world)
@@ -445,6 +465,7 @@ def _finish_report(seq, frames, truncated: bool, out_dir: Path, progress, precis
     report["precise"] = precise
     report["wide"] = hi is not None
     report["skill_name"] = skill_name(analysis.skill, analysis.kind)
+    report["limbs"] = limb_info
     report["reps"] = _rep_summary([(analysis, seq, True)] + [(a, s, False) for a, s in extra or []])
     try:                       # 고른 기술과 동작이 달라 보이면 결과 화면에서 안내
         from .skill_guess import guess_sequence

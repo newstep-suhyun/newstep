@@ -72,6 +72,11 @@ def _zoom_box(seq: PoseSequence, i: int, w: int, h: int) -> tuple[int, int, int,
     return x0, y0, int(x0 + cw), int(y0 + ch)
 
 
+def shown(seq: PoseSequence, i: int, name: str) -> bool:
+    """i번째 장면에서 이 관절을 그려도 되나(겹친 선수에게서 온 것으로 보여 숨긴 관절이 아니면)."""
+    return seq.hidden is None or not seq.hidden[i, LM[name]]
+
+
 def draw_frame(frame: np.ndarray, seq: PoseSequence, i: int, analysis: SpikeAnalysis, title: str) -> np.ndarray:
     fh, fw = frame.shape[:2]
     x0, y0, x1, y1 = _zoom_box(seq, i, fw, fh)
@@ -85,10 +90,12 @@ def draw_frame(frame: np.ndarray, seq: PoseSequence, i: int, analysis: SpikeAnal
     p = analysis.hitting_arm[0]
     hit_bones = highlight_bones(analysis)
     for a, b in SKELETON:
+        if not (shown(seq, i, a) and shown(seq, i, b)):
+            continue
         hit = (a, b) in hit_bones
         cv2.line(img, P(a), P(b), (0, 220, 255) if hit else (255, 255, 255), 5 if hit else 3, cv2.LINE_AA)
     for name in LM:
-        if name != "nose":
+        if name != "nose" and shown(seq, i, name):
             cv2.circle(img, P(name), 4, (40, 40, 40), -1, cv2.LINE_AA)
 
     # 이 프레임에 해당하는 지표 표시
@@ -98,9 +105,9 @@ def draw_frame(frame: np.ndarray, seq: PoseSequence, i: int, analysis: SpikeAnal
         if m.frame != i or m.value is None:
             continue
         color = COLORS[m.status]
-        if m.key in METRIC_DRAW:
-            joint, short = METRIC_DRAW[m.key]
-            jname = f"{p}_{joint}" if joint in ("elbow", "shoulder") else f"{p}_knee"
+        joint, short = METRIC_DRAW.get(m.key, ("", ""))
+        jname = f"{p}_{joint}" if joint in ("elbow", "shoulder") else f"{p}_knee"
+        if m.key in METRIC_DRAW and shown(seq, i, jname):
             cx, cy = P(jname)
             cv2.circle(img, (cx, cy), 14, color, 3, cv2.LINE_AA)
             unit = "deg" if "°" in m.unit else ""
@@ -260,10 +267,12 @@ def save_motion_video(clip: list[np.ndarray], seq: PoseSequence, analysis: Spike
                 return int((x - x0) * scale), int((y - y0) * scale)
 
             for a, b in SKELETON:
+                if not (shown(seq, i, a) and shown(seq, i, b)):
+                    continue        # 겹친 다른 선수 것으로 보이는 관절은 그리지 않는다
                 h_ = (a, b) in hit
                 cv2.line(img, P(a), P(b), (0, 220, 255) if h_ else (255, 255, 255), 4 if h_ else 2, cv2.LINE_AA)
             for k in LM:
-                if k != "nose":
+                if k != "nose" and shown(seq, i, k):
                     cv2.circle(img, P(k), 3, (40, 40, 40), -1, cv2.LINE_AA)
             writer.send(np.ascontiguousarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB)))
     finally:

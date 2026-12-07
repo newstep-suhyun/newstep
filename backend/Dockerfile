@@ -18,6 +18,9 @@ COPY volleycoach ./volleycoach
 # 자세 인식 모델을 이미지에 미리 넣어 첫 실행을 빠르게
 RUN python -c "from volleycoach.pose import ensure_model; from volleycoach.wide import ensure_detector; ensure_model(); ensure_model(variant='heavy'); ensure_detector(); from volleycoach.jersey import _recognizer; assert _recognizer()"
 
+# 겹친 선수 팔다리 바로잡기용 여러 사람 자세 모델(RTMO). 못 받아도 빌드는 계속(그 기능만 꺼짐)
+RUN python -c "from volleycoach.limbs import ensure_rtmo; print('RTMO 모델:', ensure_rtmo())"
+
 ENV PYTHONUNBUFFERED=1 \
     VOLLEYCOACH_DATA_DIR=/tmp/volleycoach \
     PORT=8080

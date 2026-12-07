@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import cv2
@@ -58,6 +58,8 @@ class PoseSequence:
     offset: int = 0      # 원본 영상에서 이 구간이 시작하는 프레임
     note: str = ""       # 선수 선택 관련 설명
     ball_contacts: tuple = ()   # 공 추적으로 찾은, 공이 손에 맞은 프레임들(이 구간 기준)
+    raw: np.ndarray | None = field(default=None, repr=False, compare=False)     # 부드럽게 하기 전 좌표
+    hidden: np.ndarray | None = field(default=None, repr=False, compare=False)  # (프레임, 33) 그리지 않을 관절
 
     def __len__(self) -> int:
         return len(self.points)
@@ -439,7 +441,40 @@ def _track_arrays(track: dict, start: int, end: int):
         if start <= f <= end:
             pts[f - start], vis[f - start], det[f - start] = p, v, True
     det = _drop_glitches(pts, det)
+    _steady_sides(pts, vis, det)
     return _interpolate_missing(pts, det), vis, det
+
+
+# 좌우 짝(MediaPipe 번호): 팔(어깨~손가락), 다리(엉덩이~발끝)
+SIDE_GROUPS = [[(11, 12), (13, 14), (15, 16), (17, 18), (19, 20), (21, 22)],
+               [(23, 24), (25, 26), (27, 28), (29, 30), (31, 32)]]
+
+
+def _steady_sides(pts: np.ndarray, vis: np.ndarray, det: np.ndarray, max_gap: int = 5) -> None:
+    """왼쪽·오른쪽 이름이 장면마다 뒤바뀌는 것을 바로잡는다(제자리 수정).
+
+    뒤에서 찍은 영상 등에서 자세 인식기가 왼발·오른발 이름을 장면마다 바꿔 붙이곤 한다.
+    그대로 시간축으로 부드럽게 하면 두 다리 평균이 되어, 벌린 다리가 가운데 한 줄로 겹쳐 그려진다.
+    팔·다리 묶음마다 바로 앞 장면과 비교해 바꿔 붙인 쪽이 훨씬 가까우면 이름을 맞바꾼다.
+    두 쪽이 거의 겹쳐 있을 때(서로 교차하는 순간)는 건드리지 않는다."""
+    idx = np.flatnonzero(det)
+    for group in SIDE_GROUPS:
+        prev = None
+        for i in idx:
+            if prev is not None and i - prev <= max_gap:
+                sh = (pts[i, 11] + pts[i, 12]) / 2
+                hp = (pts[i, 23] + pts[i, 24]) / 2
+                T = max(float(np.linalg.norm(sh - hp)), 1.0)
+                same = sum(np.linalg.norm(pts[i, a] - pts[prev, a]) + np.linalg.norm(pts[i, b] - pts[prev, b])
+                           for a, b in group)
+                cross = sum(np.linalg.norm(pts[i, a] - pts[prev, b]) + np.linalg.norm(pts[i, b] - pts[prev, a])
+                            for a, b in group)
+                apart = np.mean([np.linalg.norm(pts[i, a] - pts[i, b]) for a, b in group[:3]])
+                if cross < 0.6 * same and apart > 0.25 * T:
+                    for a, b in group:
+                        pts[i, [a, b]] = pts[i, [b, a]]
+                        vis[i, [a, b]] = vis[i, [b, a]]
+            prev = i
 
 
 def _drop_glitches(pts: np.ndarray, det: np.ndarray, win: int = 7) -> np.ndarray:
@@ -795,7 +830,7 @@ def sequence_for(cand: dict, fps: float, width: int, height: int, prefix: str = 
     if cand["jump"] < 0.15 and skill in ("spike", "block"):
         note = (note + " 뚜렷한 점프를 찾지 못했습니다.").strip()
     return PoseSequence(points=smooth(pts), visibility=vis, detected=det, fps=fps,
-                        width=width, height=height, offset=start, note=note)
+                        width=width, height=height, offset=start, note=note, raw=pts)
 
 
 def select_spiker(detections, fps: float, width: int, height: int) -> PoseSequence:

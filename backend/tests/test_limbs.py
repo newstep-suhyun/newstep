@@ -1,0 +1,84 @@
+"""겹친 선수 팔다리 바로잡기(limbs.py)와 좌우 이름 맞추기(pose._steady_sides)."""
+import numpy as np
+
+from volleycoach.limbs import COCO, check_frame, fix_limbs
+from volleycoach.pose import LM, PoseSequence, _steady_sides
+
+
+def body(x: float, y: float = 100.0) -> np.ndarray:
+    """서 있는 사람 MediaPipe 관절 (33, 2): 몸통 길이 50, 다리 벌림."""
+    p = np.zeros((33, 2))
+    put = {"l_shoulder": (x - 12, y), "r_shoulder": (x + 12, y), "l_hip": (x - 8, y + 50), "r_hip": (x + 8, y + 50),
+           "l_elbow": (x - 20, y + 25), "r_elbow": (x + 20, y + 25), "l_wrist": (x - 22, y + 48),
+           "r_wrist": (x + 22, y + 48), "l_knee": (x - 15, y + 80), "r_knee": (x + 15, y + 80),
+           "l_ankle": (x - 18, y + 110), "r_ankle": (x + 18, y + 110)}
+    for k, v in put.items():
+        p[LM[k]] = v
+    p[0] = (x, y - 20)
+    return p
+
+
+def coco(p: np.ndarray, score: float = 0.9) -> np.ndarray:
+    q = np.zeros((17, 3))
+    for c, n in COCO.items():
+        q[c] = (*p[LM[n]], score)
+    return q
+
+
+def test_stolen_leg_goes_back_to_the_player():
+    me, other = body(100), body(135, 120)
+    mp = me.copy()
+    mp[LM["r_knee"]] = other[LM["l_knee"]]          # 겹친 옆 선수 무릎·발목을 이어 붙인 '합쳐진 사람'
+    mp[LM["r_ankle"]] = other[LM["l_ankle"]]
+    move, hide = check_frame(mp, np.stack([coco(me), coco(other)]))
+    assert set(move) == {"r_knee", "r_ankle"} and not hide
+    assert np.allclose(move["r_knee"], me[LM["r_knee"]])
+
+
+def test_unsure_stolen_arm_is_hidden_and_sure_parts_kept():
+    me, other = body(100), body(130, 100)
+    mp = me.copy()
+    mp[LM["r_wrist"]] = other[LM["r_wrist"]]
+    q = coco(me)
+    q[10, 2] = 0.35                                 # RTMO도 그 손목은 흐릿하게만 봄 → 바꾸지 말고 숨김
+    move, hide = check_frame(mp, np.stack([q, coco(other)]))
+    assert hide == {"r_wrist"} and not move
+    move, hide = check_frame(me, np.stack([coco(me), coco(other)]))    # 맞게 찍힌 사람은 그대로
+    assert not move and not hide
+
+
+def test_fix_limbs_hides_drawing_and_fills_missed_frames():
+    n = 9
+    pts = np.stack([body(100 + i) for i in range(n)])
+    other = np.stack([body(135 + i, 120) for i in range(n)])
+    mp = pts.copy()
+    mp[4, LM["l_wrist"]] = other[4, LM["l_wrist"]]
+    det = np.ones(n, dtype=bool)
+    det[6] = False                                  # MediaPipe가 놓친 장면(앞뒤로 메운 값)
+    mp[6] = (mp[5] + mp[7]) / 2 + (0, 15)
+    seq = PoseSequence(points=mp.copy(), visibility=np.ones((n, 33)), detected=det, fps=30, width=400, height=300,
+                       raw=mp.copy())
+    sure = [np.stack([coco(pts[i]) if i != 4 else _blur_wrist(coco(pts[i])), coco(other[i])]) for i in range(n)]
+    img = np.zeros((300, 400, 3), np.uint8)
+    calls = iter(range(n))
+    out, info = fix_limbs(seq, lambda i: (img, 1.0), detect=lambda im, box: sure[next(calls)])
+    assert info["hidden"] == 1 and info["filled"] > 0
+    assert out.hidden[4, LM["l_wrist"]] and not out.hidden[3, LM["l_wrist"]]
+    assert abs(out.raw[6, LM["l_hip"], 1] - pts[6, LM["l_hip"], 1]) < 1    # 놓친 장면은 RTMO 값으로
+
+
+def _blur_wrist(q):
+    q = q.copy()
+    q[9, 2] = 0.35                                  # RTMO도 그 손목은 흐릿하게만 봄
+    return q
+
+
+def test_left_right_names_kept_steady_between_frames():
+    n = 6
+    pts = np.stack([body(100 + 2 * i) for i in range(n)])
+    flipped = pts.copy()
+    for a, b in [(25, 26), (27, 28), (23, 24)]:     # 3번 장면만 다리 이름이 뒤바뀜
+        flipped[3, [a, b]] = flipped[3, [b, a]]
+    vis = np.ones((n, 33))
+    _steady_sides(flipped, vis, np.ones(n, dtype=bool))
+    assert np.allclose(flipped, pts)
