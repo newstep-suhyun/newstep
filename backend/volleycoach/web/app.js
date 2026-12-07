@@ -1737,7 +1737,7 @@ function planSets(act, nSets) {
   }
   return [...chosen.map((i) => act[i + 1].id), ...(w0 ? [act[w0].id] : [])];
 }
-function scoreRallies(rallies, ourSide, overrides = {}, target = 21, firstSet = null, starts = [], nSets = null) {
+function scoreRallies(rallies, ourSide, overrides = {}, target = 21, firstSet = null, starts = [], nSets = null, swap = true) {
   const flip = { near: "far", far: "near" };
   const act = rallies.filter((r) => overrides[String(r.id)] !== "skip");
   const autoSplit = !nSets;
@@ -1799,7 +1799,7 @@ function scoreRallies(rallies, ourSide, overrides = {}, target = 21, firstSet = 
       if (brk === "manual") row.set_manual = true;
       row.set_end = true; endedAny = true;
       n++; tgt = setTarget(n); us = them = 0; over = false; fresh = true; seg0 = out.length;
-      side = (n - n0) % 2 === 0 ? ourSide : flip[ourSide]; swapped = false;
+      side = (n - n0) % 2 === 0 || !swap ? ourSide : flip[ourSide]; swapped = false;
     }
   });
   return out;
@@ -2639,6 +2639,7 @@ function renderMatch(id, body) {
           body: JSON.stringify({ finals: want, settings: { ...settings, fit: null }, overrides: base }) });
         if (!res.ok) return alert(b.error || b.detail || "점수를 맞추지 못했어요.");
         overrides = b.overrides;
+        if (b.swap_sets === false && settings.swap_sets == null) settings.swap_sets = false;   // 코트를 안 바꾼 대회로 판단
         settings.fit = { finals: want, changed: b.changed };
         const nc = Object.keys(b.changed).length;
         fitMsg = b.matched
@@ -2665,7 +2666,7 @@ function renderMatch(id, body) {
 
   const paint = () => {
     const n = names();
-    const score = scoreRallies(rallies, settings.our_side, overrides, setTarget(settings.set_no), settings.set_no, settings.set_starts, settings.sets_total);
+    const score = scoreRallies(rallies, settings.our_side, overrides, setTarget(settings.set_no), settings.set_no, settings.set_starts, settings.sets_total, settings.swap_sets !== false);
     const sets = setsOf(score), multi = sets.length > 1;
     cur.byId = Object.fromEntries(score.map((x) => [x.id, x]));
     const lastSet = sets[sets.length - 1] || { no: settings.set_no || 1, target: setTarget(settings.set_no) };
@@ -2822,6 +2823,12 @@ function renderMatch(id, body) {
     el("p", { class: "pick-title" }, "우리 팀 코트 (영상 첫 세트 기준)"),
     el("div", { class: "chips" }, sideBtn("near", "카메라 가까운 쪽"), sideBtn("far", "카메라 먼 쪽")),
     el("p", { class: "muted small" }, "코트를 반대로 골랐다면 여기서 바꾸면 모든 점수가 한 번에 뒤집혀요."),
+    el("p", { class: "pick-title" }, "세트가 바뀔 때 코트를 바꿨나요? (여러 세트 영상)"),
+    el("div", { class: "chips" }, ...[[true, "바꿨어요"], [false, "그대로였어요"]].map(([v, label]) =>
+      el("button", { class: `chip ${(settings.swap_sets !== false) === v ? "on" : ""}`, type: "button", "data-w": String(v),
+        onclick: (e) => { settings.swap_sets = v;
+          e.target.parentElement.querySelectorAll(".chip").forEach((b) => b.classList.toggle("on", b.dataset.w === String(v))); paint(); } }, label))),
+    el("p", { class: "muted small" }, "대회마다 달라요. '실제 점수 알려 주기'에 두 세트 이상 점수를 넣으면 맞는 쪽을 자동으로 골라요."),
     el("button", { class: "btn ghost small", type: "button", onclick: async () => {
       if (!confirm("이 경기 분석을 서버와 이 기기에서 지울까요?")) return;
       const { res } = await api(`api/jobs/${id}`, { method: "DELETE" });

@@ -421,7 +421,7 @@ def apply_board(video_path, rallies: list[dict], boxes, whistles, settings: dict
         return None
     cells = changed_cells(ch)
     sc = score_rallies(act, settings.get("our_side") or "near", None, set_target(settings), settings.get("set_no"),
-                       settings.get("set_starts"), settings.get("sets_total"))
+                       settings.get("set_starts"), settings.get("sets_total"), swap=settings.get("swap_sets") is not False)
     set_of = {x["id"]: x.get("set", 1) for x in sc if not x.get("warmup")}
     sides = list(sides or [])
     fixed = sides[0] if sides and sides[0] in ("near", "far") else \
@@ -475,7 +475,7 @@ def plan_sets(act: list[dict], n_sets: int) -> set[int]:
 
 
 def score_rallies(rallies: list[dict], our_side: str, overrides: dict | None = None, target: int = TARGET,
-                  first_set: int | None = None, starts=None, n_sets: int | None = None) -> list[dict]:
+                  first_set: int | None = None, starts=None, n_sets: int | None = None, swap: bool = True) -> list[dict]:
     """랠리별 서브 팀·득점 팀·점수·세트. overrides: {랠리 id(문자열): "us" | "them" | "skip"}.
 
     서브 팀: 세트 첫 랠리는 영상에서 본 쪽, 그 뒤로는 직전 랠리를 이긴 팀(규칙).
@@ -484,7 +484,7 @@ def score_rallies(rallies: list[dict], our_side: str, overrides: dict | None = N
     - 세트가 끝나는 점수 뒤 SET_BREAK 넘게 쉼 / 세트 끝 가까운 점수(5점 안)에서 SET_BREAK_LOOSE 넘게 쉼
     - starts: 사용자가 '여기부터 새 세트'로 고른 랠리 id들
     - 첫 세트가 낮은 점수일 때 길게 쉬면 그 앞은 경기 전 몸풀기(warmup)로 뺀다
-    세트마다 코트를 바꾼다(우리 코트가 반대쪽). 마지막 세트(15점)는 8점에서 한 번 더 바꾼다.
+    세트마다 코트를 바꾼다(우리 코트가 반대쪽, swap=False면 그대로). 마지막 세트(15점)는 8점에서 한 번 더 바꾼다.
     our_side·target은 영상 첫 세트 기준. first_set: 영상 첫 세트 번호(모르면 None → 1세트부터 센다)."""
     overrides = {str(k): v for k, v in (overrides or {}).items()}
     starts = {int(x) for x in (starts or [])}
@@ -569,7 +569,7 @@ def score_rallies(rallies: list[dict], our_side: str, overrides: dict | None = N
             tgt = target_of(n)
             us = them = 0
             over, fresh, seg0 = False, True, len(out)
-            side, swapped = (our_side if (n - n0) % 2 == 0 else flip[our_side]), False
+            side, swapped = (our_side if (n - n0) % 2 == 0 or not swap else flip[our_side]), False
     return out
 
 
@@ -622,8 +622,11 @@ def fit_finals(res: dict, finals: list, overrides: dict | None = None) -> dict:
     doubt = _serve_doubt(rallies)
     order = {r["id"]: k for k, r in enumerate(rallies)}
 
+    swap = st.get("swap_sets") is not False
+
     def run(ov):
-        sc = score_rallies(rallies, st["our_side"], ov, set_target(st), st.get("set_no"), st.get("set_starts"), n_sets)
+        sc = score_rallies(rallies, st["our_side"], ov, set_target(st), st.get("set_no"), st.get("set_starts"), n_sets,
+                           swap=swap)
         sets = sets_of(sc)
         err = 0
         for k, w in enumerate(want):
@@ -635,6 +638,14 @@ def fit_finals(res: dict, finals: list, overrides: dict | None = None) -> dict:
 
     ov = dict(base)
     err, sc, sets = run(ov)
+    if st.get("swap_sets") is None and sum(1 for w in want if w) >= 2:
+        # 세트 사이에 코트를 바꿨는지 사용자가 안 정했으면: 실제 점수와 더 가까운 쪽으로(대회마다 다르다)
+        swap = False
+        e2, sc2, sets2 = run(ov)
+        if e2 < err:
+            err, sc, sets = e2, sc2, sets2
+        else:
+            swap = True
     changed: dict[str, str] = {}
     cost_total = 0.0
     while err and len(changed) < FIT_MAX_CHANGES:
@@ -665,7 +676,7 @@ def fit_finals(res: dict, finals: list, overrides: dict | None = None) -> dict:
         changed[rid] = v
         cost_total += cost
     return {"overrides": ov, "changed": changed, "matched": err == 0, "error": err,
-            "sets": [s["final"] for s in sets]}
+            "sets": [s["final"] for s in sets], "swap_sets": swap}
 
 
 def score_match(res: dict) -> dict:
@@ -673,7 +684,7 @@ def score_match(res: dict) -> dict:
     st = res["settings"]
     res["target"] = set_target(st)
     res["score"] = score_rallies(res["rallies"], st["our_side"], res.get("overrides"), res["target"], st.get("set_no"),
-                                 st.get("set_starts"), st.get("sets_total"))
+                                 st.get("set_starts"), st.get("sets_total"), swap=st.get("swap_sets") is not False)
     res["sets"] = sets_of(res["score"])
     res["final"] = res["sets"][-1]["final"] if res["sets"] else [0, 0]
     return res

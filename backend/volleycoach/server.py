@@ -698,6 +698,11 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
             if v not in (None, "") and not (isinstance(v, int) and 1 <= v <= 5):
                 raise HTTPException(400, "세트 수는 1~5입니다.")
             out["sets_total"] = v or None
+        if "swap_sets" in m:                            # 세트가 바뀔 때 코트를 바꿨는지(None: 바꿨다고 봄·모름)
+            v = m.get("swap_sets")
+            if v not in (None, True, False):
+                raise HTTPException(400, "코트 교대 설정이 올바르지 않습니다.")
+            out["swap_sets"] = v
         if "set_starts" in m:                           # 사용자가 고른 '여기부터 새 세트' 랠리 id들
             v = m.get("set_starts") or []
             if not isinstance(v, list) or len(v) > 10 or not all(isinstance(x, int) and 0 <= x < 10000 for x in v):

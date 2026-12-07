@@ -832,3 +832,13 @@ def test_camera_check_static_and_moving(tmp_path):
         vw.release()
         got = camera_check(p)
         assert got is not None and got["moving"] == (pan > 0), (name, got)
+
+
+def test_fit_finds_no_court_swap():
+    from volleycoach.match import fit_finals
+    # 1세트: 가까운 쪽(우리)이 3번 연속 득점, 2세트: 코트를 안 바꿔 여전히 가까운 쪽이 우리
+    R = [{"id": k, "start": k * 20.0 + (300 if k >= 21 else 0), "end": k * 20.0 + 8 + (300 if k >= 21 else 0),
+          "serve_side": "near", "sure": True, "flights": 10, "heard": {"serve": True}} for k in range(42)]
+    res = {"settings": {"our_side": "near", "set_no": None, "sets_total": 2}, "rallies": R, "overrides": {}}
+    out = fit_finals(res, [[21, 0], [21, 0]])
+    assert out["swap_sets"] is False and out["matched"] and not out["changed"]
