@@ -902,6 +902,7 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
                 body["highlight_lost"] = True
             if res is not None:
                 body["match"] = res
+                body["persistent"] = bool(jobs.archive)
                 body["can_rerender"] = next(jobs.dir(job_id).glob("input.*"), None) is not None
                 hl = (res.get("highlight") or {}).get("file") or "highlight.mp4"
                 if res.get("highlight") and not any(

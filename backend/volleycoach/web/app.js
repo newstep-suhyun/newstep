@@ -669,7 +669,15 @@ async function showJob(id) {
   try {
     const r = await api(`api/jobs/${id}`);
     body = r.body;
-    if (r.res.status === 404) { forget(id); forgetMatch(id); return showError("분석 결과를 찾을 수 없어요. 서버에서 지워진 결과예요."); }
+    if (r.res.status === 404) {
+      const kept = await localGet(`m:${id}`);       // 경기 분석: 이 기기에 저장해 둔 결과가 있으면 그걸 보여 준다
+      if (kept?.match) {
+        renderMatch(id, { kind: "match", state: "done", match: kept.match, can_rerender: false, highlight_missing: !!kept.match.highlight });
+        app.prepend(el("p", { class: "error" }, "서버에서 이 경기 결과가 지워져서, 이 기기에 저장해 둔 결과를 보여 드려요. 보기만 되고 고치기·모음 영상은 안 돼요."));
+        return;
+      }
+      forget(id); forgetMatch(id); return showError("분석 결과를 찾을 수 없어요. 서버에서 지워진 결과예요.");
+    }
     if (!r.res.ok) throw new Error();
   } catch (e) {
     if (e instanceof NeedCode) throw e;
@@ -677,7 +685,14 @@ async function showJob(id) {
     return setProgress("서버 응답을 기다리는 중…", 0.05);
   }
   if (body.kind === "match") {
-    if (body.match && (body.state === "done" || body.match.highlight_pending)) return renderMatch(id, body);   // 점수는 먼저
+    if (body.match && (body.state === "done" || body.match.highlight_pending)) {   // 점수는 먼저
+      // 서버가 다시 시작돼 결과를 잃어도 다시 볼 수 있게 이 기기에도 저장
+      idbDo("readwrite", (st) => st.put({ id: `m:${id}`, at: Date.now(), match: body.match })).catch(() => {});
+      renderMatch(id, body);
+      if (body.persistent === false) app.prepend(el("p", { class: "error" },
+        "⚠ 서버의 결과 보관 폴더(Cloud Storage)가 연결되어 있지 않아요. 서버가 다시 시작되면 결과가 지워질 수 있어요(이 기기에는 저장돼요)."));
+      return;
+    }
     if (body.state === "error") return showError(body.error);
     if (body.settings && !document.getElementById("m-live") && ["uploading", "queued", "running"].includes(body.state)) {
       app.append(matchLiveCard({ us: "우리팀", them: "상대팀", our_side: "near", set_no: null, ...body.settings }, id).el);
@@ -2781,7 +2796,7 @@ function renderMatch(id, body) {
     el("button", { class: "btn ghost small", type: "button", onclick: async () => {
       if (!confirm("이 경기 분석을 서버와 이 기기에서 지울까요?")) return;
       const { res } = await api(`api/jobs/${id}`, { method: "DELETE" });
-      if (res.ok || res.status === 404) { forgetMatch(id); location.hash = "#/match"; }
+      if (res.ok || res.status === 404) { forgetMatch(id); localDel(`m:${id}`); location.hash = "#/match"; }
     } }, "🗑 이 분석 지우기"));
   paint();
 }
