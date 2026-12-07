@@ -2502,11 +2502,17 @@ function renderMatch(id, body) {
     if (player.loopFrom != null) { pv.currentTime = player.loopFrom; return; }    // 확인 모드: 랠리 끝 몇 초를 반복
     pv.pause(); player.stopAt = null;
   });
-  const order = () => player.queue || rallies.map((r) => r.id).filter((rid) => clipOf(rid));
+  // 모음 영상에 없는 랠리(랠리 아님으로 뺀 것 등)는 원본 영상에서 보여 준다
+  const canPlay = (rid) => !!(clipOf(rid) || srcUrl);
+  const photoOf = (rid) => {
+    const r = byRally[rid], tag = tags[rid] || "랠리";
+    openViewer(`api/jobs/${id}/images/rally_${rid}.jpg`, `${tag} · 원본 ${clock(r.start)} · 원본 영상이 서버에 남아 있지 않아 사진만 보여 드려요. ${dirty() ? "위의 '저장하고 영상 다시 만들기'를 누르면" : "'랠리 아님'을 풀고 저장하면"} 모음 영상에 들어가요.`);
+  };
+  const order = () => player.queue || rallies.map((r) => r.id).filter(canPlay);
   // 확인이 필요한 랠리: 실제 점수에 맞추려고 바꾼 것, 서브 쪽 판정이 애매한 것, 주심 신호와 다른 것, 노게임 같은 것
   const checked = new Set();
   const fitChanged = (rid) => { const c = settings.fit?.changed || {}; return c[rid] != null && overrides[String(rid)] === c[rid]; };
-  const doubtful = () => rallies.filter((r) => clipOf(r.id) && !checked.has(r.id) && (fitChanged(r.id)
+  const doubtful = () => rallies.filter((r) => canPlay(r.id) && !checked.has(r.id) && (fitChanged(r.id)
     || (!overrides[String(r.id)] && !cur.byId[r.id]?.after_end && (r.sure === false || r.no_whistle || r.board_disagree || (r.ref && !r.ref.agree) || r.no_game != null))))
     .map((r) => r.id);
   const startReview = () => {
@@ -2528,6 +2534,7 @@ function renderMatch(id, body) {
       review && fitV ? el("p", { class: "note-warn small" }, fitV === "skip"
         ? "실제 점수에 맞추려고 '랠리 아님'으로 뺐어요. 진짜 랠리였나요?"
         : `실제 점수에 맞추려고 ${fitV === "us" ? n.us : n.them} 득점으로 바꿨어요. 맞나요?`) : null,
+      !clipOf(rid) ? el("p", { class: "muted small" }, "모음 영상에 없는 장면이라 원본 영상에서 보여 드려요. 진짜 랠리면 득점 팀을 눌러 주세요.") : null,
       el("p", {}, el("b", {}, tags[rid] || "랠리"), ` · 원본 ${clock(byRally[rid].start)}`,
         skip || !s ? "" : ` · 서브 ${s.server === "us" ? n.us : n.them}${s.winner ? ` → ${s.after[0]}:${s.after[1]}` : ""}`),
       el("div", { class: "seg" },
@@ -2536,7 +2543,7 @@ function renderMatch(id, body) {
         el("button", { type: "button", class: skip ? "on" : "", onclick: () => setWinner(rid, "skip") }, "랠리 아님")),
       review ? null : el("div", { class: "pnav" },
         el("button", { type: "button", class: "btn ghost small", onclick: () => {
-          const at = origAt(pv.currentTime), r = byRally[rid];
+          const at = pv.dataset.mode === "source" ? pv.currentTime : origAt(pv.currentTime), r = byRally[rid];
           if (at === null || at < r.start + 1 || at > r.end - 1) {
             return alert("나눌 곳에서 영상을 멈춰 주세요. 뒤 랠리의 서브를 넣는 순간이 좋아요(랠리 처음·끝 1초 안은 안 돼요).");
           }
@@ -2559,12 +2566,12 @@ function renderMatch(id, body) {
         el("button", { type: "button", class: "btn ghost small", disabled: i < 0 || i >= ids.length - 1, onclick: () => playRally(ids[i + 1], review) }, "다음 ▶"))].filter(Boolean));
   };
   const playRally = (rid, tail = false) => {
-    const c = clipOf(rid);
-    if (!c) return;
+    const c = clipOf(rid), r = byRally[rid];
+    if (!c && !srcUrl) { if (player.open) player.close(); return photoOf(rid); }
     player.rid = rid;
     // 확인 모드: 득점은 랠리 끝에 정해지니 끝부분만 반복. 원본이 있으면 다음 서브 전까지(심판 신호·번복 확인)
-    const changed = useSrc(tail);
-    let t0 = c.t0, t1 = c.t1;
+    const changed = useSrc(tail || !c);
+    let t0 = c ? c.t0 : Math.max(0, r.start - 2.5), t1 = c ? c.t1 : r.end + 2;
     if (tail && pv.dataset.mode === "source") ({ a: t0, b: t1 } = afterWindow(rid));
     else if (tail) t0 = Math.max(c.t0, c.t1 - 5.5);
     player.loopFrom = tail ? t0 : null;
@@ -2763,10 +2770,10 @@ function renderMatch(id, body) {
         tags[r.id] = tag;
         return el("li", { class: `rally ${skip || s?.after_end ? "off" : ""}` },
           el("button", { type: "button", class: "thumb", "aria-label": `${tag} 영상 보기`,
-            onclick: () => (clipOf(r.id) ? playRally(r.id) : openViewer(`api/jobs/${id}/images/rally_${r.id}.jpg`, `${tag} · 원본 ${clock(r.start)} · 모음 영상에 아직 없는 랠리예요. ${dirty() ? "위의 '저장하고 영상 다시 만들기'를 누르면" : "'랠리 아님'을 풀고 저장하면"} 영상에 들어가고, 그다음 영상을 보며 나누기를 할 수 있어요.`)) },
+            onclick: () => playRally(r.id) },
             el("img", { src: `api/jobs/${id}/images/rally_${r.id}.jpg`, alt: "", loading: "lazy", width: 120, height: 68,
               onerror: (e) => { e.target.style.visibility = "hidden"; } }),
-            clipOf(r.id) ? el("span", { class: "play-badge" }, "▶") : null),
+            canPlay(r.id) ? el("span", { class: "play-badge" }, "▶") : null),
           el("div", { class: "rally-body" },
             el("div", {}, el("b", {}, tag), el("span", { class: "muted small" }, ` ${clock(r.start)} · ${Math.round(r.end - r.start)}초`,
               r.heard?.serve || r.heard?.end ? " · 🔊" : "", r.ref?.agree ? " · 🧑‍⚖️" : ""),
