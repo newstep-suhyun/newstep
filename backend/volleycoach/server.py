@@ -371,7 +371,8 @@ class Jobs:
             return None
         dest = self.dir(job_id) / f"board{src.suffix}"
         shutil.move(str(src), dest)
-        shutil.rmtree(self.dir(board_id), ignore_errors=True)
+        # 번호는 남겨 둔다: 분석 중·뒤에 팀 이름을 고칠 때 설정에 이 번호가 그대로 들어 있어도 되게
+        self.write(board_id, state="used", used_by=job_id)
         return dest
 
     def trim_match_inputs(self, keep: str):
@@ -482,7 +483,7 @@ class Jobs:
                     gcs.delete(UPLOAD_BUCKET, st["gcs_name"])
                     shutil.rmtree(d, ignore_errors=True)
             elif (st.get("state") == "uploading" and age > UPLOAD_TTL) or (st.get("state") == "choose" and age > CHOOSE_TTL) \
-                    or (st.get("kind") == "board" and st.get("state") == "ready" and age > BOARD_TTL):
+                    or (st.get("kind") == "board" and st.get("state") in ("ready", "used") and age > BOARD_TTL):
                 shutil.rmtree(d, ignore_errors=True)
             elif st.get("state") in ("done", "error") and age > (MATCH_TTL if st.get("kind") == "match" else REANALYZE_TTL):
                 for f in [*d.glob("input.*"), *d.glob("board.*")]:

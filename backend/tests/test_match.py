@@ -893,7 +893,10 @@ def test_board_video_upload_links_to_match(tmp_path, monkeypatch):
     assert b["state"] == "done"
     assert got["exists"] and Path(got["board"]).name == "board.mp4"
     assert not Path(got["board"]).exists()                          # 분석에만 쓰고 지움
-    assert not (tmp_path / "d" / "jobs" / bid).exists()             # 따로 올린 자리도 정리
+    assert not list((tmp_path / "d" / "jobs" / bid).glob("input.*"))  # 따로 올린 영상도 정리
+    # 분석 뒤 팀 이름을 고칠 때 설정에 점수판 영상 번호가 남아 있어도 된다
+    r = c.post(f"/api/jobs/{job}/match", json={"settings": {"us": "새싹", "board_video": bid}})
+    assert r.status_code == 200, r.text
 
 
 def test_board_states_ignore_hands_and_find_changes():

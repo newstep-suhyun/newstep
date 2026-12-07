@@ -22,14 +22,14 @@ MIN_SIDE = 6             # 칸을 이 픽셀보다 작게 보면 키워서 비�
 
 
 def clean_boxes(boxes) -> list[list[float]] | None:
-    """[[x0, y0, x1, y1], ...](화면 비율, 1~2개)만 받는다."""
+    """[[x0, y0, x1, y1], ...](화면 비율, 1~2개)만 받는다. 점수판만 잘라 찍은 영상은 칸이 화면 대부분일 수 있다."""
     try:
         out = []
         for b in boxes or []:
             x0, y0, x1, y1 = (float(v) for v in b)
             x0, x1 = sorted((x0, x1))
             y0, y1 = sorted((y0, y1))
-            if not (0 <= x0 < x1 <= 1 and 0 <= y0 < y1 <= 1) or x1 - x0 > 0.5 or y1 - y0 > 0.5:
+            if not (0 <= x0 < x1 <= 1 and 0 <= y0 < y1 <= 1) or x1 - x0 > 0.9 or y1 - y0 > 0.9:
                 return None
             out.append([x0, y0, x1, y1])
     except (TypeError, ValueError):

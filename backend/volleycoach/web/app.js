@@ -1876,9 +1876,9 @@ function showMatchHome() {
     if (!file.type.startsWith("video/") && !/\.(mp4|mov|m4v|webm|avi|3gp|mkv)$/i.test(file.name)) {
       err.textContent = "영상 파일만 올릴 수 있어요."; err.hidden = false; return;
     }
-    pickMatchRange(file, (trim, court, board) =>
+    pickMatchRange(file, (trim, court, board, boardFile) =>
       matchSend(file, { us: t.us || "우리팀", them: t.them || "상대팀", our_side: t.our_side, set_no: setNo, sets_total: setsTotal,
-        ...(court ? { court } : {}), ...(board ? { board: board.boxes, board_sides: board.sides } : {}) }, trim).catch(handleError));
+        ...(court ? { court } : {}), ...(board ? { board: board.boxes, board_sides: board.sides } : {}) }, trim, boardFile).catch(handleError));
   };
   const input = document.getElementById("m-file"), zone = document.getElementById("m-drop");
   input.addEventListener("change", () => input.files[0] && go(input.files[0]));
@@ -1900,8 +1900,16 @@ function showMatchHome() {
 // 올릴 구간 고르기: 경기 전 몸풀기·세트 끝난 뒤를 빼면 줄이기·올리기·분석이 모두 빨라진다
 function pickMatchRange(file, done) {
   const url = URL.createObjectURL(file);
-  let court = null, board = null;
-  const finish = (trim) => { URL.revokeObjectURL(url); done(trim, court, board); };
+  let court = null, board = null, boardCam = null;
+  const finish = (trim) => {
+    const cam = boardCam?.get();
+    if (cam && !cam.board) {
+      if (!confirm("점수판 영상의 숫자 칸을 아직 감싸지 않았어요. 점수판 영상 없이 올릴까요?")) return;
+    }
+    URL.revokeObjectURL(url); boardCam?.close();
+    if (cam?.board) done(trim, court, cam.board, cam.file);
+    else done(trim, court, board, null);
+  };
   const video = el("video", { src: url, controls: true, playsinline: true, muted: true, preload: "metadata", class: "trim-video" });
   let start = 0, end = null;
   const label = el("p", { class: "trim-label" });
@@ -1916,6 +1924,7 @@ function pickMatchRange(file, done) {
   } }, "✂️ 이 구간만 올리기");
   video.addEventListener("loadedmetadata", paint);
   video.addEventListener("error", () => finish(null), { once: true });    // 이 브라우저에서 못 여는 영상: 통째로
+  const mainBoard = boardPicker(video, (b) => { board = b; });
   app.replaceChildren(el("section", { class: "card trim" },
     el("h2", {}, "올릴 구간 고르기"),
     el("p", { class: "muted" }, "경기 시작 전 몸풀기나 세트가 끝난 뒤 장면이 길면 빼고 올려 주세요. 올리기와 분석이 그만큼 빨라져요. 첫 서브 조금 전에서 멈추고 '여기부터', 마지막 득점 조금 뒤에서 멈추고 '여기까지'를 눌러요."),
@@ -1927,7 +1936,8 @@ function pickMatchRange(file, done) {
         end = Math.max(video.currentTime, start + 1); if (end >= video.duration - 0.5) end = null; paint(); } }, "여기까지 ⏭"),
       el("button", { class: "btn ghost small", type: "button", onclick: () => { start = 0; end = null; paint(); } }, "↺ 처음부터 끝까지")),
     courtPicker(video, (c) => { court = c; }),
-    boardPicker(video, (b) => { board = b; }),
+    (boardCam = boardCamPicker(mainBoard)).el,
+    mainBoard,
     el("div", { class: "trim-row" }, cut,
       el("button", { class: "btn ghost", type: "button", onclick: () => finish(null) }, "전체 올리기"))));
   paint();
@@ -1935,9 +1945,10 @@ function pickMatchRange(file, done) {
 
 // 점수판 숫자 칸 감싸기: 숫자를 읽지 않고, 랠리 사이에 어느 칸이 바뀌었는지(=누가 득점)만 본다.
 // 점수판이 작게 찍히니 먼저 점수판을 눌러 크게 본 뒤, 숫자 칸을 손가락으로 끌어 네모로 감싼다(1~2칸).
-function boardPicker(video, onChange) {
+function boardPicker(video, onChange, opt = {}) {
+  const zoomSize = opt.zoom || 0.08;            // 점수판 영상은 점수판이 크게 찍혀 덜 확대한다
   const canvas = el("canvas", { class: "court-canvas", hidden: true });
-  const note = el("p", { class: "muted small" }, "선택 사항이에요. 점수판이 화면에 보이면 득점 팀을 한 번 더 확인해요. 한 팀 숫자만 잘 보여도 돼요.");
+  const note = el("p", { class: "muted small" }, opt.note || "선택 사항이에요. 점수판이 화면에 보이면 득점 팀을 한 번 더 확인해요. 한 팀 숫자만 잘 보여도 돼요.");
   let frame = null, zoom = null, boxes = [], drag = null, sides = [];
   const who = el("div", {});
   // 칸마다 어느 코트 쪽 팀 점수인지(모르면 분석하며 맞춰 봄). 코트를 바꾸면 기록원도 점수판을 바꾸니 '쪽'으로 묻는다
@@ -1977,7 +1988,7 @@ function boardPicker(video, onChange) {
     return [v.x + Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)) * v.w, v.y + Math.min(1, Math.max(0, (e.clientY - r.top) / r.height)) * v.h];
   };
   canvas.addEventListener("pointerdown", (e) => {
-    if (!zoom) { const [x, y] = at(e); zoom = { cx: x, cy: y, s: 0.08 }; draw(); status(); return; }
+    if (!zoom) { const [x, y] = at(e); zoom = { cx: x, cy: y, s: zoomSize }; draw(); status(); return; }
     if (boxes.length >= 2) return;
     e.preventDefault();
     canvas.setPointerCapture(e.pointerId);
@@ -2011,10 +2022,97 @@ function boardPicker(video, onChange) {
   const start = el("button", { class: "btn ghost small", type: "button", onclick: grab }, "🔢 점수판 숫자 감싸기");
   const redo = el("button", { class: "btn ghost small", type: "button", hidden: true, onclick: grab }, "↺ 다시 하기");
   return el("div", { class: "court-pick" },
-    el("h3", {}, "점수판 알려 주기"),
+    el("h3", {}, opt.title || "점수판 알려 주기"),
     el("p", { class: "muted small" }, "점수판 숫자가 잘 보이는 장면에서 멈추고 아래 버튼을 눌러요."),
     el("div", { class: "trim-row" }, start, redo), canvas, note, who,
     el("p", { class: "muted small" }, "세트가 바뀌면 코트와 함께 점수판도 바꾸니, 첫 세트 기준으로 골라 주세요. 모르면 '모름'이어도 돼요(코트 모서리를 눌렀으면 알아서 맞춰요)."));
+}
+
+// 점수판만 따로 찍은 두 번째 영상: 경기 영상과 소리로 시간을 맞추고, 숫자 칸이 바뀐 때로 득점 팀과 랠리 끝을 정한다
+function boardCamPicker(mainBoard) {
+  let file = null, url = null, board = null;
+  const input = el("input", { type: "file", accept: "video/*", hidden: true });
+  const box = el("div", {});
+  const pickBtn = el("button", { class: "btn ghost small", type: "button", onclick: () => input.click() }, "📱 점수판 영상 고르기");
+  const drop = el("button", { class: "btn ghost small", type: "button", hidden: true, onclick: () => clear() }, "✕ 점수판 영상 빼기");
+  const clear = () => {
+    if (url) URL.revokeObjectURL(url);
+    file = url = board = null; input.value = "";
+    box.replaceChildren(); drop.hidden = true; pickBtn.textContent = "📱 점수판 영상 고르기"; mainBoard.hidden = false;
+  };
+  input.addEventListener("change", () => {
+    const f = input.files[0];
+    if (!f) return;
+    if (!f.type.startsWith("video/") && !/\.(mp4|mov|m4v|webm|avi|3gp|mkv)$/i.test(f.name)) return alert("영상 파일만 고를 수 있어요.");
+    clear();
+    file = f; url = URL.createObjectURL(f);
+    const v = el("video", { src: url, controls: true, playsinline: true, muted: true, preload: "metadata", class: "trim-video" });
+    box.replaceChildren(v, boardPicker(v, (b) => { board = b; }, { zoom: 0.4, title: "점수판 영상에서 숫자 칸 감싸기",
+      note: "점수판 영상에서 숫자가 잘 보이는 장면에 멈추고 버튼을 누른 뒤, 점수판을 눌러 크게 보고 두 팀 숫자 칸을 감싸 주세요." }));
+    drop.hidden = false; pickBtn.textContent = "📱 다른 영상 고르기";
+    mainBoard.hidden = true;                    // 점수판 영상이 있으면 경기 영상 속 점수판은 안 쓴다
+  });
+  const el_ = el("div", { class: "court-pick" },
+    el("h3", {}, "점수판 영상 (두 번째 휴대폰)"),
+    el("p", { class: "muted small" }, "선택 사항이지만 점수가 가장 정확해져요. 경기 영상을 찍는 동안 다른 휴대폰으로 점수판만 크게 찍은 영상을 함께 올려 주세요. 소리로 두 영상의 시간을 맞추니 소리를 켜고 찍고, 경기 영상보다 조금 먼저 켜서 조금 늦게 꺼 주세요."),
+    el("div", { class: "trim-row" }, pickBtn, drop), input, box);
+  return { el: el_, get: () => (file ? { file, board } : null), close: () => { if (url) URL.revokeObjectURL(url); } };
+}
+
+// 점수판 영상 올리기: 숫자 칸 둘레만 잘라 작게(초당 5장) 줄이고 소리는 남긴다(시간 맞추기용).
+// 반환: { id, boxes(잘라낸 영상 기준 칸 위치) }
+async function sendBoard(file, boxes) {
+  let blob = file, rel = boxes;
+  if (window.VideoEncoder && window.VideoDecoder) {
+    try {
+      mediabunny ||= await import("./vendor/mediabunny.min.mjs");
+      const mb = mediabunny;
+      const input = new mb.Input({ source: new mb.BlobSource(file), formats: mb.ALL_FORMATS });
+      try {
+        const track = await input.getPrimaryVideoTrack();
+        if (!(await input.getPrimaryAudioTrack())) throw new Error("소리 없음");
+        const w = track.displayWidth, h = track.displayHeight;
+        const x0 = Math.min(...boxes.map((b) => b[0])), y0 = Math.min(...boxes.map((b) => b[1]));
+        const x1 = Math.max(...boxes.map((b) => b[2])), y1 = Math.max(...boxes.map((b) => b[3]));
+        const mx = Math.max(0.04, (x1 - x0) * 0.3), my = Math.max(0.04, (y1 - y0) * 0.3);
+        const even = (v) => Math.max(2, Math.floor(v / 2) * 2);
+        const left = even(Math.max(0, x0 - mx) * w), top = even(Math.max(0, y0 - my) * h);
+        const width = Math.min(even(Math.min(1, x1 + mx) * w - left), even(w - left));
+        const height = Math.min(even(Math.min(1, y1 + my) * h - top), even(h - top));
+        const scale = Math.min(1, 480 / Math.max(width, height));
+        const output = new mb.Output({ format: new mb.Mp4OutputFormat({ fastStart: "in-memory" }), target: new mb.BufferTarget() });
+        const conv = await mb.Conversion.init({ input, output, showWarnings: false,
+          // 소리는 되도록 그대로 옮긴다(시간 맞추기용, 다시 압축하지 않음)
+          video: { crop: { left, top, width, height }, width: even(width * scale), codec: "avc", bitrate: 300_000, frameRate: 5, forceTranscode: true } });
+        if (!conv.isValid || conv.discardedTracks.length) throw new Error("이 기기에서 줄일 수 없는 형식");
+        conv.onProgress = (p) => setProgress(`점수판 영상 줄이는 중… ${Math.round(p * 100)}%`, 0.005 * p);
+        await conv.execute();
+        blob = new Blob([output.target.buffer], { type: "video/mp4" });
+        const r4 = (v) => Math.round(v * 10000) / 10000;
+        rel = boxes.map(([a, b, c, d]) => [r4((a * w - left) / width), r4((b * h - top) / height),
+          r4((c * w - left) / width), r4((d * h - top) / height)]);
+      } finally {
+        input.dispose?.();
+      }
+    } catch (e) {
+      if (String(e?.message) === "소리 없음") throw new Error("점수판 영상에 소리가 없어 경기 영상과 시간을 맞출 수 없어요. 소리를 켜고 찍어 주세요.");
+      console.warn("점수판 영상 줄이기 실패 → 원본을 올림", e);
+      blob = file; rel = boxes;
+    }
+  }
+  const { res, body } = await api("api/uploads", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ filename: blob === file ? file.name || "board.mp4" : "board.mp4", size: blob.size, kind: "board" }) });
+  if (!res.ok) throw new Error(body.error || body.detail || "점수판 영상을 올리지 못했어요.");
+  const chunk = body.chunk_size || 4 * 1024 * 1024;
+  let offset = 0;
+  while (offset < blob.size) {
+    setProgress(`점수판 영상 올리는 중… ${Math.round((offset / blob.size) * 100)}%`, 0.005);
+    offset = await putChunk(body.upload_id, offset, blob.slice(offset, offset + chunk));
+  }
+  const done = await api(`api/uploads/${body.upload_id}/complete`, { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ size: blob.size }) });
+  if (!done.res.ok || !done.body.board_id) throw new Error(done.body.error || "점수판 영상을 올리지 못했어요.");
+  return { id: done.body.board_id, boxes: rel };
 }
 
 // 코트 네 모서리 누르기: 체육관마다 카메라 자리가 달라도, 코트가 화면 어디인지 알면 서브 쪽을 훨씬 잘 맞힌다
@@ -2162,14 +2260,27 @@ async function streamMatch(file, settings, live, trim) {
   }
 }
 
-async function matchSend(file, settings, trim = null) {
+async function matchSend(file, settings, trim = null, boardFile = null) {
   if (trim) settings = { ...settings, trim };
   const limit = (session.match_max_mb || 1500) * 1024 * 1024;
-  const live = matchLiveCard(settings, null);
-  app.replaceChildren(fromTemplate("tpl-progress"), live.el);
-  setProgress("영상 준비 중…", 0.01);
+  app.replaceChildren(fromTemplate("tpl-progress"));
   keepAwake(true);
   try {
+    if (boardFile && settings.board) {
+      setProgress("점수판 영상 준비 중…", 0.002);
+      try {
+        const b = await sendBoard(boardFile, settings.board);
+        settings = { ...settings, board: b.boxes, board_video: b.id };
+      } catch (e) {
+        if (e instanceof NeedCode) throw e;
+        const { board, board_sides, ...rest } = settings;     // 칸 위치는 점수판 영상 기준이라 같이 뺀다
+        settings = rest;
+        if (!confirm(`${e.message || "점수판 영상을 올리지 못했어요."}\n점수판 영상 없이 경기 영상만 올릴까요?`)) { showMatchHome(); return; }
+      }
+    }
+    const live = matchLiveCard(settings, null);
+    app.append(live.el);
+    setProgress("영상 준비 중…", 0.01);
     let why = "";
     try {
       if (await streamMatch(file, settings, live, trim)) return;
@@ -2757,6 +2868,13 @@ function renderMatch(id, body) {
       m.board ? el("p", { class: "muted small" }, Object.values(m.board).some((b) => b.agree >= 0.6)
         ? `🔢 점수판이 바뀐 칸으로 득점 팀을 한 번 더 확인했어요${rallies.some((r) => r.by_board) ? ` (애매했던 ${rallies.filter((r) => r.by_board).length}개는 점수판대로)` : ""}.`
         : "🔢 점수판이 작거나 자주 가려져 득점 확인에 쓰지 못했어요. 다음엔 점수판이 크게 나오게 찍어 주세요.") : null,
+      m.board_video?.error ? el("p", { class: "note-warn small" }, `🔢 ${m.board_video.error} 이번엔 점수판 영상 없이 분석했어요.`)
+        : m.board_video?.used ? el("p", { class: "muted small" }, `🔢 점수판 영상과 소리로 시간을 맞춰, 점수가 바뀐 ${m.board_video.assigned}번으로 득점 팀을 정했어요`
+          + (m.board_video.skipped ? ` · 점수가 그대로인 ${m.board_video.skipped}개는 랠리 아님으로 뺐어요` : "")
+          + (m.board_video.revived ? ` · 랠리 아님으로 봤던 ${m.board_video.revived}개는 점수가 바뀌어 다시 넣었어요` : "")
+          + (m.board_video.missed?.length ? ` · 점수 변화 ${m.board_video.missed.length}번은 맞는 랠리를 못 찾았어요(확인해 주세요)` : "") + ".") : null,
+      m.huddles?.length && rallies.some((r) => r.huddle || r.huddle_skip) ? el("p", { class: "muted small" },
+        `🙌 선수들이 모여 세레모니한 장면으로 랠리 끝을 ${rallies.filter((r) => r.huddle || r.huddle_skip).length}번 바로잡았어요.`) : null,
       m.referee?.no_games?.length ? el("p", { class: "muted small" }, `🧑‍⚖️ 노게임(재경기) 신호처럼 보이는 장면이 ${m.referee.no_games.length}번 있어요. '노게임?' 표시된 랠리를 확인해 주세요.`) : null,
       el("p", { class: "muted small" }, "사진을 누르면 그 랠리 영상이 나와요(빨간 동그라미가 서브 공). 득점 팀이 틀렸으면 버튼을 눌러 고치고, 랠리가 아니면 '랠리 아님'을 눌러 주세요."),
       el("ol", { class: "rallies" }, ...items.map((r) => {
@@ -2784,6 +2902,8 @@ function renderMatch(id, body) {
                 : r.ref && !r.ref.agree && !ov ? el("span", { class: "flag" }, "주심 신호로 서브 쪽 고침 · 확인 필요")
                 : r.sure === false && !ov ? el("span", { class: "flag" }, "확인 필요") : null),
             r.no_game != null && !ov ? el("div", { class: "muted small" }, `🧑‍⚖️ 랠리 뒤 ${clock(r.no_game)}에 주심이 두 팔을 앞으로 내밀었어요. 노게임(재경기)이었다면 '랠리 아님'을 눌러 주세요(공을 받은 것일 수도 있어요).`) : null,
+            skip && r.board_none ? el("div", { class: "muted small" }, "🔢 이 랠리 앞뒤로 점수판 숫자가 그대로라 랠리 아님으로 뺐어요. 영상을 보고 진짜 랠리면 '랠리 아님'을 한 번 더 눌러 주세요.") :
+            !skip && r.board_revived ? el("div", { class: "muted small" }, "🔢 랠리 아님으로 봤지만 점수판이 바뀌어 랠리로 넣었어요.") :
             skip && r.huddle_skip ? el("div", { class: "muted small" }, "선수들이 모여 세레모니하는 중에 공을 주고받은 장면이라 랠리 아님으로 뺐어요. 영상을 보고 진짜 랠리면 '랠리 아님'을 한 번 더 눌러 주세요.") :
             skip && r.between ? el("div", { class: "muted small" }, "앞 랠리가 끝난 뒤 공을 주고받는 장면으로 보여 랠리 아님으로 뺐어요. 영상을 보고 진짜 랠리면 '랠리 아님'을 한 번 더 눌러 주세요.") :
             skip && r.quiet ? el("div", { class: "muted small" }, "서브 호루라기가 안 들려 랠리 아님으로 뺐어요(공 주고받기·심판 합의 중일 때가 많아요). 진짜 랠리면 '랠리 아님'을 한 번 더 눌러 주세요.") : null,
