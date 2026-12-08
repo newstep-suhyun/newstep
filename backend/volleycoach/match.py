@@ -1281,6 +1281,8 @@ HUDDLE_SPREAD = 1.6      # 가까운 코트 선수들이 이만큼(m, 무게중�
 HUDDLE_MIN = 2           # 1초 간격 표본으로 이만큼 이어져야 모인 것으로 본다
 HUDDLE_FPS = 1.0
 HUDDLE_TAIL = 8.0         # 세레모니 뒤로 랠리가 이만큼(초) 안에서 끝나면 세레모니 시작을 랠리 끝으로 본다
+HUDDLE_GLUE = 2.0         # 앞 랠리 끝과 이만큼(초) 안에 붙어 시작하고
+HUDDLE_SOON = 5.0         # 시작 뒤 이만큼(초) 안에 세레모니가 오면 득점 뒤 장면
 
 
 def huddle_spread(pts) -> float | None:
@@ -1362,12 +1364,17 @@ def huddle_scan(video_path: str | Path, court, on_progress=None) -> list:
 
 def apply_huddles(rallies: list[dict], dips: list[tuple[float, float]], overrides: dict) -> None:
     """세레모니(선수들이 모임)는 랠리가 끝났다는 뜻: 랠리 안에 있으면 끝을 당기고,
-    세레모니 중에 시작한 '랠리'는 축하하며 공을 주고받은 장면이라 랠리 아님."""
+    세레모니 중에 시작한 '랠리'는 축하하며 공을 주고받은 장면이라 랠리 아님.
+    앞 랠리에 바로 붙어 시작하고 곧바로 세레모니가 오는 '랠리'도 득점 뒤 장면(길게 분 끝 호루라기를 서브 허락으로
+    들어 랠리가 나뉜 것): 모음 영상에 득점 장면이 한 번 더 나오던 것."""
+    prev_end = None
     for r in rallies:
+        before, prev_end = prev_end, r["end"]
         if r.get("quiet"):
             continue
         for a, b in dips:
-            if a - 0.5 <= r["start"] <= b + 0.5:
+            glued = before is not None and r["start"] - before <= HUDDLE_GLUE
+            if a - 0.5 <= r["start"] <= b + 0.5 or (glued and r["start"] <= a <= r["start"] + HUDDLE_SOON):
                 r["quiet"] = r["between"] = r["huddle_skip"] = True
                 overrides[str(r["id"])] = "skip"
                 break

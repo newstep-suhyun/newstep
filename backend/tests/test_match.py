@@ -965,6 +965,18 @@ def test_huddle_dips_trim_rally_end_and_skip_celebration_play():
     assert long[0]["end"] == 40.0
 
 
+def test_play_glued_to_previous_rally_then_celebration_is_not_a_rally():
+    """길게 분 끝 호루라기를 서브 호루라기로 들어 득점 뒤 장면이 랠리로 떨어져 나온 경우."""
+    dips = [(24.0, 26.0), (64.0, 66.0)]
+    rallies = [{"id": 0, "start": 10.0, "end": 22.1},             # 진짜 랠리
+               {"id": 1, "start": 22.3, "end": 35.0},             # 끝나자마자 시작 + 1.7초 뒤 세레모니 → 득점 뒤 장면
+               {"id": 2, "start": 60.0, "end": 70.0}]             # 앞 랠리와 떨어져 시작한 랠리는 그대로(끝만 당김)
+    ov = {}
+    match.apply_huddles(rallies, dips, ov)
+    assert rallies[1]["quiet"] and rallies[1]["huddle_skip"] and ov == {"1": "skip"}
+    assert not rallies[0].get("quiet") and not rallies[2].get("quiet") and rallies[2]["end"] == 64.0
+
+
 def test_two_views_decide_serve_side_and_drop_bad_view():
     """반대편 영상: 각 영상이 자기 쪽 코트 뒤쪽 사람 수를 센다. 서브하는 팀 뒤가 비어 있다."""
     truth = ["near", "far"] * 6 + ["near"] * 2 + ["far"] * 2
