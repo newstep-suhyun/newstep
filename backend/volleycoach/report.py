@@ -111,11 +111,12 @@ def _read_numbers(frames, cands: list[dict], w: int, h: int) -> dict:
 
 def analyze_player(video_path: str | Path, out_dir: str | Path, choice: int = 0, chosen_by_user: bool = False,
                    on_progress=None, point: tuple[int, float, float] | None = None, precise: bool = False,
-                   skill: str = DEFAULT) -> dict:
+                   skill: str = DEFAULT, moments: dict | None = None) -> dict:
     """2단계: 고른 선수의 동작(skill: spike/serve)을 분석해 리포트와 이미지를 만든다.
 
     choice: 후보 번호(0부터). point=(프레임, x비율, y비율)이면 그 위치를 누른 선수를 직접 따라가 분석한다.
     precise: 고정밀 모델로 선수 주변을 확대해 다시 인식한다(더 정확하지만 느림).
+    moments: 사용자가 결과 화면에서 고친 장면 {단계: 영상 시각(초)}. 자동으로 찾은 장면 대신 쓴다.
     """
     shown = [0.0]
 
@@ -130,7 +131,7 @@ def analyze_player(video_path: str | Path, out_dir: str | Path, choice: int = 0,
     fps, (w, h) = saved["fps"], saved["size"]
     cache = _Cache(out_dir)
     if saved.get("wide") is not None:          # 풀샷: 축소 프레임 없이 고해상도 구간만 읽는다(메모리 절약)
-        return _wide_player(video_path, out_dir, saved, choice, point, skill, progress, cache)
+        return _wide_player(video_path, out_dir, saved, choice, point, skill, progress, cache, moments)
     lo: list = []                               # 30fps 프레임(필요할 때만 읽는다)
 
     def lo_frames():
@@ -203,7 +204,7 @@ def analyze_player(video_path: str | Path, out_dir: str | Path, choice: int = 0,
         frames_k = None
     seq, frames, world = prepare(0, centers[0])
     return _finish_report(seq, frames, saved["truncated"], out_dir, progress, precise, skill, world=world,
-                          extra=extra)
+                          extra=extra, moments=moments)
 
 
 def _extend_track(video_path, cand: dict, fps: float, size: tuple[int, int], skill: str, cache, who, progress) -> dict:
@@ -375,7 +376,8 @@ def _refine(video_path, cache: _Cache, who, seq30, fps: float, step: int, w: int
 JUMP_AHEAD = 4.0       # 풀샷에서 누른 선수의 점프를 찾아 앞으로 더 따라가는 최대 시간(초)
 
 
-def _wide_player(video_path, out_dir: Path, saved: dict, choice: int, point, skill: str, progress, cache=None) -> dict:
+def _wide_player(video_path, out_dir: Path, saved: dict, choice: int, point, skill: str, progress, cache=None,
+                 moments: dict | None = None) -> dict:
     """풀샷 영상: 고른 후보(또는 누른 위치)의 선수를 고해상도로 따라가 분석한다(항상 고정밀 모델)."""
     from .wide import HiFrames, pick_guide, track_wide, world_for
 
@@ -403,7 +405,7 @@ def _wide_player(video_path, out_dir: Path, saved: dict, choice: int, point, ski
     cand = cache.get(who, make) if cache is not None else make()
     seq = sequence_for(cand, fps, w, h, "풀샷 영상에서 고른 선수를 확대해 분석했습니다", skill=skill)
     return _finish_report(seq, None, saved["truncated"], out_dir, progress, True, skill,
-                          world=world_for(cand, seq), hi=hi)
+                          world=world_for(cand, seq), hi=hi, moments=moments)
 
 
 def _hi_clip(hi, seq):
@@ -436,6 +438,33 @@ def _candidate(saved: dict, choice: int, chosen_by_user: bool):
     return cands[choice], prefix
 
 
+def _pick_point(seq, analysis) -> dict | None:
+    """분석한 선수의 몸 가운데(타점, 없으면 구간 가운데): {"t": 영상 시각, "x", "y": 화면 비율}.
+
+    정답 데이터를 샘플 점검에 쓸 때 같은 선수를 다시 고르는 데 쓴다."""
+    try:
+        from .pose import LM
+
+        i = analysis.phases.contact if analysis.phases.contact is not None else len(seq) // 2
+        c = seq.points[i, [LM["l_shoulder"], LM["r_shoulder"], LM["l_hip"], LM["r_hip"]]].mean(0)
+        return {"t": round((i + seq.offset) / seq.fps, 3), "x": round(float(c[0]) / seq.width, 4),
+                "y": round(float(c[1]) / seq.height, 4)}
+    except (IndexError, TypeError, ValueError, ZeroDivisionError):
+        return None
+
+
+def moment_frames(moments: dict | None, seq) -> dict[str, int]:
+    """사용자가 고친 장면 {단계: 영상 시각(초)} → 이 시퀀스의 프레임 번호. 분석 구간 밖의 장면은 버린다."""
+    out = {}
+    for k, t in (moments or {}).items():
+        if t is None:
+            continue
+        i = round(float(t) * seq.fps) - seq.offset
+        if 0 <= i < len(seq):
+            out[k] = i
+    return out
+
+
 def _fix_limbs(seq, frames, hi, progress):
     """겹친 다른 선수에게서 온 팔다리를 바로잡는다(limbs.py). 실패하면 원래 자세 그대로."""
     try:
@@ -456,8 +485,11 @@ def _fix_limbs(seq, frames, hi, progress):
 
 
 def _finish_report(seq, frames, truncated: bool, out_dir: Path, progress, precise: bool = False,
-                   skill: str = DEFAULT, world=None, hi=None, extra=None) -> dict:
+                   skill: str = DEFAULT, world=None, hi=None, extra=None, moments: dict | None = None) -> dict:
     seq, limb_info = _fix_limbs(seq, frames, hi, progress)
+    fixed = moment_frames(moments, seq)
+    if fixed:
+        seq = replace(seq, moments=fixed)
     progress("동작 분석 중", 0.95)
     analysis = analyze_any_view(seq, skill, frames, precise,
                                 lambda r: progress("3D 자세 계산 중", 0.95 + 0.01 * r), world=world)
@@ -474,6 +506,8 @@ def _finish_report(seq, frames, truncated: bool, out_dir: Path, progress, precis
     report["wide"] = hi is not None
     report["skill_name"] = skill_name(analysis.skill, analysis.kind)
     report["limbs"] = limb_info
+    report["corrected"] = sorted(fixed)        # 사용자가 직접 고친 장면(결과 화면에 표시)
+    report["pick"] = _pick_point(seq, analysis)
     if limb_info and limb_info.get("mirrored") and report.get("hitting_arm") in ("left", "right"):
         # 뒤에서 찍어 MediaPipe가 왼쪽·오른쪽 이름을 통째로 바꿔 붙였다(RTMO 기준): 보여 주는 이름만 바로잡는다
         report["hitting_arm"] = "left" if report["hitting_arm"] == "right" else "right"

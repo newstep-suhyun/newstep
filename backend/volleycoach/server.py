@@ -28,6 +28,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from .knowledge import REASONS, Knowledge, catalog
+from .labels import Labels, as_sample, errors as label_errors
 from .pose import cut_clip
 from . import gcs
 from .board import clean_boxes
@@ -167,8 +168,10 @@ class Jobs:
     def _finish(self, job_id: str, video: Path, choice: int, chosen_by_user: bool, point=None, precise=False):
         out = self.dir(job_id) / "out"
         self.write(job_id, state="running", stage="동작 분석 중", progress=0.86)
+        st = self.read(job_id) or {}
         report = analyze_player(video, out, choice, chosen_by_user, on_progress=self.progress(job_id),
-                                point=point, precise=precise, skill=(self.read(job_id) or {}).get("skill") or DEFAULT_SKILL)
+                                point=point, precise=precise, skill=st.get("skill") or DEFAULT_SKILL,
+                                moments=st.get("moments"))
         start = (self.read(job_id) or {}).get("clip_start")
         if start:                        # 긴 영상에서 고른 구간: 결과에 원래 영상 기준 시작 시각 표시
             report["clip_start"] = start
@@ -418,13 +421,36 @@ class Jobs:
             raise HTTPException(410, "원본 영상이 지워져서(분석 후 1시간 보관) 다시 분석할 수 없습니다. 영상을 다시 올려 주세요.")
         point = tuple(st["point"]) if st.get("point") else None
         choice = st.get("choice") or 0
-        prev = {k: st.get(k) for k in ("precise", "finished", "skill")}
+        prev = {k: st.get(k) for k in ("precise", "finished", "skill", "moments")}
         precise = bool(st.get("precise")) if skill else True
+        # 다른 기술로 다시 보면 단계 이름이 달라져 사용자가 고친 장면은 버린다
         self.write(job_id, state="queued", stage="대기 중", progress=0.86, error=None, created=time.time(),
-                   **({"skill": skill} if skill else {}))
+                   **({"skill": skill, "moments": None} if skill and skill != st.get("skill") else {}))
         # 다시 분석하다 선수를 못 따라가면 기존 결과를 그대로 두고 알려 준다
         self.pool.submit(self._safe, job_id, video,
                          lambda: self._finish(job_id, video, choice, chosen_by_user=True, point=point, precise=precise),
+                         back={"state": "done", "stage": "완료", "progress": 1.0, **prev})
+
+    def can_reanalyze(self, job_id: str) -> bool:
+        return next(self.dir(job_id).glob("input.*"), None) is not None and \
+            (self.dir(job_id) / "out" / "detections.pkl").exists()
+
+    def correct(self, job_id: str, moments: dict):
+        """사용자가 고친 장면으로 같은 선수·같은 설정을 다시 분석한다(지표·사진·영상이 그 장면 기준으로)."""
+        st = self.read(job_id)
+        if not st or st.get("state") != "done":
+            raise HTTPException(409, "분석이 끝난 결과만 고칠 수 있습니다.")
+        video = next(self.dir(job_id).glob("input.*"), None)
+        if video is None or not self.can_reanalyze(job_id):
+            raise HTTPException(410, "원본 영상이 지워져서 다시 계산할 수 없습니다.")
+        point = tuple(st["point"]) if st.get("point") else None
+        choice = st.get("choice") or 0
+        prev = {k: st.get(k) for k in ("precise", "finished", "skill", "moments")}
+        self.write(job_id, state="queued", stage="고친 장면으로 다시 계산 중", progress=0.86, error=None,
+                   created=time.time(), moments=moments)
+        self.pool.submit(self._safe, job_id, video,
+                         lambda: self._finish(job_id, video, choice, chosen_by_user=True, point=point,
+                                              precise=bool(st.get("precise"))),
                          back={"state": "done", "stage": "완료", "progress": 1.0, **prev})
 
     def result_dir(self, job_id: str) -> Path:
@@ -596,6 +622,9 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
     # 코치 지식·사용자 평가: 보관 폴더가 있으면 그곳(영구), 없으면 데이터 폴더
     knowledge = Knowledge((jobs.archive / "_knowledge") if jobs.archive else Path(data_dir) / "knowledge")
     app.state.knowledge = knowledge
+    # 정답 데이터: 사용자가 결과 화면에서 고친 장면(과 보관에 동의한 영상)
+    labels = Labels((jobs.archive / "_labels") if jobs.archive else Path(data_dir) / "labels")
+    app.state.labels = labels
     # 공유 링크: 토큰 → 분석 결과. 링크를 아는 사람은 접속 코드 없이 결과만 볼 수 있다
     shares = (jobs.archive / "_shares") if jobs.archive else Path(data_dir) / "shares"
     shares.mkdir(parents=True, exist_ok=True)
@@ -1012,6 +1041,67 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
         except ValueError as e:
             raise HTTPException(400, str(e))
         return {"ok": True}
+
+    # --- 정답 데이터: 결과 화면에서 장면 고치기 ---
+    @app.post("/api/jobs/{job_id}/moments")
+    def moments(request: Request, job_id: str, moments: dict = Body(...), keep_video: bool = Body(False)):
+        """moments: {단계 이름: 영상 시각(초) 또는 null(자동 그대로)}. 정답으로 저장하고, 원본 영상이 남아 있으면
+        그 장면으로 다시 분석한다. keep_video: 정확도 개선용으로 영상을 보관해도 된다는 사용자 동의."""
+        gate.check(request)
+        check_id(job_id)
+        st = jobs.read(job_id)
+        if not st or st.get("state") != "done" or st.get("kind") == "match":
+            raise HTTPException(409, "분석이 끝난 결과만 고칠 수 있습니다.")
+        try:
+            report = json.loads((jobs.result_dir(job_id) / "report.json").read_text("utf-8"))
+        except (OSError, ValueError):
+            raise HTTPException(404, "분석 결과를 찾을 수 없습니다.")
+        fps = float((report.get("video") or {}).get("fps") or 30)
+        phases = report.get("phases") or {}
+        keys = {p["key"] for p in report.get("phase_order") or []}
+        known = [(v["time_sec"], v["frame"]) for v in phases.values() if v and v.get("frame") is not None]
+        if not known:
+            raise HTTPException(409, "이 결과에는 고칠 장면이 없습니다.")
+        start = known[0][0] - known[0][1] / fps                 # 분석 구간이 시작하는 영상 시각
+        end = start + float((report.get("video") or {}).get("duration_sec") or 0)
+        clean = {}
+        for k, t in (moments or {}).items():
+            if k not in keys:
+                raise HTTPException(400, "알 수 없는 장면입니다.")
+            if t is None:
+                continue
+            try:
+                t = float(t)
+            except (TypeError, ValueError):
+                raise HTTPException(400, "장면 시각이 올바르지 않습니다.")
+            if not start - 0.01 <= t <= end + 0.01:
+                raise HTTPException(400, "분석 구간 밖의 장면입니다.")
+            clean[k] = round(t, 3)
+        if not clean:
+            raise HTTPException(400, "고친 장면이 없습니다.")
+        auto = {k: v["time_sec"] for k, v in phases.items() if k in keys and v and v.get("time_sec") is not None
+                and k not in (report.get("corrected") or [])}
+        rec = labels.save(job_id, {
+            "skill": report.get("skill") or st.get("skill") or DEFAULT_SKILL, "fps": fps, "moments": clean, "auto": auto,
+            "view": report.get("view"), "wide": bool(report.get("wide")), "precise": bool(st.get("precise")),
+            "point": st.get("point"), "pick": report.get("pick"), "clip_start": report.get("clip_start"),
+            "keep_video": bool(keep_video)})
+        video = next(jobs.dir(job_id).glob("input.*"), None)
+        kept = bool(keep_video and video is not None)
+        if kept:          # 큰 영상은 보관 폴더(Cloud Storage) 복사가 오래 걸려 따로 한다
+            threading.Thread(target=labels.keep_video, args=(job_id, video), daemon=True).start()
+        again = jobs.can_reanalyze(job_id)
+        if again:
+            jobs.correct(job_id, {**(st.get("moments") or {}), **clean})
+        return {"saved": True, "reanalyzing": again, "video_kept": kept, "auto": rec.get("auto")}
+
+    @app.get("/api/coach/labels")
+    def coach_labels(request: Request):
+        """코치 화면: 모은 정답, 단계별 자동 장면 오차, samples.json에 붙여 넣을 항목(영상 보관한 것)."""
+        check_admin(request)
+        recs = labels.all()
+        return {"count": len(recs), "errors": label_errors(recs), "items": recs[:200],
+                "samples": [s for s in map(as_sample, recs) if s], "persistent": bool(jobs.archive)}
 
     # --- 학습: 코치 화면 ---
     @app.get("/api/coach/knowledge")

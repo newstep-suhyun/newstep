@@ -10,7 +10,7 @@ import numpy as np
 
 from .geometry import angle, angle_from_vertical_up, midpoint
 from .pose import LM, PoseSequence, snap_contact
-from .spike import Metric, Phases, SpikeAnalysis, _grade, _knee_angles, ankle_lift, body_scale, camera_view
+from .spike import Metric, Phases, SpikeAnalysis, apply_moments, _grade, _knee_angles, ankle_lift, body_scale, camera_view
 
 FLOAT_PHASES = [("toss", "토스"), ("contact", "타점"), ("follow", "팔로스루")]
 JUMP_PHASES = [("toss", "토스"), ("takeoff", "도약"), ("contact", "타점"), ("landing", "착지")]
@@ -82,7 +82,7 @@ def find_serve_phases(seq: PoseSequence) -> tuple[Phases, str, str, list[str]]:
     b = min(n, ph.contact + int(0.6 * fps) + 1)
     if b - ph.contact >= 3:
         ph.follow = ph.contact + int(np.argmax(wrist_y[ph.contact:b]))
-    return ph, side, kind, warnings
+    return apply_moments(ph, seq), side, kind, warnings
 
 
 def serve_direction(seq: PoseSequence, contact: int) -> float:

@@ -2,6 +2,7 @@
 
 import json
 import time
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -9,7 +10,7 @@ from fastapi.testclient import TestClient
 
 from volleycoach import server
 from volleycoach.annotate import save_keyframes
-from volleycoach.report import build_report
+from volleycoach.report import build_report, moment_frames
 from volleycoach.spike import analyze_spike
 
 from .synthetic import make_spike
@@ -31,10 +32,12 @@ def fake_find(video, out, on_progress=None, target=None):
 
 
 def fake_analyze(video, out, choice=0, chosen_by_user=False, on_progress=None, point=None, precise=False,
-                 skill="spike"):
+                 skill="spike", moments=None):
     if point and point[1] == 0.99 or (precise and point and point[1] == 0.77):   # 선수를 놓친 경우 흉내
         raise ValueError("선수를 충분히 따라가지 못했습니다.")
     seq = make_spike(good=False)
+    fixed = moment_frames(moments, seq)
+    seq = replace(seq, moments=fixed)
     a = analyze_spike(seq)
     frames = [np.full((seq.height, seq.width, 3), 90, np.uint8) for _ in range(len(seq))]
     report = build_report(a, seq, save_keyframes(frames, seq, a, out))
@@ -42,6 +45,8 @@ def fake_analyze(video, out, choice=0, chosen_by_user=False, on_progress=None, p
     report["point"] = point
     report["precise"] = precise
     report["skill"] = skill
+    report["corrected"] = sorted(fixed)
+    report["pick"] = {"t": 1.0, "x": 0.5, "y": 0.5}
     (out / "detections.pkl").write_bytes(b"x")
     (out / "motion.mp4").write_bytes(bytes(range(256)) * 4)
     report["motion"] = {"file": "motion.mp4", "fps": 30.0, "frames": 80, "duration": 2.67}
@@ -432,6 +437,7 @@ def test_upload_with_start_cuts_clip(client, monkeypatch, tmp_path):
 
 def test_cut_clip_and_time_based_reading(tmp_path):
     import cv2
+
     from volleycoach.pose import cut_clip, read_frames
 
     src = tmp_path / "long.mp4"
@@ -490,3 +496,37 @@ def test_delete_job_removes_everything(tmp_path, monkeypatch):
     assert c.get(f"/api/jobs/{job}").status_code == 404
     assert c.get(f"/api/shared/{tok}").status_code == 404
     assert c.delete(f"/api/jobs/{job}").status_code == 404
+
+
+def test_user_corrects_contact_and_it_is_saved_as_ground_truth(client, tmp_path):
+    job = client.post("/api/analyze", files={"video": ("spike.mp4", b"fake video", "video/mp4")}).json()["job_id"]
+    body = wait(client, job)
+    ph = body["report"]["phases"]
+    fps = body["report"]["video"]["fps"]
+    auto = ph["contact"]["time_sec"]
+    new = round(auto + 3 / fps, 3)                                   # 세 장면 뒤가 진짜 타점
+    assert client.post(f"/api/jobs/{job}/moments", json={"moments": {"nope": 1.0}}).status_code == 400
+    assert client.post(f"/api/jobs/{job}/moments", json={"moments": {"contact": 999.0}}).status_code == 400
+    r = client.post(f"/api/jobs/{job}/moments", json={"moments": {"contact": new, "landing": None},
+                                                      "keep_video": True})
+    assert r.status_code == 200 and r.json()["reanalyzing"] and r.json()["video_kept"]
+    body = wait(client, job, pick=False)
+    assert body["state"] == "done"
+    assert abs(body["report"]["phases"]["contact"]["time_sec"] - new) < 1e-6
+    assert body["report"]["corrected"] == ["contact"]
+    rec = client.app.state.labels.get(job)
+    assert rec["moments"] == {"contact": new} and rec["auto"]["contact"] == auto
+    for _ in range(50):                                                 # 영상 보관은 따로(스레드) 한다
+        if (client.app.state.labels.get(job) or {}).get("video"):
+            break
+        time.sleep(0.05)
+    labels = client.get("/api/coach/labels").json()                    # 코드 없는 개인 PC 실행: 코치 화면 열림
+    assert labels["count"] == 1 and labels["errors"]["contact"]["n"] == 1
+    assert labels["errors"]["contact"]["early"] == 1.0                 # 자동 장면이 일찍 잡혔다
+    sample = labels["samples"][0]
+    assert sample["events"]["contact"][0] == new and sample["pick"]["x"] == 0.5
+    # 다시 고치면 처음 자동 장면은 그대로 남는다
+    client.post(f"/api/jobs/{job}/moments", json={"moments": {"takeoff": ph["takeoff"]["time_sec"]}})
+    wait(client, job, pick=False)
+    rec = client.app.state.labels.get(job)
+    assert rec["auto"]["contact"] == auto

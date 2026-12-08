@@ -60,6 +60,7 @@ class PoseSequence:
     ball_contacts: tuple = ()   # 공 추적으로 찾은, 공이 손에 맞은 프레임들(이 구간 기준)
     raw: np.ndarray | None = field(default=None, repr=False, compare=False)     # 부드럽게 하기 전 좌표
     hidden: np.ndarray | None = field(default=None, repr=False, compare=False)  # (프레임, 33) 그리지 않을 관절
+    moments: dict = field(default_factory=dict, repr=False, compare=False)       # 사용자가 고친 장면 {단계: 프레임}
 
     def __len__(self) -> int:
         return len(self.points)

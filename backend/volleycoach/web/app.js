@@ -897,7 +897,7 @@ function renderManualPick(id, scenes) {
 
 // ---------- 슬로우 모션 + 장면별 코멘트 ----------
 
-function renderMotion(report, coach, src, serverSrc) {
+function renderMotion(report, coach, src, serverSrc, editId = null) {
   const m = report.motion;
   if (!m || !src) return null;
   const fixBy = {};
@@ -957,7 +957,8 @@ function renderMotion(report, coach, src, serverSrc) {
     lastT = c.t + tol;
     showCue(c);
   };
-  const chips = cues.map((c) => el("button", { class: "chip", type: "button", "data-k": c.k, onclick: () => seek(c) }, c.label));
+  const chips = cues.map((c) => el("button", { class: "chip", type: "button", "data-k": c.k, onclick: () => seek(c) }, c.label,
+    (report.corrected || []).includes(c.k) ? el("span", { class: "badge fixed", title: "직접 고친 장면" }, "✏️") : null));
   const speeds = [0.25, 0.5, 1].map((v) => el("button", { class: `chip ${v === speed ? "on" : ""}`, type: "button", onclick: (e) => {
     speed = v; video.playbackRate = v;
     speeds.forEach((b) => b.classList.toggle("on", b === e.currentTarget));
@@ -1005,17 +1006,103 @@ function renderMotion(report, coach, src, serverSrc) {
   });
   video.addEventListener("click", () => playBtn.click());
   showCue(null);
+  const editor = editId ? momentEditor(editId, report, m, video, () => { playId++; clearTimeout(resumeTimer); }, caption) : null;
 
   return el("section", { class: "card motion" },
     el("h2", {}, "🎬 슬로우 모션"),
     el("p", { class: "muted small" }, `${(report.skill === "serve" && report.kind === "jump") ? "토스부터 착지까지" : skillOf(report.skill).span || "동작"} ${m.duration}초 구간이에요. 장면 버튼을 누르면 그 순간으로 이동해요.`),
     el("div", { class: "player" }, video),
     videoErr,
+    editor,
     el("div", { class: "chips" }, chips),
     el("div", { class: "motion-controls" }, playBtn,
       el("div", { class: "chips" }, speeds),
       el("label", { class: "small" }, autoStop, " 장면마다 멈춤")),
     caption);
+}
+
+// ✏️ 장면 고치기: 슬로우 영상을 한 장면씩 넘겨 도약·타점·착지 등을 직접 정한다.
+// 고친 장면은 정답 데이터로 모여 프로그램 정확도를 재고 고치는 데 쓰이고, 원본이 남아 있으면 그 장면으로 다시 계산한다.
+function momentEditor(id, report, m, video, stopPlayback, caption) {
+  const fps = report.video?.fps || m.fps;
+  const known = Object.values(report.phases || {}).find((p) => p && p.frame != null && p.time_sec != null);
+  if (!known) return null;
+  const start = known.time_sec - known.frame / fps;                     // 슬로우 영상 첫 장면의 원래 영상 시각
+  const keys = phasesOf(report).filter(([k]) => report.phases?.[k]?.frame != null || ["takeoff", "contact", "landing"].includes(k));
+  const chosen = {};                                                    // 단계 → 슬로우 영상 장면 번호
+  const frameNow = () => Math.min(m.frames - 1, Math.max(0, Math.floor(video.currentTime * m.fps + 1e-3)));
+  const timeOf = (f) => Math.round((start + f / fps) * 1000) / 1000;
+  const goFrame = (f) => {
+    stopPlayback();
+    video.pause();
+    video.currentTime = (Math.min(m.frames - 1, Math.max(0, f)) + 0.5) / m.fps;
+  };
+  const now = el("b", {});
+  const showNow = () => { now.textContent = `${frameNow() + 1} / ${m.frames}장면 · ${timeOf(frameNow()).toFixed(2)}초`; };
+  video.addEventListener("timeupdate", showNow);
+  video.addEventListener("seeked", showNow);
+
+  const rows = keys.map(([k, label]) => {
+    const auto = report.phases?.[k]?.frame;
+    const val = el("span", { class: "muted small moment-val" });
+    const look = el("button", { class: "chip ghost", type: "button", onclick: () => goFrame(chosen[k] ?? auto) }, "보기");
+    const undo = el("button", { class: "chip ghost", type: "button", onclick: () => { delete chosen[k]; show(); } }, "되돌리기");
+    const show = () => {
+      const f = chosen[k] ?? auto;
+      val.textContent = f == null ? "못 찾음" : `${timeOf(f).toFixed(2)}초${chosen[k] != null ? " ✏️" : ""}`;
+      row.classList.toggle("changed", chosen[k] != null);
+      look.hidden = f == null;
+      undo.hidden = chosen[k] == null;
+    };
+    const row = el("div", { class: "moment-row" },
+      el("span", { class: "moment-name" }, label.replace(/^\d+\. /, "")), val,
+      el("button", { class: "chip", type: "button", onclick: () => { chosen[k] = frameNow(); show(); } }, "지금 장면"),
+      look, undo);
+    show();
+    return row;
+  });
+  const keep = el("input", { type: "checkbox" });
+  const msg = el("p", { class: "small", hidden: true });
+  const save = el("button", { class: "btn", type: "button" }, "고친 장면으로 다시 계산");
+  save.addEventListener("click", async () => {
+    const moments = Object.fromEntries(Object.entries(chosen).map(([k, f]) => [k, timeOf(f)]));
+    if (!Object.keys(moments).length) { msg.textContent = "먼저 고칠 장면에서 '지금 장면'을 눌러 주세요."; msg.hidden = false; return; }
+    save.disabled = true;
+    try {
+      const { res, body } = await api(`api/jobs/${id}/moments`, { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ moments, keep_video: keep.checked }) });
+      if (!res.ok) throw new Error(body.error || "저장하지 못했어요.");
+      if (body.reanalyzing) {
+        await localDel(id);              // 이 기기에 저장된 예전 결과 대신 새 결과를 받도록
+        app.replaceChildren(fromTemplate("tpl-progress"));
+        setProgress("고친 장면으로 다시 계산하는 중…", 0.86);
+        pollTimer = setTimeout(() => showJob(id).catch(handleError), 800);
+        return;
+      }
+      msg.textContent = "✓ 고친 장면을 저장했어요. 원본 영상이 지워져(분석 후 1시간 보관) 수치는 다시 계산하지 못했지만, 정확도를 높이는 데 쓰여요.";
+      msg.hidden = false;
+    } catch (e) {
+      if (e instanceof NeedCode) return handleError(e);
+      msg.textContent = e.message; msg.hidden = false;
+    }
+    save.disabled = false;
+  });
+  const body = el("div", { class: "moment-body", hidden: true },
+    el("p", { class: "muted small" }, "◀ ▶로 한 장면씩 넘겨, 맞는 장면에서 '지금 장면'을 누르세요. ",
+      "타점은 손이 공에 닿는 순간, 도약은 마지막 발이 바닥에서 떨어지는 순간, 착지는 발이 처음 닿는 순간이에요."),
+    el("div", { class: "motion-controls" },
+      el("button", { class: "btn ghost", type: "button", onclick: () => goFrame(frameNow() - 1) }, "◀ 한 장면"),
+      el("button", { class: "btn ghost", type: "button", onclick: () => goFrame(frameNow() + 1) }, "한 장면 ▶"), now),
+    rows,
+    el("label", { class: "small keep" }, keep, " 이 영상을 분석 정확도를 높이는 데 쓰도록 보관해도 좋아요 (선택, 다른 곳에 공개하지 않아요)"),
+    el("div", {}, save), msg);
+  const toggle = el("button", { class: "btn ghost", type: "button", onclick: () => {
+    body.hidden = !body.hidden;
+    caption.hidden = !body.hidden;           // 고치는 동안엔 장면 설명을 숨겨 영상과 버튼이 한 화면에 보이게
+    toggle.textContent = body.hidden ? "✏️ 장면이 틀렸나요? 직접 고치기" : "닫기";
+    if (!body.hidden) { goFrame(frameNow()); showNow(); }
+  } }, "✏️ 장면이 틀렸나요? 직접 고치기");
+  return el("div", { class: "moment-edit" }, toggle, body);
 }
 
 // 🔊 코칭 듣기: 휴대폰·PC에 들어 있는 음성으로 총평·고칠 점·다음 연습을 읽어 준다(무료, 인터넷 불필요)
@@ -1180,7 +1267,7 @@ function renderResult(id, data, stored = false, shared = null) {
         stored ? el("span", { class: "saved" }, "✓ 이 기기에 저장됨") : null)),
 
     renderMotion(report, coach, report.motion ? (blobUrls[report.motion.file] || `${base}/media/${report.motion.file}`) : null,
-      report.motion ? `${base}/media/${report.motion.file}` : null),
+      report.motion ? `${base}/media/${report.motion.file}` : null, shared ? null : id),
 
     frames.length ? el("section", { class: "card" },
       el("h2", {}, "동작 단계별 장면"),
@@ -1599,6 +1686,7 @@ async function showCoach(msg) {
   const rows = Object.entries(stats).sort((a, b) => (b[1].down - b[1].up) - (a[1].down - a[1].up)).map(([key, s]) =>
     el("tr", {}, el("th", {}, title[key] || s.title || key), el("td", {}, `👍 ${s.up}`), el("td", {}, `👎 ${s.down}`),
       el("td", { class: "small muted" }, Object.entries(s.reasons).map(([r, n]) => `${reasons[r] || r} ${n}`).join(", "))));
+  const lab = await coachApi("api/coach/labels").then((r) => (r.res.ok ? r.body : null)).catch(() => null);
   app.replaceChildren(...[
     el("section", { class: "card" },
       el("h1", {}, "🧑‍🏫 코치 화면"),
@@ -1610,6 +1698,7 @@ async function showCoach(msg) {
       el("form", { class: "coach-form", onsubmit: add }, skillSel, itemSel, note, vTitle, vUrl, err,
         el("button", { class: "btn", type: "submit" }, "저장"))),
     el("section", { class: "card" }, el("h2", {}, "저장된 코치 지식"), saved.length ? saved : el("p", { class: "muted" }, "아직 없어요.")),
+    lab ? labelsCard(lab) : null,
     el("section", { class: "card" }, el("h2", {}, "사용자 평가"),
       rows.length ? el("table", { class: "metrics" }, el("tbody", {}, rows)) : el("p", { class: "muted" }, "아직 평가가 없어요."),
       recent.filter((r) => r.note).length ? el("div", {}, el("h3", {}, "최근 의견"),
@@ -1618,6 +1707,36 @@ async function showCoach(msg) {
           el("a", { href: `#/job/${r.job_id}`, class: "small" }, "결과 보기"))))) : null),
     el("div", { class: "actions" }, el("a", { class: "btn ghost", href: "#/" }, "처음으로")),
   ].filter(Boolean));
+}
+
+// 정답 데이터: 사용자가 결과 화면에서 고친 장면. 자동으로 찾은 장면이 얼마나 틀리는지(평균 오차) 보여 주고,
+// 영상 보관에 동의한 것은 샘플 점검(samples/samples.json) 항목으로 내려받는다.
+const MOMENT_NAMES = { load: "도약 준비", takeoff: "도약", peak: "최고점", contact: "타점/공 터치", landing: "착지",
+  toss: "토스", follow: "팔로스루", ready: "준비 자세" };
+function labelsCard(lab) {
+  const errs = Object.entries(lab.errors || {});
+  const download = () => {
+    const blob = new Blob([JSON.stringify(lab.samples, null, 1)], { type: "application/json" });
+    const a = el("a", { href: URL.createObjectURL(blob), download: "user-samples.json" });
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  };
+  return el("section", { class: "card" },
+    el("h2", {}, "📏 장면 정답 데이터"),
+    el("p", { class: "muted small" }, `사용자가 결과 화면에서 직접 고친 장면 ${lab.count}건 · 영상 보관 동의 ${lab.samples.length}건. `,
+      "자동으로 찾은 장면과 고친 장면의 차이가 프로그램 오차예요."),
+    errs.length ? el("table", { class: "metrics" },
+      el("thead", {}, el("tr", {}, el("th", {}, "장면"), el("th", {}, "건수"), el("th", {}, "평균 오차"), el("th", {}, "일찍 잡음"))),
+      el("tbody", {}, errs.map(([k, e]) => el("tr", {}, el("th", {}, MOMENT_NAMES[k] || k), el("td", {}, `${e.n}`),
+        el("td", { class: "val" }, `${e.mean.toFixed(2)}초`), el("td", {}, `${Math.round(e.early * 100)}%`)))))
+      : el("p", { class: "muted" }, "아직 고친 장면이 없어요."),
+    lab.items.length ? el("ul", { class: "notes" }, lab.items.slice(0, 20).map((r) => el("li", {},
+      el("b", {}, Object.entries(r.moments || {}).map(([k, t]) => {
+        const a = (r.auto || {})[k];
+        return `${MOMENT_NAMES[k] || k} ${a != null ? `${a}→` : ""}${t}초`;
+      }).join(", ")),
+      r.video ? " · 🎞 영상 보관" : "", " ", el("a", { href: `#/job/${r.job_id}`, class: "small" }, "결과 보기")))) : null,
+    lab.samples.length ? el("button", { class: "btn ghost", type: "button", onclick: download }, "⬇ 샘플 점검 항목 내려받기") : null);
 }
 
 async function reanalyze(id, button, skill = null) {

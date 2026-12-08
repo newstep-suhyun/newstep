@@ -3,6 +3,8 @@
     python samples/run.py --videos 영상폴더            # 모두 점검
     python samples/run.py --videos 영상폴더 --only toss  # 이름에 toss가 든 샘플만
     python samples/run.py --videos 영상폴더 --save       # 이번 결과를 기준(baseline.json)으로 저장
+    python samples/run.py --videos 영상폴더 --extra user-samples.json   # 앱에서 사용자가 고친 정답도 함께
+                                                       # (코치 화면 '샘플 점검 항목 내려받기', 영상은 _labels/videos)
 
 영상은 저장소에 넣지 않는다(개인 영상). samples.json에 파일 이름과 정답만 적는다.
 각 샘플:
@@ -152,6 +154,22 @@ def grade(sample: dict, res: dict) -> list[dict]:
     return rows
 
 
+def error_summary(rows_by_sample: dict[str, list[dict]]) -> list[str]:
+    """장면별 오차 요약: 평균 절대 오차와 평균 차이(−면 일찍 잡음). 고칠 때마다 이 숫자가 줄어야 한다."""
+    by: dict[str, list[float]] = {}
+    for rows in rows_by_sample.values():
+        for r in rows:
+            if "err" in r:
+                by.setdefault(r["name"], []).append(r["err"])
+    out = []
+    for name, errs in sorted(by.items()):
+        mae = sum(abs(e) for e in errs) / len(errs)
+        bias = sum(errs) / len(errs)
+        out.append(f"- {name}: {len(errs)}건 · 평균 오차 {mae:.2f}초 · 평균 차이 {bias:+.2f}초"
+                   f"{' (일찍 잡는 편)' if bias < -0.05 else ' (늦게 잡는 편)' if bias > 0.05 else ''}")
+    return out
+
+
 MARK = {True: "✅", False: "❌", None: "➖"}
 
 
@@ -182,8 +200,12 @@ def main():
     ap.add_argument("--only", default="", help="이름에 이 글자가 든 샘플만")
     ap.add_argument("--save", action="store_true", help="이번 결과를 기준으로 저장")
     ap.add_argument("--out", default="", help="결과 표(마크다운)를 이 파일에도 쓰기")
+    ap.add_argument("--extra", action="append", default=[], help="추가 샘플 목록(JSON 배열 또는 {samples: [...]})")
     args = ap.parse_args()
     samples = json.loads((HERE / "samples.json").read_text("utf-8"))["samples"]
+    for path in args.extra:
+        more = json.loads(Path(path).read_text("utf-8"))
+        samples += more["samples"] if isinstance(more, dict) else more
     base_path = HERE / "baseline.json"
     baseline = json.loads(base_path.read_text("utf-8")) if base_path.exists() else {}
     results, lines = {}, ["| 샘플 | 항목 | 결과 | 내용 | 기준 대비 |", "|---|---|---|---|---|"]
@@ -210,6 +232,9 @@ def main():
             lines.append(f"| {s['id']}{tag} | {r['name']} | {MARK[r['ok']]} | {r['detail']} | {c} |")
     lines.append("")
     lines.append(f"맞음 {total[True]} · 틀림 {total[False]} · 판단 못 함 {total[None]}")
+    summary = error_summary({k: v["rows"] for k, v in results.items()})
+    if summary:
+        lines += ["", "장면 오차(정답과 차이):"] + summary
     if worse:
         lines.append("")
         lines.append("⚠️ 기준보다 나빠진 항목:")

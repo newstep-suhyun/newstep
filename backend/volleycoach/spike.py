@@ -85,6 +85,14 @@ class SpikeAnalysis:
 SPIKE_PHASES = [("load", "도약 준비"), ("takeoff", "도약"), ("contact", "타점"), ("landing", "착지")]
 
 
+def apply_moments(ph: Phases, seq: PoseSequence) -> Phases:
+    """사용자가 결과 화면에서 직접 고친 장면(도약·타점·착지 등)이 있으면 자동으로 찾은 장면 대신 쓴다."""
+    for k, f in (getattr(seq, "moments", None) or {}).items():
+        if hasattr(ph, k) and f is not None and 0 <= int(f) < len(seq):
+            setattr(ph, k, int(f))
+    return ph
+
+
 def _grade(value: float, good: tuple[float, float], ok: tuple[float, float]) -> str:
     if good[0] <= value <= good[1]:
         return "good"
@@ -222,7 +230,7 @@ def find_phases(seq: PoseSequence) -> tuple[Phases, str, list[str]]:
             ph.load = start + int(np.argmin(knees[start:ph.takeoff + 1]))
         else:
             warnings.append("도약 전 준비 동작이 영상에 충분히 담기지 않았습니다.")
-    return ph, side, warnings
+    return apply_moments(ph, seq), side, warnings
 
 
 def analyze_spike(seq: PoseSequence) -> SpikeAnalysis:

@@ -11,7 +11,7 @@ import numpy as np
 from .geometry import angle, midpoint
 from .pose import LM, PoseSequence, snap_contact
 from .serve import serve_direction
-from .spike import Metric, Phases, SpikeAnalysis, _grade, _knee_angles, body_scale, camera_view
+from .spike import Metric, Phases, SpikeAnalysis, apply_moments, _grade, _knee_angles, body_scale, camera_view
 
 RECEIVE_PHASES = [("ready", "준비 자세"), ("contact", "공 받는 순간"), ("follow", "마무리")]
 
@@ -65,7 +65,7 @@ def find_receive_phases(seq: PoseSequence) -> tuple[Phases, list[str]]:
     e = min(n, ph.contact + int(0.6 * fps) + 1)
     if e - ph.contact >= 3:
         ph.follow = ph.contact + 1 + int(np.argmin(hands[ph.contact + 1:e, 1]))
-    return ph, warnings
+    return apply_moments(ph, seq), warnings
 
 
 def analyze_receive(seq: PoseSequence) -> SpikeAnalysis:

@@ -11,7 +11,7 @@ import numpy as np
 from .geometry import angle, midpoint
 from .pose import LM, PoseSequence, snap_contact
 from .serve import serve_direction
-from .spike import Metric, Phases, SpikeAnalysis, _grade, _knee_angles, body_scale, camera_view
+from .spike import Metric, Phases, SpikeAnalysis, apply_moments, _grade, _knee_angles, body_scale, camera_view
 
 SET_PHASES = [("ready", "준비"), ("contact", "공 받는 순간"), ("follow", "팔 뻗기")]
 
@@ -52,7 +52,7 @@ def find_set_phases(seq: PoseSequence) -> tuple[Phases, list[str]]:
         ph.ready = t - 1 - int(np.argmin(speed[s:t][::-1]))     # 멈춰 있던 순간 중 받기에 가장 가까운 순간
     else:
         warnings.append("공이 오기 전 준비 동작이 영상에 충분히 담기지 않았습니다.")
-    return ph, warnings
+    return apply_moments(ph, seq), warnings
 
 
 def analyze_set(seq: PoseSequence) -> SpikeAnalysis:

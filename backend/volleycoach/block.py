@@ -10,7 +10,7 @@ import numpy as np
 from .geometry import angle, midpoint
 from .pose import LM, PoseSequence
 from .serve import serve_direction
-from .spike import Metric, Phases, SpikeAnalysis, _grade, _knee_angles, ankle_lift, body_scale, camera_view
+from .spike import Metric, Phases, SpikeAnalysis, apply_moments, _grade, _knee_angles, ankle_lift, body_scale, camera_view
 
 BLOCK_PHASES = [("ready", "준비 자세"), ("takeoff", "도약"), ("contact", "블로킹 순간"), ("landing", "착지")]
 
@@ -25,7 +25,7 @@ def find_block_phases(seq: PoseSequence) -> tuple[Phases, list[str]]:
     if not air[ph.peak]:
         warnings.append("점프를 찾지 못했습니다. 발이 화면에 보이도록, 도약부터 착지까지 찍어 주세요.")
         ph.contact = ph.peak
-        return ph, warnings
+        return apply_moments(ph, seq), warnings
     t = ph.peak
     while t > 0 and air[t - 1]:
         t -= 1
@@ -51,7 +51,7 @@ def find_block_phases(seq: PoseSequence) -> tuple[Phases, list[str]]:
         ph.ready = b - 1 - int(np.argmin(speed[a:b][::-1]))     # 멈춰 있던 순간 중 도약에 가장 가까운 순간
     else:
         warnings.append("도약 전 준비 자세가 영상에 충분히 담기지 않았습니다.")
-    return ph, warnings
+    return apply_moments(ph, seq), warnings
 
 
 def analyze_block(seq: PoseSequence) -> SpikeAnalysis:

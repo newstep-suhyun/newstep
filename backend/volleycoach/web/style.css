@@ -396,3 +396,14 @@ dialog.rally-player .diag { margin: .3rem .9rem 0; color: #b8c0d0; word-break: b
 .score-in { width: 3.6em; padding: .35rem; font-size: 1rem; text-align: center; border: 1px solid #ccc; border-radius: 8px; }
 .review-box { margin: .6rem 0; text-align: center; }
 .review-head { margin: .2rem 0; }
+/* 장면 고치기 */
+.moment-edit { margin: .6rem 0; }
+.moment-body { margin-top: .6rem; }
+.moment-row { display: flex; align-items: center; gap: .35rem; padding: .3rem 0; border-bottom: 1px solid #f2f4f7; }
+.moment-val { flex: 1; white-space: nowrap; }
+.moment-row.changed .moment-name { color: var(--blue); }
+.moment-name { font-weight: 700; min-width: 4.2rem; white-space: nowrap; }
+.moment-row .chip { padding: .3rem .6rem; font-size: .8rem; white-space: nowrap; }
+.chip.ghost { color: var(--muted); }
+.moment-edit .keep { display: flex; gap: .4rem; align-items: flex-start; margin: .7rem 0; color: var(--muted); }
+.badge.fixed { background: #eef4ff; margin-left: .25rem; padding: 0 .3rem; }
