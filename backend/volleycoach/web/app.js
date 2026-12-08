@@ -1079,7 +1079,11 @@ function momentEditor(id, report, m, video, stopPlayback, caption) {
         pollTimer = setTimeout(() => showJob(id).catch(handleError), 800);
         return;
       }
-      msg.textContent = "✓ 고친 장면을 저장했어요. 원본 영상이 지워져(분석 후 1시간 보관) 수치는 다시 계산하지 못했지만, 정확도를 높이는 데 쓰여요.";
+      if (body.recomputed) {            // 원본은 지워졌지만 보관한 뼈대 좌표로 수치를 다시 계산했다
+        await localDel(id);
+        return showJob(id).catch(handleError);
+      }
+      msg.textContent = "✓ 고친 장면을 저장했어요. 이 결과는 원본 영상과 뼈대 좌표가 없어 수치는 다시 계산하지 못했지만, 정확도를 높이는 데 쓰여요.";
       msg.hidden = false;
     } catch (e) {
       if (e instanceof NeedCode) return handleError(e);
@@ -1269,9 +1273,10 @@ function renderResult(id, data, stored = false, shared = null) {
     renderMotion(report, coach, report.motion ? (blobUrls[report.motion.file] || `${base}/media/${report.motion.file}`) : null,
       report.motion ? `${base}/media/${report.motion.file}` : null, shared ? null : id),
 
-    frames.length ? el("section", { class: "card" },
+    frames.length || report.images_stale?.length ? el("section", { class: "card" },
       el("h2", {}, "동작 단계별 장면"),
       el("p", { class: "muted small" }, `${skillOf(report.skill).arms || "노란 선이 때리는 팔이에요."} 누르면 크게 볼 수 있어요.`),
+      report.images_stale?.length ? el("p", { class: "small" }, "✏️ 고친 장면의 사진은 원본 영상이 지워져 새로 만들지 못했어요. 위 슬로우 영상의 장면 버튼으로 확인해 주세요.") : null,
       el("div", { class: "frames" }, frames)) : null,
 
     coach.strengths.length ? el("section", { class: "card" },

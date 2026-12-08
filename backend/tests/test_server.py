@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 from volleycoach import server
 from volleycoach.annotate import save_keyframes
-from volleycoach.report import build_report, moment_frames
+from volleycoach.report import build_report, moment_frames, save_pose
 from volleycoach.spike import analyze_spike
 
 from .synthetic import make_spike
@@ -47,6 +47,7 @@ def fake_analyze(video, out, choice=0, chosen_by_user=False, on_progress=None, p
     report["skill"] = skill
     report["corrected"] = sorted(fixed)
     report["pick"] = {"t": 1.0, "x": 0.5, "y": 0.5}
+    save_pose(out, seq)
     (out / "detections.pkl").write_bytes(b"x")
     (out / "motion.mp4").write_bytes(bytes(range(256)) * 4)
     report["motion"] = {"file": "motion.mp4", "fps": 30.0, "frames": 80, "duration": 2.67}
@@ -530,3 +531,26 @@ def test_user_corrects_contact_and_it_is_saved_as_ground_truth(client, tmp_path)
     wait(client, job, pick=False)
     rec = client.app.state.labels.get(job)
     assert rec["auto"]["contact"] == auto
+
+
+def test_correction_after_video_is_deleted_recomputes_from_saved_pose(client):
+    job = client.post("/api/analyze", files={"video": ("spike.mp4", b"fake video", "video/mp4")}).json()["job_id"]
+    body = wait(client, job)
+    rep = body["report"]
+    fps = rep["video"]["fps"]
+    new = round(rep["phases"]["contact"]["time_sec"] + 4 / fps, 3)
+    old_value = {m["key"]: m["value"] for m in rep["metrics"]}["elbow_contact"]
+    server.REANALYZE_TTL, ttl = -1, server.REANALYZE_TTL
+    try:
+        client.app.state.jobs.cleanup()                              # 1시간이 지나 원본 영상이 지워짐
+    finally:
+        server.REANALYZE_TTL = ttl
+    r = client.post(f"/api/jobs/{job}/moments", json={"moments": {"contact": new}}).json()
+    assert r["saved"] and not r["reanalyzing"] and r["recomputed"]
+    body = client.get(f"/api/jobs/{job}").json()
+    rep2 = body["report"]
+    assert abs(rep2["phases"]["contact"]["time_sec"] - new) < 0.006 and rep2["corrected"] == ["contact"]
+    assert "contact" in rep2["images_stale"] and "contact" not in rep2["images"]       # 바뀐 장면 사진은 뺀다
+    assert rep2["images"].get("takeoff") == rep["images"].get("takeoff")              # 그대로인 장면 사진은 남긴다
+    assert {m["key"]: m["value"] for m in rep2["metrics"]}["elbow_contact"] != old_value
+    assert rep2["motion"] == rep["motion"] and body["coach"]["improvements"] is not None

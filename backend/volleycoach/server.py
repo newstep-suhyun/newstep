@@ -35,7 +35,7 @@ from .board import clean_boxes
 from .match import (analyze_match, fit_finals, rerender as match_rerender, score_match, score_rallies, set_target, shrink_source, split_rally,
                     thumb_at)
 from .referee import find_no_games
-from .report import analyze_player, find_players
+from .report import POSE_FILE, analyze_player, find_players, recompute_report
 from .skills import DEFAULT as DEFAULT_SKILL, SKILLS
 
 WEB_DIR = Path(__file__).parent / "web"
@@ -453,6 +453,27 @@ class Jobs:
                                               precise=bool(st.get("precise"))),
                          back={"state": "done", "stage": "완료", "progress": 1.0, **prev})
 
+    def recompute(self, job_id: str, moments: dict) -> bool:
+        """원본 영상이 지워진 결과: 보관한 뼈대 좌표로 고친 장면 기준 수치·코칭만 다시 계산한다."""
+        out = self.result_dir(job_id)
+        report = recompute_report(out, moments)
+        if report is None:
+            return False
+        st = self.read(job_id) or {}
+        coach = make_coach(report, out, self.coach, past=st.get("past"))
+        (out / "coach.json").write_text(json.dumps(coach, ensure_ascii=False, indent=2), encoding="utf-8")
+        if self.archive and out != self.archive / job_id:     # 서버 폴더에서 고쳤으면 보관본도 바꾼다
+            dest = self.archive / job_id
+            if dest.exists():
+                for name in RESULT_FILES:
+                    try:
+                        shutil.copyfile(out / name, dest / name)
+                    except OSError:
+                        traceback.print_exc()
+        if (self.dir(job_id) / "status.json").exists():
+            self.write(job_id, moments=moments)
+        return True
+
     def result_dir(self, job_id: str) -> Path:
         out = self.dir(job_id) / "out"
         if out.exists() or not self.archive:      # 분석 중·선수 선택 중에도 로컬 폴더 사용
@@ -469,7 +490,7 @@ class Jobs:
         except OSError:
             traceback.print_exc()
             return
-        for f in sorted([*out.glob("*.jpg"), *out.glob("*.mp4")]):
+        for f in sorted([*out.glob("*.jpg"), *out.glob("*.mp4"), *out.glob(POSE_FILE)]):
             if f.name.endswith(".part.mp4"):
                 continue
             for attempt in range(3):         # 큰 영상은 보관 폴더(Cloud Storage) 복사가 가끔 끊긴다 → 다시 시도
@@ -1081,6 +1102,7 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
             raise HTTPException(400, "고친 장면이 없습니다.")
         auto = {k: v["time_sec"] for k, v in phases.items() if k in keys and v and v.get("time_sec") is not None
                 and k not in (report.get("corrected") or [])}
+        prior = (labels.get(job_id) or {}).get("moments") or st.get("moments") or {}
         rec = labels.save(job_id, {
             "skill": report.get("skill") or st.get("skill") or DEFAULT_SKILL, "fps": fps, "moments": clean, "auto": auto,
             "view": report.get("view"), "wide": bool(report.get("wide")), "precise": bool(st.get("precise")),
@@ -1091,9 +1113,16 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
         if kept:          # 큰 영상은 보관 폴더(Cloud Storage) 복사가 오래 걸려 따로 한다
             threading.Thread(target=labels.keep_video, args=(job_id, video), daemon=True).start()
         again = jobs.can_reanalyze(job_id)
+        recomputed = False
         if again:
-            jobs.correct(job_id, {**(st.get("moments") or {}), **clean})
-        return {"saved": True, "reanalyzing": again, "video_kept": kept, "auto": rec.get("auto")}
+            jobs.correct(job_id, {**prior, **clean})
+        else:             # 원본이 지워졌으면 보관한 뼈대 좌표로 수치만 다시 계산
+            try:
+                recomputed = jobs.recompute(job_id, {**prior, **clean})
+            except Exception:
+                traceback.print_exc()
+        return {"saved": True, "reanalyzing": again, "recomputed": recomputed, "video_kept": kept,
+                "auto": rec.get("auto")}
 
     @app.get("/api/coach/labels")
     def coach_labels(request: Request):

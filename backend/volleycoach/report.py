@@ -438,6 +438,84 @@ def _candidate(saved: dict, choice: int, chosen_by_user: bool):
     return cands[choice], prefix
 
 
+def _truncated_note(skill: str) -> str:
+    return f"영상이 길어 앞 15초만 분석했습니다. {skill_name(skill)} 한 번이 담긴 짧은 영상을 올려 주세요."
+
+
+POSE_FILE = "pose.npz"
+
+
+def save_pose(out_dir: Path, seq, world=None, truncated: bool = False) -> None:
+    """분석한 뼈대 좌표(와 3D)를 결과와 함께 보관한다. 원본 영상이 지워진 뒤에도 사용자가 장면을 고치면
+    이것으로 수치를 다시 계산한다(recompute_report). 실패해도 분석 결과에는 영향 없음."""
+    try:
+        meta = {"fps": seq.fps, "width": seq.width, "height": seq.height, "offset": seq.offset, "note": seq.note,
+                "ball_contacts": [int(b) for b in seq.ball_contacts], "truncated": bool(truncated)}
+        arrays = {"points": seq.points.astype(np.float32), "visibility": seq.visibility.astype(np.float32),
+                  "detected": seq.detected.astype(bool)}
+        if seq.raw is not None:
+            arrays["raw"] = seq.raw.astype(np.float32)
+        if seq.hidden is not None:
+            arrays["hidden"] = seq.hidden.astype(bool)
+        if world is not None:
+            arrays["world"] = np.asarray(world, dtype=np.float32)
+        np.savez_compressed(Path(out_dir) / POSE_FILE, meta=np.array(json.dumps(meta)), **arrays)
+    except Exception:
+        import traceback
+        traceback.print_exc()
+
+
+def load_pose(path: Path):
+    """save_pose로 저장한 (자세 시퀀스, 3D 좌표 또는 None, 메타)."""
+    from .pose import PoseSequence
+
+    with np.load(path, allow_pickle=False) as z:
+        meta = json.loads(str(z["meta"]))
+        get = lambda k: z[k].astype(float) if k in z.files else None  # noqa: E731
+        seq = PoseSequence(points=z["points"].astype(float), visibility=z["visibility"].astype(float),
+                           detected=z["detected"].astype(bool), fps=meta["fps"], width=meta["width"],
+                           height=meta["height"], offset=meta["offset"], note=meta.get("note", ""),
+                           ball_contacts=tuple(meta.get("ball_contacts", ())), raw=get("raw"),
+                           hidden=z["hidden"].astype(bool) if "hidden" in z.files else None)
+        return seq, get("world"), meta
+
+
+KEEP_FIELDS = ("precise", "wide", "limbs", "reps", "guess", "filming", "motion", "clip_start")
+
+
+def recompute_report(out_dir: Path, moments: dict) -> dict | None:
+    """원본 영상 없이, 보관한 뼈대 좌표로 사용자가 고친 장면 기준 수치를 다시 계산해 report.json을 고쳐 쓴다.
+
+    사진은 새로 만들 수 없어 장면(프레임)이 그대로인 것만 남긴다. 슬로우 영상은 그대로 쓴다(장면 표시만 바뀜).
+    뼈대 좌표가 없으면(이 기능 전의 결과) None."""
+    out_dir = Path(out_dir)
+    if not (out_dir / POSE_FILE).exists():
+        return None
+    old = json.loads((out_dir / "report.json").read_text("utf-8"))
+    seq, world, meta = load_pose(out_dir / POSE_FILE)
+    fixed = moment_frames(moments, seq)
+    seq = replace(seq, moments=fixed)
+    analysis = analyze_any_view(seq, old.get("skill") or DEFAULT, None, bool(old.get("precise")), world=world)
+    if meta.get("truncated"):
+        analysis.warnings.insert(0, _truncated_note(analysis.skill))
+    was = {k: (v or {}).get("frame") for k, v in (old.get("phases") or {}).items()}
+    was.update({m["key"]: m.get("frame") for m in old.get("metrics") or []})
+    now = {k: v for k, v in analysis.phases.to_dict().items()}
+    now.update({m.key: m.frame for m in analysis.metrics})
+    images = {k: f for k, f in (old.get("images") or {}).items() if k in now and now[k] == was.get(k)}
+    phase_keys = [k for k, _ in analysis.phase_order]
+    if "summary" in (old.get("images") or {}) and all(now.get(k) == was.get(k) for k in phase_keys):
+        images["summary"] = old["images"]["summary"]
+    report = build_report(analysis, seq, images)
+    report.update({k: old[k] for k in KEEP_FIELDS if k in old})
+    report["skill_name"] = skill_name(analysis.skill, analysis.kind)
+    report["corrected"] = sorted(fixed)
+    report["pick"] = _pick_point(seq, analysis)
+    report["images_stale"] = sorted(k for k in (old.get("images") or {}) if k not in images)
+    (out_dir / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    return report
+
+
 def _pick_point(seq, analysis) -> dict | None:
     """분석한 선수의 몸 가운데(타점, 없으면 구간 가운데): {"t": 영상 시각, "x", "y": 화면 비율}.
 
@@ -491,11 +569,18 @@ def _finish_report(seq, frames, truncated: bool, out_dir: Path, progress, precis
     if fixed:
         seq = replace(seq, moments=fixed)
     progress("동작 분석 중", 0.95)
+    got = {}
+
+    def world_once():          # 3D를 실제로 구했으면(옆이 아닌 영상) 뼈대 좌표와 함께 보관한다
+        if "w" not in got:
+            got["w"] = world() if callable(world) else world
+        return got["w"]
     analysis = analyze_any_view(seq, skill, frames, precise,
-                                lambda r: progress("3D 자세 계산 중", 0.95 + 0.01 * r), world=world)
-    name = skill_name(analysis.skill)
+                                lambda r: progress("3D 자세 계산 중", 0.95 + 0.01 * r),
+                                world=world_once if world is not None else None)
     if truncated:
-        analysis.warnings.insert(0, f"영상이 길어 앞 15초만 분석했습니다. {name} 한 번이 담긴 짧은 영상을 올려 주세요.")
+        analysis.warnings.insert(0, _truncated_note(analysis.skill))
+    save_pose(out_dir, seq, got.get("w"), truncated)
     progress("결과 이미지 만드는 중", 0.96)
     clip, dseq = (frames[seq.offset:seq.offset + len(seq)] if frames is not None else None), seq
     if hi is not None:         # 풀샷: 선수 주변을 고해상도에서 잘라 선명하게 그린다
