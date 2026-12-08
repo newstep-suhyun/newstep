@@ -120,16 +120,21 @@ def body_scale(seq: PoseSequence) -> np.ndarray:
     return np.maximum(rolling_median(dist(mid_sh, mid_hip), int(seq.fps * 0.5)), 1.0)
 
 
-def ankle_lift(seq: PoseSequence) -> np.ndarray:
-    """프레임별 발 높이(앞뒤 지면 기준, 몸통 길이 비율)."""
+CORE_WINDOW = 0.6      # 초: 타점을 찾을 '높이 떠 있는' 구간은 이 기준으로(도약·착지 근처 팔 동작 제외)
+GROUND_WINDOW = 1.0    # 초: 앞뒤 이만큼 안에서 지면 높이를 찾는다. 높이 뛰면 체공이 0.9초쯤이라
+                       # 이보다 짧으면 공중 가운데쯤에서야 '떴다'고 보고 도약·착지를 늦게/이르게 잡는다
+
+
+def ankle_lift(seq: PoseSequence, window: float = GROUND_WINDOW) -> np.ndarray:
+    """프레임별 발 높이(앞뒤 window초 지면 기준, 몸통 길이 비율)."""
     ankle_y = np.maximum(seq.joint("l_ankle")[:, 1], seq.joint("r_ankle")[:, 1])  # 더 낮은 발
-    return local_lift(ankle_y, int(0.6 * seq.fps)) / body_scale(seq)
+    return local_lift(ankle_y, int(window * seq.fps)) / body_scale(seq)
 
 
-def hip_lift(seq: PoseSequence) -> np.ndarray:
+def hip_lift(seq: PoseSequence, window: float = GROUND_WINDOW) -> np.ndarray:
     """프레임별 엉덩이가 뜬 정도(앞뒤 기준, 몸통 길이 비율). 점프 때 발보다 조금 크게 움직여 0.8을 곱한다."""
     hip_y = (seq.joint("l_hip")[:, 1] + seq.joint("r_hip")[:, 1]) / 2
-    return 0.8 * local_lift(hip_y, int(0.6 * seq.fps)) / body_scale(seq)
+    return 0.8 * local_lift(hip_y, int(window * seq.fps)) / body_scale(seq)
 
 
 def camera_view(seq: PoseSequence, frames: slice | None = None) -> str:
@@ -148,35 +153,44 @@ def find_phases(seq: PoseSequence) -> tuple[Phases, str, list[str]]:
     """점프 구간을 먼저 찾고, 그 안에서 때리는 팔과 타점을 찾는다."""
     warnings: list[str] = []
     n, fps = len(seq), seq.fps
-    lift = ankle_lift(seq)
+    lift, short = ankle_lift(seq), ankle_lift(seq, CORE_WINDOW)
     if lift.max() <= 0.10:
         # 발로는 점프가 안 보임(겹친 선수 다리가 붙었거나 발이 가려짐) → 엉덩이 높이로 찾는다
         hip = hip_lift(seq)
         if hip.max() > 0.15:
-            lift = hip
+            lift, short = hip, hip_lift(seq, CORE_WINDOW)
             warnings.append("발이 잘 보이지 않아 엉덩이 높이로 점프 순간을 찾았습니다.")
     ph = Phases()
-    ph.peak = int(np.argmax(lift))
+    ph.peak = int(np.argmax(short)) if short.max() > 0.10 else int(np.argmax(lift))
 
-    # 발이 앞뒤 지면보다 몸통 길이의 10% 이상 떠 있으면 공중으로 본다.
-    airborne = lift > 0.10
-    if airborne[ph.peak]:
-        t = ph.peak
-        while t > 0 and airborne[t - 1]:
+    def air_span(lv, top):
+        """top이 든 공중 구간(발이 앞뒤 지면보다 몸통 길이의 10% 넘게 뜬 구간) (시작, 끝) 또는 None."""
+        air = lv > 0.10
+        if not air[top]:
+            return None
+        t = top
+        while t > 0 and air[t - 1]:
             t -= 1
-        ph.takeoff = t
-        l = ph.peak
-        while l < n - 1 and airborne[l + 1]:
-            l += 1
-        ph.landing = l + 1 if l < n - 1 else None
+        e = top
+        while e < n - 1 and air[e + 1]:
+            e += 1
+        return t, e
+
+    span = air_span(lift, int(np.argmax(lift))) or air_span(lift, ph.peak)
+    if span is not None:
+        ph.takeoff = span[0]
+        ph.landing = span[1] + 1 if span[1] < n - 1 else None
         if ph.landing is None:
             warnings.append("착지 장면이 영상에 없습니다. 착지까지 찍으면 착지 자세도 분석할 수 있습니다.")
     else:
         warnings.append("점프(발이 지면에서 떨어진 구간)를 찾지 못했습니다. 발이 화면에 보이도록 촬영해 주세요.")
 
-    # 때리는 팔과 타점: 공중 구간(없으면 전체)에서 가장 빠른 하향 스윙 직전, 손목이 가장 높은 순간
-    a0 = ph.takeoff if ph.takeoff is not None else 0
-    a1 = ph.landing if ph.landing is not None else n - 1
+    # 때리는 팔과 타점: 몸이 높이 떠 있는 동안(짧은 기준으로 본 공중 구간, 없으면 전체)에서
+    # 가장 빠른 하향 스윙 직전, 손목이 가장 높은 순간. 도약·착지 근처의 팔 움직임은 섞지 않는다.
+    core = air_span(short, ph.peak) if short.max() > 0.10 else None
+    a0, a1 = core if core is not None else (ph.takeoff or 0, ph.landing if ph.landing is not None else n - 1)
+    if core is not None and core[1] < n - 1:
+        a1 = core[1] + 1
     side = hitting_side(seq, a0, a1)
     wrist_y = seq.joint(f"{side[0]}_wrist")[:, 1]
     down = np.r_[0, np.diff(wrist_y)]

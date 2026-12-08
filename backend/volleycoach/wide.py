@@ -282,7 +282,7 @@ def pick_guide(tracks: list[dict], frame: int, xy: tuple[float, float]) -> dict 
 
 def _rtmo_body(frame, pred, tall: float, torso: list, misses: int, g, off_guide, size=(0.7, 1.4)):
     """자세 인식이 그 선수를 놓친 장면: 여러 사람 모델(RTMO)로 예상 위치 주변 사람들의 몸통을 찾아
-    그 선수 것으로 보이는 몸통 중심(고해상도 좌표)을 돌려준다. 없으면 None.
+    그 선수 것으로 보이는 (몸통 중심, 관절 (17,3))(고해상도 좌표)을 돌려준다. 없으면 None.
 
     점프 순간엔 몸이 예상보다 한참 위에 있을 수 있어 위쪽 거리는 덜 따지고, 대신 몸통 크기가 비슷해야 한다.
     도약하는 순간 다른 선수들과 겹치면 MediaPipe는 아무도 못 찾거나 합쳐진 사람을 내놓는데, RTMO는 사람마다 따로 찾는다."""
@@ -310,8 +310,32 @@ def _rtmo_body(frame, pred, tall: float, torso: list, misses: int, g, off_guide,
         up = -dv[1] if dv[1] < 0 else 0.0
         gap = float(np.hypot(dv[0], dv[1] + 0.65 * up))
         if gap <= (0.6 + 0.15 * misses) * ref_t and (best is None or gap < best[0]):
-            best = (gap, c)
-    return None if best is None else best[1]
+            best = (gap, c, q.copy())
+    if best is None:
+        return None
+    q = best[2]
+    q[:, :2] += (x0, y0)
+    return best[1], q
+
+
+# RTMO(COCO 17점) → MediaPipe 33점: 없는 점(손끝·발끝·얼굴 세부)은 가까운 관절 위치를 그대로 쓴다
+_FROM_COCO = {0: 0, 1: 1, 2: 1, 3: 1, 4: 2, 5: 2, 6: 2, 7: 3, 8: 4, 9: 0, 10: 0, 11: 5, 12: 6, 13: 7, 14: 8,
+              15: 9, 16: 10, 17: 9, 19: 9, 21: 9, 18: 10, 20: 10, 22: 10, 23: 11, 24: 12, 25: 13, 26: 14,
+              27: 15, 28: 16, 29: 15, 31: 15, 30: 16, 32: 16}
+
+
+def _coco_pose(k: np.ndarray):
+    """RTMO 관절 (17,3) → MediaPipe 형식 ((33,2) 좌표, (33,) 보이는 정도)."""
+    idx = [_FROM_COCO[j] for j in range(33)]
+    return k[idx, :2].astype(float), k[idx, 2].astype(float)
+
+
+def _past_peak(track: dict, fps: float, i: int) -> bool:
+    """지금까지 따라간 자세에 뚜렷한 점프가 있고, 그 최고점에서 0.15초 넘게 지났나."""
+    s0, s1 = min(track), max(track)
+    pts, _, _ = _track_arrays(track, s0, s1)
+    jump, peak = jump_score(smooth(pts), fps)
+    return jump >= JUMP_CLEAR and i - (s0 + peak) >= 0.15 * fps
 
 
 def _jump_done(track: dict, fps: float) -> bool:
@@ -494,9 +518,14 @@ def track_wide(hi: HiFrames, fps: float, start: int, xy: tuple[float, float], pr
             return float(np.linalg.norm((q[LM["l_shoulder"]] + q[LM["r_shoulder"]]) / 2
                                         - (q[LM["l_hip"]] + q[LM["r_hip"]]) / 2))
 
+        landed = [False]    # 점프 최고점을 지났나(앞으로 따라갈 때)
+
         def size_range(misses, high_up=False):
-            """받아들일 몸통 길이 비율(최근 값 기준). 점프하는 기술은 좁게 본다: 네트 앞 겹침에서
-            뒤쪽(카메라에서 먼) 선수는 몸통이 20~30% 작게 보이는데, 넓게 보면 그 선수로 넘어간다."""
+            """받아들일 몸통 길이 비율(최근 값 기준). 점프하는 기술은 최고점을 지난 뒤엔 좁게 본다: 착지하면
+            네트 앞에 모인 선수들과 겹치는데, 뒤쪽(카메라에서 먼) 선수는 몸통이 20~30% 작게 보여
+            넓게 보면 그 선수로 넘어간다(도움닫기 땐 몸을 숙이거나 가려져 크기가 많이 흔들려 넓게 본다)."""
+            if landed[0]:
+                return max(0.55, 0.8 - 0.03 * misses), min(1.6, 1.25 + 0.04 * misses)
             return (0.75, 1.35) if high_up else (0.55, 1.6)
 
         def pose_in(frame, c, side, expect, tall, g=None, misses=0):
@@ -540,12 +569,15 @@ def track_wide(hi: HiFrames, fps: float, start: int, xy: tuple[float, float], pr
             tall, vel, misses = box[3], np.zeros(2), 0
             i = start if step == 1 else start - 1
             end_i = hi_i
+            landed[0] = step == 1 and jumps and body is not None     # 최고점에서 다시 따라갈 땐 앞쪽은 이미 내려오는 중
             while lo_i <= i and hi.has(i) and misses <= int((1.0 if jumps else 0.5) * fps):
                 if i > end_i:
                     if step != 1 or i > far_i or _jump_done(track, fps):
                         break
                     end_i = i + int(0.3 * fps)          # 점프가 아직 없으면 조금씩 더 따라간다
                     total += int(0.3 * fps)
+                if step == 1 and jumps and not landed[0] and len(track) > fps and (i - start) % 3 == 0:
+                    landed[0] = _past_peak(track, fps, i)
                 frame = hi.get(i)
                 pred = core + vel
                 g = guide_box(guide, i, hi.scale)
@@ -594,9 +626,14 @@ def track_wide(hi: HiFrames, fps: float, start: int, xy: tuple[float, float], pr
                 else:
                     seen = _rtmo_body(frame, pred, tall, torso, misses, g, off_guide, size_range(misses)) if jumps else None
                     if seen is not None:
-                        # 자세 인식은 못 했지만(겹침·흐림) 여러 사람 모델로 그 선수 몸통은 찾음 → 위치만 이어 간다
-                        vel = 0.5 * vel + 0.5 * (seen - core)
-                        core = seen
+                        # 자세 인식은 못 했지만(겹침·흐림·공중에서 흔들림) 여러 사람 모델로 그 선수를 찾음 →
+                        # 그 관절을 이 장면 자세로 쓴다(3D는 없음: 앞뒤 값으로 메워진다)
+                        c, k = seen
+                        vel = 0.5 * vel + 0.5 * (c - core)
+                        core = c
+                        q, vis = _coco_pose(k)
+                        torso.append(torso_of(q))
+                        track[i] = (q / hi.scale, vis)
                     else:
                         vel *= 0.8
                         core = pred

@@ -411,7 +411,8 @@ def _hi_clip(hi, seq):
     from dataclasses import replace
 
     P = seq.points * hi.scale
-    lo, top = np.nanpercentile(P, 2, axis=(0, 1)), np.nanpercentile(P, 98, axis=(0, 1))
+    # 가장 높이 뜬 순간(머리·손·공)이 잘리지 않게 거의 끝까지 담는다(점프는 전체 장면의 일부라 2%로 자르면 잘림)
+    lo, top = np.nanpercentile(P, 0.5, axis=(0, 1)), np.nanpercentile(P, 99.5, axis=(0, 1))
     body = float(np.median(P[:, :, 1].max(1) - P[:, :, 1].min(1)))
     pad = 0.6 * body
     x0, y0 = int(max(0, lo[0] - pad)), int(max(0, lo[1] - pad))

@@ -138,3 +138,28 @@ def test_toss_with_small_jump_and_result_sequence_guess():
     cand = rank_candidates(dets, s.fps, s.width, s.height)[0]
     assert guess_skill(cand, s.fps)["skill"] == "toss"
     assert guess_sequence(s)["skill"] == "toss"
+
+
+def test_long_airtime_takeoff_and_landing():
+    """높이 뛰어 체공이 0.9초쯤 되면, 지면 기준을 0.6초 안에서만 찾을 때 공중 가운데쯤에서야
+    '떴다'고 봐 도약은 늦게, 착지는 이르게 잡혔다. 발이 실제로 떨어지고 닿는 순간을 잡아야 한다."""
+    from volleycoach.pose import LM, PoseSequence
+    from volleycoach.spike import find_phases
+
+    fps, n, up, down = 30.0, 100, 35, 62           # 35~61프레임 공중(0.9초)
+    base = np.zeros((33, 2))
+    put = {"l_shoulder": (90, 100), "r_shoulder": (110, 100), "l_hip": (94, 150), "r_hip": (106, 150),
+           "l_elbow": (85, 125), "r_elbow": (115, 125), "l_wrist": (84, 148), "r_wrist": (116, 148),
+           "l_knee": (93, 180), "r_knee": (107, 180), "l_ankle": (92, 210), "r_ankle": (108, 210)}
+    for k, v in put.items():
+        base[LM[k]] = v
+    pts = np.repeat(base[None], n, axis=0)
+    h = 90 * np.sin(np.linspace(0, np.pi, down - up + 2))[1:-1]
+    pts[up:down, :, 1] -= h[:, None]
+    pts[44:52, LM["r_wrist"], 1] -= 120              # 때리는 팔: 들었다가
+    pts[52:55, LM["r_wrist"], 1] += 40                # 빠르게 내려침
+    seq = PoseSequence(points=pts, visibility=np.ones((n, 33)), detected=np.ones(n, dtype=bool), fps=fps,
+                       width=300, height=300)
+    ph, side, _ = find_phases(seq)
+    assert abs(ph.takeoff - up) <= 2 and abs(ph.landing - down) <= 2, (ph.takeoff, ph.landing)
+    assert up < ph.contact < down

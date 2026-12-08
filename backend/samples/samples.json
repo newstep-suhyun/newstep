@@ -84,7 +84,7 @@
    "skill": "spike",
    "precise": true,
    "tap": {"t": 1.39, "x": 0.506, "y": 0.52},
-   "events": {"contact": [4.88, 0.12]},
+   "events": {"contact": [4.88, 0.12], "landing": [5.38, 0.15]},
    "track": [{"t": 1.39, "x": 0.506, "y": 0.52}, {"t": 4.75, "x": 0.51, "y": 0.46, "r": 0.1}],
    "checked_by": "claude"
   }
