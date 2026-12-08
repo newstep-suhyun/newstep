@@ -1053,6 +1053,17 @@ def test_long_ball_play_without_whistle_is_not_a_rally():
     mk = lambda i, s, e, n, heard: {"id": i, "start": s, "end": e, "flights": n,
                                     "heard": {"serve": heard, "end": False}}
     r = [mk(0, 11, 20, 8, True), mk(1, 31, 40, 9, True), mk(2, 46, 107, 66, False),   # 61초 공 놀이(공기압 재기)
-         mk(3, 115, 128, 20, False), mk(4, 131, 140, 9, True)]                          # 13초: 호루라기 못 들은 랠리
+         mk(3, 145, 158, 20, False), mk(4, 161, 170, 9, True)]                          # 13초: 호루라기 못 들은 랠리
+    r[2]["start"], r[2]["end"] = 46, 107
+    r.insert(3, mk(5, 125, 135, 9, True))
     out = match.mark_quiet(r, w)
-    assert out == {"2": "skip"} and r[3].get("no_whistle")
+    assert out == {"2": "skip"} and r[4].get("no_whistle")
+
+
+def test_ball_play_after_quiet_play_stays_quiet():
+    w = [{"t": 200.0 + 20 * k, "kind": "serve"} for k in range(4)]
+    mk = lambda i, s, e, n, heard: {"id": i, "start": s, "end": e, "flights": n,
+                                    "heard": {"serve": heard, "end": False}}
+    r = [mk(0, 10, 20, 8, True), mk(1, 60, 90, 20, False),       # 경기 전 공 놀이(호루라기 없음)
+         mk(2, 96, 114, 18, False), mk(3, 201, 210, 9, True)]    # 그 바로 뒤 공 놀이도 랠리 아님
+    assert match.mark_quiet(r, w) == {"1": "skip", "2": "skip"}

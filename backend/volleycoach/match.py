@@ -1337,7 +1337,8 @@ def mark_quiet(rallies: list[dict], whistles: list[dict]) -> dict:
             else:
                 r["quiet"] = True
                 out[str(r["id"])] = "skip"
-        prev_end = r["end"]
+        if not r.get("quiet"):                 # '앞 랠리 바로 뒤'는 진짜 랠리 기준(경기 전 공 놀이에 이어 붙지 않게)
+            prev_end = r["end"]
     return out
 
 
