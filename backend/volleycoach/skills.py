@@ -56,17 +56,28 @@ VIEW_NOTE = ("옆이 아닌 방향(뒤·앞·대각선)에서 찍혀, 무릎·�
              "'3D 추정' 항목은 옆에서 찍었을 때보다 ±10~15° 정도 오차가 있을 수 있어요.")
 
 
-def _keep_straight_arm(first, second) -> None:
-    """타점 팔꿈치: 2D에서 펴져 보이면 그 값을 쓴다.
+ARM_KEYS = ("elbow_contact", "arm_reach", "elbow_cocking")
 
-    곧게 편 팔은 어느 방향에서 찍어도 화면에 곧게 보인다. 3D 좌표(MediaPipe)는 빠르게 휘두르는 팔을
-    어깨 근처에 뭉쳐 찍어 펴진 팔도 굽은 것처럼 나오므로, 2D 값이 더 펴져 있으면 그쪽을 믿는다."""
+
+def _keep_2d_arm(first, second, seq, world) -> set[str]:
+    """때리는 팔 지표 중 3D를 믿을 수 없는 것은 2D 값(참고용)으로 되돌린다. 되돌린 지표 이름을 돌려준다.
+
+    - 3D 팔이 접혀 나온 장면(view3d.arm_collapsed)의 팔 지표는 2D 값으로.
+    - 타점 팔꿈치는 2D가 더 펴져 있으면 2D로: 곧게 편 팔은 어느 방향에서 찍어도 화면에 곧게 보인다."""
+    from .view3d import arm_collapsed
+
     flat = {m.key: m for m in first.metrics}
+    kept = set()
     for k, m in enumerate(second.metrics):
         a = flat.get(m.key)
-        if m.key == "elbow_contact" and a is not None and a.value is not None and m.value is not None \
-                and a.value > m.value:
+        if m.key not in ARM_KEYS or a is None or a.value is None:
+            continue
+        bad = m.frame is not None and arm_collapsed(seq, world, m.frame, first.hitting_arm, second.hitting_arm)
+        straighter = m.key == "elbow_contact" and m.value is not None and a.value > m.value
+        if bad or straighter or m.value is None:
             second.metrics[k] = a
+            kept.add(m.key)
+    return kept
 
 
 def analyze_any_view(seq, skill: str = DEFAULT, frames=None, precise: bool = False, on_progress=None, world=None):
@@ -92,10 +103,10 @@ def analyze_any_view(seq, skill: str = DEFAULT, frames=None, precise: bool = Fal
     if vseq is None:
         return first
     second = analyze(vseq, skill)
-    _keep_straight_arm(first, second)
+    kept = _keep_2d_arm(first, second, seq, world)
     low_before = {m.key for m in first.metrics if m.confidence == "low"}
     for m in second.metrics:
-        if m.key in low_before and m.status != "unknown":
+        if m.key in low_before and m.key not in kept and m.status != "unknown":
             m.confidence = "3d"
     second.view = first.view
     second.view3d = True

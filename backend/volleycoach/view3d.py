@@ -93,3 +93,25 @@ def virtual_side(seq: PoseSequence, world: np.ndarray) -> PoseSequence | None:
     hip_w = np.stack([(x[:, L_HIP] + x[:, R_HIP]) / 2, (y[:, L_HIP] + y[:, R_HIP]) / 2], axis=1)
     pts = hip_img[:, None, :] + (np.stack([x, y], axis=-1) - hip_w[:, None, :]) * scale
     return replace(seq, points=pts, raw=None)   # 2D 원래 좌표는 가상 측면과 맞지 않는다
+
+
+def _straightness(P: np.ndarray, s: str) -> float:
+    """어깨~손목 직선거리 / (위팔 + 아래팔). 1이면 곧게 편 팔."""
+    sh, el, wr = P[LM[f"{s}_shoulder"]], P[LM[f"{s}_elbow"]], P[LM[f"{s}_wrist"]]
+    return float(np.linalg.norm(wr - sh) / max(np.linalg.norm(el - sh) + np.linalg.norm(wr - el), 1e-6))
+
+
+def arm_collapsed(seq: PoseSequence, world: np.ndarray, i: int, side2d: str, side3d: str) -> bool:
+    """i번째 장면 때리는 팔의 3D 좌표를 믿을 수 없는지.
+
+    머리 위로 빠르게 휘두르는 팔은 흐려져, MediaPipe 3D가 팔을 어깨 근처에 접힌 모양으로 내놓곤 한다
+    (실제로는 곧게 뻗었는데 어깨~손목이 0.3m, 팔꿈치 50°). 화면(2D, RTMO로 바로잡은 좌표)에서는 팔이 곧은데
+    가상 측면을 만들 때 섞이는 앞뒤 두 장면 안에 3D 팔이 접혔거나 3D가 없으면 믿지 않는다."""
+    raw = seq.raw if seq.raw is not None and len(seq.raw) == len(seq) else seq.points
+    near = range(max(0, i - 1), min(len(seq), i + 2))     # 3D 쪽 타점이 한 장면쯤 다를 수 있다
+    if not near or max(_straightness(raw[j], side2d[0]) for j in near) < 0.9:
+        return False                       # 화면에서도 굽어 보이면 3D 쪽이 더 정확하다
+    for j in range(max(0, i - 2), min(len(world), i + 3)):
+        if np.isnan(world[j, 0, 0]) or _straightness(world[j], side3d[0]) < 0.8:
+            return True
+    return False

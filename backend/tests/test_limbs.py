@@ -132,3 +132,24 @@ def test_contact_elbow_uses_unsmoothed_highest_arm():
     seq = PoseSequence(points=pts, visibility=np.ones((n, 33)), detected=np.ones(n, dtype=bool), fps=30,
                        width=400, height=300, raw=raw)
     assert contact_elbow(seq, 5, "right") > 175
+
+
+def test_collapsed_3d_arm_is_not_trusted_when_2d_arm_is_straight():
+    """빠르게 휘두른 팔을 MediaPipe 3D가 접힌 모양으로 내놓으면, 화면에서 곧은 팔은 3D 값을 쓰지 않는다."""
+    from volleycoach.view3d import arm_collapsed
+
+    n = 7
+    pts = np.stack([body(100) for _ in range(n)])
+    pts[:, LM["r_elbow"]] = pts[:, LM["r_shoulder"]] + (0, -24)       # 화면: 오른팔을 머리 위로 곧게
+    pts[:, LM["r_wrist"]] = pts[:, LM["r_shoulder"]] + (0, -48)
+    seq = PoseSequence(points=pts, visibility=np.ones((n, 33)), detected=np.ones(n, dtype=bool), fps=30,
+                       width=400, height=300, raw=pts.copy())
+    world = np.zeros((n, 33, 3))
+    world[:, :, :2] = pts / 100
+    assert not arm_collapsed(seq, world, 3, "right", "right")
+    world[3, LM["r_wrist"]] = world[3, LM["r_shoulder"]] + (0.02, 0.0, 0.0)   # 3D: 손목이 어깨로 접힘
+    assert arm_collapsed(seq, world, 3, "right", "right")
+    bent = pts.copy()
+    bent[:, LM["r_wrist"]] = bent[:, LM["r_shoulder"]] + (5, -10)           # 화면에서도 굽었으면 3D를 믿는다
+    assert not arm_collapsed(PoseSequence(points=bent, visibility=np.ones((n, 33)), detected=np.ones(n, dtype=bool),
+                                          fps=30, width=400, height=300, raw=bent), world, 3, "right", "right")
