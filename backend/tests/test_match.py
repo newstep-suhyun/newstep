@@ -1067,3 +1067,48 @@ def test_ball_play_after_quiet_play_stays_quiet():
     r = [mk(0, 10, 20, 8, True), mk(1, 60, 90, 20, False),       # 경기 전 공 놀이(호루라기 없음)
          mk(2, 96, 114, 18, False), mk(3, 201, 210, 9, True)]    # 그 바로 뒤 공 놀이도 랠리 아님
     assert match.mark_quiet(r, w) == {"1": "skip", "2": "skip"}
+
+
+def test_empty_court_for_a_minute_ends_the_set_even_if_score_is_off():
+    """코트가 1분 넘게 비면(세트 사이 코트 교대) 점수가 세트 끝이 아니어도 세트를 나누고 확인 필요로 표시한다.
+    1분이 안 되게 빈 작전 타임은 세트를 나누지 않는다."""
+    rallies, t = [], 0.0
+
+    def add(side, n, gap=20.0):
+        nonlocal t
+        for _ in range(n):
+            rallies.append({"id": len(rallies), "start": t, "end": t + 8, "serve_side": side})
+            t += 8 + gap
+
+    add("near", 14)                        # 1세트: 랠리를 놓쳐 14:0 에서 끝난 것처럼 보임(실제는 21점)
+    brk0 = t
+    t += 150
+    add("near", 12)                        # 2세트
+    to0 = t
+    t += 40
+    add("far", 5)
+    empty = [[brk0 + 5, brk0 + 120], [to0 + 3, to0 + 33]]
+    sc = match.score_rallies(rallies, "near", empty=empty)
+    sets = match.sets_of(sc)
+    assert [x["no"] for x in sets] == [1, 2] and sets[0]["forced"] and sc[14]["before"] == [0, 0]
+    assert {x["set"] for x in match.score_rallies(rallies, "near")} == {1}     # 코트가 빈 걸 모르면 안 나뉨
+
+
+def test_known_set_count_prefers_court_change_over_longer_pause():
+    rallies, t = [], 0.0
+
+    def add(side, n, gap=20.0):
+        nonlocal t
+        for _ in range(n):
+            rallies.append({"id": len(rallies), "start": t, "end": t + 8, "serve_side": side})
+            t += 8 + gap
+
+    add("near", 20)
+    pause0 = t
+    t += 130                               # 심판 합의·부상으로 길게 섰지만 선수들은 코트에
+    add("near", 16)
+    brk0 = t
+    t += 100                               # 세트 사이: 코트가 빔
+    add("far", 20)
+    sc = match.score_rallies(rallies, "near", n_sets=2, empty=[[brk0 + 4, brk0 + 90]])
+    assert [s["id"] for s in sc if s.get("set_end")] == [35] and pause0 > 0

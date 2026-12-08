@@ -448,6 +448,63 @@ def court_empty(r: dict) -> bool:
     return bool(vals) and all(v <= EMPTY_COURT for v in vals)
 
 
+BREAK_LOOK = 45.0        # 랠리 사이가 이만큼(초) 넘으면 코트가 비었는지 본다
+BREAK_STEP = 3.0         # 이만큼(초)마다 한 장면
+BREAK_PEOPLE = 3         # 코트 안에 이만큼 이하만 있으면 빈 코트(대걸레 미는 사람·심판)
+SET_EMPTY = 60.0         # 코트가 이만큼(초) 넘게 비면 세트 사이 코트 교대(작전 타임은 30초쯤이라 덜 빈다)
+
+
+def court_breaks(video_path: str | Path, rallies: list[dict], court, skip: dict | None = None,
+                 on_progress=None) -> list[list[float]]:
+    """랠리 사이 긴 틈마다 코트가 비어 있던 가장 긴 구간 [시작, 끝]들(BREAK_PEOPLE 이하가 이어진 동안).
+    세트가 끝나면 두 팀이 네트에서 인사하고 코트를 다 비운 채 2분쯤 쉬다(바닥 닦기) 서로 코트를 바꿔 들어온다.
+    작전 타임도 코트가 비지만 30초 안팎이라, 빈 시간 길이로 세트 사이를 가른다."""
+    H = court_map(court)
+    skip = {str(k) for k, v in (skip or {}).items() if v == "skip"}
+    act = [r for r in rallies if str(r["id"]) not in skip]
+    gaps = [(a["end"] + 2.0, b["start"] - 2.0) for a, b in zip(act, act[1:]) if b["start"] - a["end"] >= BREAK_LOOK]
+    if H is None or not gaps:
+        return []
+    from .wide import _detector, find_boxes
+
+    det = _detector(0.3)
+    cap = cv2.VideoCapture(str(video_path))
+    out = []
+    try:
+        for k, (t0, t1) in enumerate(gaps):
+            best, run0, last = None, None, None
+            for t in np.arange(t0, t1, BREAK_STEP):
+                cap.set(cv2.CAP_PROP_POS_MSEC, float(t) * 1000)
+                ok, img = cap.read()
+                if not ok:
+                    break
+                h, w = img.shape[:2]
+                n = 0
+                for x, y, bw, bh, _ in find_boxes(det, img):
+                    p = H @ [(x + bw / 2) / w, (y + bh) / h, 1.0]
+                    if -0.05 <= p[0] / p[2] <= 1.05 and -0.02 <= p[1] / p[2] <= 1.02:
+                        n += 1
+                if n <= BREAK_PEOPLE:
+                    run0 = t if run0 is None else run0
+                    last = float(t)
+                    if best is None or last - run0 > best[1] - best[0]:
+                        best = (float(run0), last)
+                else:
+                    run0 = None
+            if best and best[1] - best[0] >= 2 * BREAK_STEP:
+                out.append([round(best[0], 1), round(best[1] + BREAK_STEP, 1)])
+            if on_progress:
+                on_progress((k + 1) / len(gaps))
+    finally:
+        cap.release()
+    return out
+
+
+def empty_between(empty, a: float, b: float, need: float = SET_EMPTY) -> bool:
+    """a~b 사이에 코트가 need초 넘게 빈 구간이 있었나(세트 사이 코트 교대)."""
+    return any(e1 - e0 >= need and a - 1 <= e0 and e1 <= b + 1 for e0, e1 in empty or [])
+
+
 BOARD_USE = 0.5          # 점수판 판단 확신이 이만큼 넘으면, 애매한 서브 쪽 대신 점수판을 따른다
 BOARD_MIN_AGREE = 0.6    # 세트 안에서 점수판과 다른 판단이 이만큼은 맞아야 점수판을 쓴다(못 읽는 점수판 거르기)
 
@@ -691,7 +748,7 @@ def looks_warmup(seg: list[dict], everything: list[dict]) -> bool:
     return a < WARMUP_PEOPLE * b
 
 
-def plan_sets(act: list[dict], n_sets: int) -> set[int]:
+def plan_sets(act: list[dict], n_sets: int, empty=None) -> set[int]:
     """경기에 세트가 몇 개였는지 알면: 몸풀기 뒤, 랠리 사이가 가장 긴 곳(n_sets-1군데)을 세트 사이로 본다.
     작전 타임도 두 팀이 다 코트 밖으로 나가 쉬는 시간만으로는 세트 끝과 구분이 어려워서, 가장 긴 휴식을 고른다.
     돌려주는 것: 새 세트(또는 몸풀기 뒤 첫 세트)가 시작하는 랠리 id들."""
@@ -707,7 +764,9 @@ def plan_sets(act: list[dict], n_sets: int) -> set[int]:
                 break                          # 앞이 이미 경기였다: 이 휴식은 작전 타임 등
             w0 = i + 1
     chosen: list[int] = []
-    for g, i in sorted(((g, i) for g, i in gaps if i >= w0 and g >= 40), reverse=True):
+    # 코트가 1분 넘게 빈 쉼(코트 교대)을 먼저, 그다음 긴 쉼
+    cand = [(empty_between(empty, act[i]["end"], act[i + 1]["start"]), g, i) for g, i in gaps if i >= w0 and g >= 40]
+    for _, g, i in sorted(cand, reverse=True):
         if len(chosen) >= n_sets - 1:
             break
         bounds = [w0 - 1] + sorted(chosen + [i]) + [len(act) - 1]
@@ -717,7 +776,8 @@ def plan_sets(act: list[dict], n_sets: int) -> set[int]:
 
 
 def score_rallies(rallies: list[dict], our_side: str, overrides: dict | None = None, target: int = TARGET,
-                  first_set: int | None = None, starts=None, n_sets: int | None = None, swap: bool = True) -> list[dict]:
+                  first_set: int | None = None, starts=None, n_sets: int | None = None, swap: bool = True,
+                  empty=None) -> list[dict]:
     """랠리별 서브 팀·득점 팀·점수·세트. overrides: {랠리 id(문자열): "us" | "them" | "skip"}.
 
     서브 팀: 세트 첫 랠리는 영상에서 본 쪽, 그 뒤로는 직전 랠리를 이긴 팀(규칙).
@@ -727,14 +787,15 @@ def score_rallies(rallies: list[dict], our_side: str, overrides: dict | None = N
     - starts: 사용자가 '여기부터 새 세트'로 고른 랠리 id들
     - 첫 세트가 낮은 점수일 때 길게 쉬면 그 앞은 경기 전 몸풀기(warmup)로 뺀다
     세트마다 코트를 바꾼다(우리 코트가 반대쪽, swap=False면 그대로). 마지막 세트(15점)는 8점에서 한 번 더 바꾼다.
-    our_side·target은 영상 첫 세트 기준. first_set: 영상 첫 세트 번호(모르면 None → 1세트부터 센다)."""
+    our_side·target은 영상 첫 세트 기준. first_set: 영상 첫 세트 번호(모르면 None → 1세트부터 센다).
+    empty: 코트가 빈 구간들(court_breaks). 1분 넘게 비었으면 점수와 상관없이 세트 사이(코트 교대)로 본다."""
     overrides = {str(k): v for k, v in (overrides or {}).items()}
     starts = {int(x) for x in (starts or [])}
     act = [r for r in rallies if overrides.get(str(r["id"])) != "skip"]
     starts |= {r["id"] for r in act if r.get("board_set")}   # 점수판이 0:0으로 돌아간 뒤 첫 랠리
     auto_split = not n_sets                   # 세트 수를 알면 쉬는 시간 규칙 대신 가장 긴 휴식으로 나눈다
     if n_sets:
-        starts = starts | plan_sets(act, n_sets)
+        starts = starts | plan_sets(act, n_sets, empty)
     flip = {"near": "far", "far": "near"}
     n = n0 = first_set if isinstance(first_set, int) else 1
     tgt = target if not isinstance(first_set, int) else target_of(n)
@@ -749,12 +810,17 @@ def score_rallies(rallies: list[dict], our_side: str, overrides: dict | None = N
         finishing = "us" if set_over(us + 1, them, tgt) else "them" if set_over(us, them + 1, tgt) else None
         deciding = tgt == 15
         lead = max(us, them)
+        changed = nxt is not None and "start" in nxt and empty_between(empty, r["end"], nxt["start"])
         brk = None                             # 이 랠리 뒤에 세트가 바뀌는지(점수 매기기 전에 아는 것)
         if nxt is not None and not over and n < 5:
             if nxt["id"] in starts:
                 brk = "warmup" if not ended_any and lead < tgt - 5 and n == n0 else "manual"
             elif not auto_split:
                 pass
+            elif changed and not ended_any and n == n0 and lead < 10 and looks_warmup(act[seg0:k + 1], act):
+                brk = "warmup"
+            elif changed:                      # 코트 교대: 점수가 세트 끝이 아니어도 세트가 바뀐다(점수 확인 필요)
+                brk = "end" if finishing else "loose"
             elif gap >= SET_BREAK and finishing:
                 brk = "end"
             elif gap >= SET_BREAK_LOOSE and lead >= tgt - 5:
@@ -797,7 +863,8 @@ def score_rallies(rallies: list[dict], our_side: str, overrides: dict | None = N
         out.append(row)
         ended = set_over(us, them, tgt)
         over = over or ended
-        if brk is None and nxt is not None and n < 5 and (nxt["id"] in starts or (auto_split and over and gap >= SET_BREAK)):
+        if brk is None and nxt is not None and n < 5 and (nxt["id"] in starts
+                                                           or (auto_split and over and (gap >= SET_BREAK or changed))):
             brk = "end"                        # 세트 끝난 뒤 공 주고받기가 있었어도 길게 쉬면 다음 세트
         if brk == "warmup":                    # 몸풀기: 지금까지를 점수에서 빼고 같은 세트를 0:0부터
             for x in out[seg0:]:
@@ -875,7 +942,7 @@ def fit_finals(res: dict, finals: list, overrides: dict | None = None) -> dict:
 
     def run(ov):
         sc = score_rallies(rallies, st["our_side"], ov, set_target(st), st.get("set_no"), st.get("set_starts"), n_sets,
-                           swap=swap)
+                           swap=swap, empty=res.get("empty"))
         sets = sets_of(sc)
         err = 0
         for k, w in enumerate(want):
@@ -933,7 +1000,8 @@ def score_match(res: dict) -> dict:
     st = res["settings"]
     res["target"] = set_target(st)
     res["score"] = score_rallies(res["rallies"], st["our_side"], res.get("overrides"), res["target"], st.get("set_no"),
-                                 st.get("set_starts"), st.get("sets_total"), swap=st.get("swap_sets") is not False)
+                                 st.get("set_starts"), st.get("sets_total"), swap=st.get("swap_sets") is not False,
+                                 empty=res.get("empty"))
     res["sets"] = sets_of(res["score"])
     res["final"] = res["sets"][-1]["final"] if res["sets"] else [0, 0]
     return res
@@ -1486,6 +1554,14 @@ def analyze_match(video_path: str | Path, out_dir: str | Path, settings: dict, o
         if court_empty(r) and not real:
             r["quiet"] = True
             quiet[str(r["id"])] = "skip"
+    empty = []
+    if court:
+        progress("코트 교대(세트 사이) 찾는 중", 0.765)
+        try:
+            empty = court_breaks(video_path, rallies, court, quiet,
+                                 lambda r: progress("코트 교대(세트 사이) 찾는 중", 0.765 + 0.004 * r))
+        except Exception:
+            log.exception("court break scan failed")
     board = board_info = None
     if settings.get("board") and board_video and settings.get("board_second", True):
         progress("점수판 영상 읽는 중", 0.77)
@@ -1517,6 +1593,7 @@ def analyze_match(video_path: str | Path, out_dir: str | Path, settings: dict, o
         "size": scan["size"],
         "whistles": whistles,
         "huddles": [[a, b] for a, b in huddles],
+        "empty": empty,
         "referee": referee,
         "rallies": [{k: r[k] for k in ("id", "start", "end", "serve_side", "sure", "flights", "heard")} |
                     {"serve_x": r["serve"]["x0"], "serve_y": r["serve"]["y0"]} | ({"ref": r["ref"]} if "ref" in r else {})
