@@ -1,28 +1,30 @@
 {
  "nov-2sets": {
   "auto": {
-   "truth": 68,
-   "found": 66,
+   "truth": 75,
+   "found": 72,
    "missed": [
     757.2,
+    1062.2,
     2499.1
    ],
    "skipped_real": [
     757.2,
+    1062.2,
     2499.1
    ],
    "extra": [],
    "not_rally_counted": [],
-   "side_ok": 66,
+   "side_ok": 72,
    "side_bad": [],
-   "points": 0,
+   "points": 7,
    "point_bad": [],
    "complete": false,
    "flow_ok": null,
    "first_flow_bad": null,
    "sets_auto": [
     [
-     19,
+     15,
      21
     ],
     [
@@ -43,33 +45,46 @@
    "sets_ok": false,
    "set_rallies": [
     [
-     48,
+     43,
      36
     ],
     [
      43,
      38
     ]
+   ],
+   "checks": [
+    {
+     "t": 688.0,
+     "true": [
+      3,
+      4
+     ],
+     "auto": [
+      3,
+      4
+     ]
+    }
    ]
   },
   "fit": {
-   "truth": 68,
-   "found": 65,
+   "truth": 75,
+   "found": 72,
    "missed": [
     757.2,
-    1164.2,
+    1062.2,
     2499.1
    ],
    "skipped_real": [
     757.2,
-    1164.2,
+    1062.2,
     2499.1
    ],
    "extra": [],
    "not_rally_counted": [],
-   "side_ok": 65,
+   "side_ok": 72,
    "side_bad": [],
-   "points": 0,
+   "points": 7,
    "point_bad": [],
    "complete": false,
    "flow_ok": null,
@@ -97,7 +112,7 @@
    "sets_ok": true,
    "set_rallies": [
     [
-     46,
+     43,
      36
     ],
     [
@@ -105,8 +120,21 @@
      38
     ]
    ],
-   "changed": 5
+   "checks": [
+    {
+     "t": 688.0,
+     "true": [
+      3,
+      4
+     ],
+     "auto": [
+      3,
+      4
+     ]
+    }
+   ],
+   "changed": 1
   },
-  "seconds": 1428.4
+  "seconds": 1518.6
  }
 }
