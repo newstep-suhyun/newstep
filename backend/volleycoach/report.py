@@ -396,7 +396,7 @@ def _wide_player(video_path, out_dir: Path, saved: dict, choice: int, point, ski
     # 점프하는 기술은 누른 뒤 3초 안에 점프가 없으면 더 따라간다(도움닫기 시작에서 누른 경우)
     ahead = JUMP_AHEAD if skill in ("spike", "block") else 0.0
     hi = HiFrames(video_path, (h, w), keep=lambda i: -span <= i - int(f) <= span + int(ahead * fps))
-    who = ("wide4", int(f), round(float(x), 4), round(float(y), 4), ahead)
+    who = ("wide5", int(f), round(float(x), 4), round(float(y), 4), ahead)
     make = lambda: track_wide(hi, fps, int(f), (x * w, y * h), precise=True, guide=guide, ahead=ahead,  # noqa: E731
                               jumps=ahead > 0,
                               on_progress=lambda r: progress(stage, 0.86 + 0.08 * r))
