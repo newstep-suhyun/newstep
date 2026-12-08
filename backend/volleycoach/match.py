@@ -28,6 +28,7 @@ log = logging.getLogger(__name__)
 SCAN_FPS = 30.0          # 공을 찾을 때 쓰는 프레임 수(초당). 공은 빨라서 30은 돼야 포물선이 잡힌다
 SCAN_SIDE = 960          # 공을 찾을 때 줄이는 크기(긴 변). 더 줄이면 먼 코트의 공이 너무 작아진다
 RALLY_GAP = 4.0          # 공이 이보다 오래 안 보이면 랠리가 끝난 것으로 본다(초)
+SERVE_CYCLE = 8.0        # 서브 허락 호루라기끼리는 이만큼(초)은 떨어진다(서브 범실 점수도 10초쯤). 더 가까우면 뒤는 끝 호루라기
 PRE_ROLL = 2.5           # 모음 영상에서 서브 전 준비 동작을 보여 줄 시간(초)
 POST_ROLL = 1.5          # 랠리가 끝난 뒤 보여 줄 시간(초)
 TARGET = 21              # 9인제 한 세트 점수
@@ -164,6 +165,21 @@ def _serve_picker(flights: list[dict]):
                 return f
         return g[0]
     return pick
+
+
+def fix_serve_whistles(whistles: list[dict]) -> list[dict]:
+    """서브 허락으로 들은 호루라기가 앞 서브 호루라기 뒤 SERVE_CYCLE초 안이면 길게 분 랠리 끝 호루라기다.
+    (한 점은 서브 호루라기 → 서브 → 랠리 → 끝 호루라기 → 쉬기라 서브 범실이어도 10초쯤 걸린다. 끝 호루라기를
+    서브로 들으면 득점 뒤 공 주고받기가 랠리 하나로 더 세어졌다.)"""
+    out, last = [], None
+    for w in sorted(whistles or [], key=lambda w: w["t"]):
+        if w["kind"] == "serve":
+            if last is not None and w["t"] - last < SERVE_CYCLE:
+                w = {**w, "kind": "end", "was": "serve"}
+            else:
+                last = w["t"]
+        out.append(w)
+    return out
 
 
 def find_rallies(flights: list[dict], gap: float = RALLY_GAP, whistles: list[dict] | None = None) -> list[dict]:
@@ -659,6 +675,22 @@ def target_of(set_no) -> int:
     return 15 if set_no == 3 else TARGET
 
 
+WARMUP_PEOPLE = 0.6       # 몸풀기: 서브 무렵 코트의 사람 수가 경기 전체 보통의 이 비율 아래
+
+
+def looks_warmup(seg: list[dict], everything: list[dict]) -> bool:
+    """긴 휴식 앞 랠리들이 몸풀기였나. 사람 수(on_court)를 알면: 몸풀기는 코트에 몇 명만 흩어져 있고,
+    경기 중에는 두 팀이 다 대형을 갖춘다. 경기 초반 긴 휴식(작전 타임·부상)을 몸풀기로 보고
+    앞 점수를 지우던 것을 막는다. 사람 수를 모르면 예전처럼 몸풀기로 본다."""
+    def people(rs):
+        v = sorted(r["on_court"] for r in rs if r.get("on_court") is not None)
+        return v[len(v) // 2] if len(v) >= 3 else None
+    a, b = people(seg), people(everything)
+    if a is None or not b:
+        return True
+    return a < WARMUP_PEOPLE * b
+
+
 def plan_sets(act: list[dict], n_sets: int) -> set[int]:
     """경기에 세트가 몇 개였는지 알면: 몸풀기 뒤, 랠리 사이가 가장 긴 곳(n_sets-1군데)을 세트 사이로 본다.
     작전 타임도 두 팀이 다 코트 밖으로 나가 쉬는 시간만으로는 세트 끝과 구분이 어려워서, 가장 긴 휴식을 고른다.
@@ -671,6 +703,8 @@ def plan_sets(act: list[dict], n_sets: int) -> set[int]:
         if i + 1 > MIN_SET_RALLIES:
             break
         if g >= 60:
+            if not looks_warmup(act[w0:i + 1], act):
+                break                          # 앞이 이미 경기였다: 이 휴식은 작전 타임 등
             w0 = i + 1
     chosen: list[int] = []
     for g, i in sorted(((g, i) for g, i in gaps if i >= w0 and g >= 40), reverse=True):
@@ -725,7 +759,8 @@ def score_rallies(rallies: list[dict], our_side: str, overrides: dict | None = N
                 brk = "end"
             elif gap >= SET_BREAK_LOOSE and lead >= tgt - 5:
                 brk = "loose"
-            elif gap >= SET_BREAK_LOOSE and not ended_any and n == n0 and lead < 10:
+            elif gap >= SET_BREAK_LOOSE and not ended_any and n == n0 and lead < 10 \
+                    and looks_warmup(act[seg0:k + 1], act):
                 brk = "warmup"
 
         def next_side(w):                      # w가 이기면 다음 랠리 때 우리 코트(마지막 세트 8점 코트 교대)
@@ -1391,6 +1426,7 @@ def analyze_match(video_path: str | Path, out_dir: str | Path, settings: dict, o
         progress("두 번째 영상과 시간 맞추는 중", 0.705)
         second_info, second = sync_second(video_path, board_video, whistles)
     court2 = settings.get("court2") if second else None
+    whistles = fix_serve_whistles(whistles)
     rallies = find_rallies(scan["flights"], whistles=whistles)
     if not rallies:
         raise ValueError("랠리를 찾지 못했습니다. 코트 전체가 보이게 고정해서 찍은 영상인지 확인해 주세요.")

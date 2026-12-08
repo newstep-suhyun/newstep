@@ -1,6 +1,6 @@
 """경기 영상 샘플 점검: matches.json의 정답대로 경기 분석을 돌려 랠리 찾기·서브 쪽·득점 팀·점수를 채점한다.
 
-    python samples/match_run.py --videos 영상폴더 [--only 이름] [--cache 폴더] [--fit] [--save] [--out 결과.md]
+    python samples/match_run.py --videos 영상폴더 [--only 이름] [--cache 폴더] [--fit] [--reuse] [--save] [--out 결과.md]
 
 - 공·호루라기 찾기(가장 오래 걸림)는 --cache 폴더에 영상별로 저장해 두고 다음부터 다시 쓴다.
   공 찾기 자체를 고쳤으면 --rescan으로 새로 찾는다.
@@ -28,14 +28,20 @@ from volleycoach.match_eval import evaluate, summary_line
 BASELINE = HERE / "matches_baseline.json"
 
 
-def run_one(video: Path, sample: dict, cache: Path, rescan: bool, fit: bool) -> dict:
+def run_one(video: Path, sample: dict, cache: Path, rescan: bool, fit: bool, reuse: bool = False) -> dict:
     out = Path(tempfile.mkdtemp(prefix="vc-match-"))
     key = cache / f"{sample['id']}.scan.json"
+    saved = cache / f"{sample['id']}.match.json"
     if rescan:
         key.unlink(missing_ok=True)
     t0 = time.time()
     try:
-        res = M.analyze_match(video, out, dict(sample["settings"]), scan_cache=key)
+        old = json.loads(saved.read_text("utf-8")) if reuse and saved.exists() else None
+        if old and "overrides_auto" in old:      # 점수 매기기만 다시(랠리 찾기·서브 쪽은 지난 실행 그대로)
+            res = old | {"overrides": dict(old["overrides_auto"]), "settings": dict(sample["settings"])}
+        else:
+            res = M.analyze_match(video, out, dict(sample["settings"]), scan_cache=key)
+        res["overrides_auto"] = dict(res.get("overrides") or {})
         M.score_match(res)
         row = {"auto": evaluate(res, sample["truth"])}
         if fit:
@@ -44,7 +50,7 @@ def run_one(video: Path, sample: dict, cache: Path, rescan: bool, fit: bool) -> 
             res["overrides"] = got["overrides"]
             M.score_match(res)
             row["fit"] = evaluate(res, sample["truth"]) | {"changed": len(got.get("changed") or [])}
-        (cache / f"{sample['id']}.match.json").write_text(json.dumps(res, ensure_ascii=False), "utf-8")
+        saved.write_text(json.dumps(res, ensure_ascii=False), "utf-8")
     except Exception as e:  # noqa: BLE001 — 한 경기가 실패해도 나머지는 점검
         traceback.print_exc()
         row = {"error": f"{type(e).__name__}: {e}"}
@@ -54,12 +60,22 @@ def run_one(video: Path, sample: dict, cache: Path, rescan: bool, fit: bool) -> 
     return row
 
 
+def set_miss(e: dict) -> int:
+    """세트마다 '점수로 센 랠리 수'와 '실제 점수 합'이 어긋난 크기(작을수록 좋다)."""
+    if e.get("set_rallies"):
+        return sum(abs(a - b) for a, b in e["set_rallies"])
+    return sum(abs(x - y) for sa, st in zip(e.get("sets_auto") or [], e.get("sets_true") or []) for x, y in zip(sa, st))
+
+
 def compare(prev: dict | None, now: dict) -> str:
     if not prev or "auto" not in prev or "auto" not in now:
         return ""
     a, b = prev["auto"], now["auto"]
     up = [(b["found"], a["found"]), (len(a["extra"]), len(b["extra"])), (b["side_ok"], a["side_ok"]),
-          (len(a["point_bad"]), len(b["point_bad"])), (b["flow_ok"] or 0, a["flow_ok"] or 0)]
+          (len(a["point_bad"]), len(b["point_bad"])), (b["flow_ok"] or 0, a["flow_ok"] or 0),
+          (set_miss(a), set_miss(b))]
+    if "fit" in prev and "fit" in now:          # 실제 점수를 알려 준 뒤 세트 점수가 맞는지
+        up.append((bool(now["fit"].get("sets_ok")), bool(prev["fit"].get("sets_ok"))))
     better = sum(x > y for x, y in up)
     worse = sum(x < y for x, y in up)
     return "좋아짐" if better and not worse else "나빠짐" if worse and not better else "섞임" if worse else "같음"
@@ -76,6 +92,7 @@ def main():
     ap.add_argument("--only", default="")
     ap.add_argument("--cache", default=str(HERE / ".match_cache"))
     ap.add_argument("--rescan", action="store_true", help="공·호루라기를 새로 찾는다")
+    ap.add_argument("--reuse", action="store_true", help="지난 실행의 랠리로 점수 매기기만 다시 한다(빠름)")
     ap.add_argument("--fit", action="store_true", help="실제 세트 점수를 알려 준 경우도 채점")
     ap.add_argument("--save", action="store_true")
     ap.add_argument("--out", default="")
@@ -94,7 +111,7 @@ def main():
             lines.append(f"| {s['id']} | 영상 없음 ({s['file']}) | |")
             continue
         print(f"… {s['id']}", file=sys.stderr)
-        r = run_one(video, s, cache, args.rescan, args.fit)
+        r = run_one(video, s, cache, args.rescan, args.fit, args.reuse)
         results[s["id"]] = r
         if "error" in r:
             lines.append(f"| {s['id']} | ⚠️ {r['error']} | |")

@@ -321,11 +321,11 @@ def test_referee_signals_ignored_when_unreliable():
 
 def test_rallies_without_serve_whistle_left_out():
     w = [{"t": 8.5, "kind": "serve"}, {"t": 16.4, "kind": "end"}, {"t": 22.0, "kind": "serve"},
-         {"t": 40.0, "kind": "serve"}, {"t": 58.6, "kind": "end"}]
+         {"t": 40.0, "kind": "serve"}, {"t": 62.6, "kind": "end"}]
     flights = [fl(10, 11), fl(12, 14), fl(15, 16), fl(23, 24), fl(25, 27), fl(41, 42), fl(43, 45),
-               fl(52, 53), fl(54, 55), fl(56, 58)]       # 52~58: 심판 합의 동안 공 주고받기, 끝에 짧은 호루라기
+               fl(56, 57), fl(58, 59), fl(60, 62)]       # 56~62: 심판 합의 동안 공 주고받기, 끝에 짧은 호루라기
     r = match.find_rallies(flights, whistles=w)
-    assert [x["start"] for x in r] == [10, 23, 41, 52] and r[3]["heard"] == {"serve": False, "end": True}
+    assert [x["start"] for x in r] == [10, 23, 41, 56] and r[3]["heard"] == {"serve": False, "end": True}
     assert match.mark_quiet(r, w) == {"3": "skip"} and r[3]["quiet"] and "quiet" not in r[0]
     assert match.mark_quiet(r, w[:2]) == {}          # 호루라기를 충분히 못 들었으면 안 뺀다
 
@@ -1032,3 +1032,17 @@ def test_score_fix_saved_as_match_truth(tmp_path, monkeypatch):
     assert m["job_id"] == up and m["eval"]["point_bad"] and "랠리" in m["line"]
     s = lab["match_samples"][0]
     assert s["truth"] == rec["truth"] and s["settings"]["our_side"] == "far" and s["checked_by"] == "user"
+
+
+def test_end_whistle_heard_as_serve_within_cycle():
+    w = [{"t": 10.0, "kind": "serve"}, {"t": 16.5, "kind": "serve"}, {"t": 26.0, "kind": "serve"},
+         {"t": 41.0, "kind": "end"}, {"t": 50.0, "kind": "serve"}]          # 26: 서브 범실 뒤 10초 만의 진짜 서브
+    out = match.fix_serve_whistles(w)
+    assert [x["kind"] for x in out] == ["serve", "end", "serve", "end", "serve"] and out[1]["was"] == "serve"
+
+
+def test_long_pause_with_full_court_is_not_warmup():
+    full = [{"on_court": 11} for _ in range(10)]
+    few = [{"on_court": 4} for _ in range(5)]
+    assert not match.looks_warmup(full[:4], full + few) and match.looks_warmup(few, full + few)
+    assert match.looks_warmup(full[:2], full)            # 사람 수를 셀 수 없으면 예전처럼 몸풀기로 본다
