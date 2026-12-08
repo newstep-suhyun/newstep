@@ -3,11 +3,11 @@
   {
    "id": "nov-2sets",
    "file": "nov_2sets.mp4",
-   "desc": "신구회 vs NOV 2세트(엔드라인 뒤 높은 곳, 720p). NOV 2:0 승. 세트 사이 코트를 바꾸지 않음",
+   "desc": "신구회 vs NOV 2세트(엔드라인 뒤 높은 곳, 720p). NOV 2:0 승. NOV가 카메라 쪽(near), 세트 사이 코트를 바꾸지 않음",
    "settings": {
     "us": "신구회",
     "them": "NOV",
-    "our_side": "near",
+    "our_side": "far",
     "sets_total": 2,
     "swap_sets": false,
     "court": [
