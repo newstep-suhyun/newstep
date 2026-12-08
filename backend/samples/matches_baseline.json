@@ -1,21 +1,23 @@
 {
  "nov-2sets": {
   "auto": {
-   "truth": 75,
-   "found": 72,
+   "truth": 72,
+   "found": 70,
    "missed": [
     757.2,
-    1062.2,
     2499.1
    ],
    "skipped_real": [
     757.2,
-    1062.2,
     2499.1
    ],
    "extra": [],
-   "not_rally_counted": [],
-   "side_ok": 72,
+   "not_rally_counted": [
+    1079.61,
+    1164.16,
+    1499.96
+   ],
+   "side_ok": 70,
    "side_bad": [],
    "points": 7,
    "point_bad": [],
@@ -64,25 +66,38 @@
       3,
       4
      ]
+    },
+    {
+     "t": 1590.0,
+     "true": [
+      15,
+      21
+     ],
+     "auto": [
+      15,
+      21
+     ]
     }
    ]
   },
   "fit": {
-   "truth": 75,
-   "found": 72,
+   "truth": 72,
+   "found": 70,
    "missed": [
     757.2,
-    1062.2,
     2499.1
    ],
    "skipped_real": [
     757.2,
-    1062.2,
     2499.1
    ],
    "extra": [],
-   "not_rally_counted": [],
-   "side_ok": 72,
+   "not_rally_counted": [
+    1079.61,
+    1164.16,
+    1499.96
+   ],
+   "side_ok": 70,
    "side_bad": [],
    "points": 7,
    "point_bad": [],
@@ -131,10 +146,21 @@
       3,
       4
      ]
+    },
+    {
+     "t": 1590.0,
+     "true": [
+      15,
+      21
+     ],
+     "auto": [
+      15,
+      21
+     ]
     }
    ],
    "changed": 1
   },
-  "seconds": 1518.6
+  "seconds": 0.1
  }
 }
