@@ -90,6 +90,12 @@ def evaluate(res: dict, truth: dict, tol: float = MATCH_TOL) -> dict:
                   | {t for t in counted for n in truth.get("not_rallies") or [] if abs(t - n) <= tol})
     sets_auto = [s["final"] for s in res.get("sets") or []]
     sets_true = [s["final"] for s in truth.get("sets") or []]
+    # 세트별 센 랠리 수 vs 실제 점수 합(노게임이 없으면 같아야 한다): 랠리별 정답이 없어도 볼 수 있다
+    per: dict = {}
+    for row in rows.values():
+        if not row.get("warmup") and row.get("set") is not None:
+            per[row["set"]] = per.get(row["set"], 0) + 1
+    set_rallies = [[per.get(i + 1, 0), sum(f)] for i, f in enumerate(sets_true)]
     n_points = sum(1 for t in T if t.get("point") in ("us", "them"))
     return {
         "truth": len(T),
@@ -108,6 +114,7 @@ def evaluate(res: dict, truth: dict, tol: float = MATCH_TOL) -> dict:
         "sets_auto": sets_auto,
         "sets_true": sets_true,
         "sets_ok": sets_auto == sets_true,
+        "set_rallies": set_rallies,
     }
 
 
@@ -117,6 +124,7 @@ def summary_line(e: dict) -> str:
     if not e.get("complete", True):
         return (f"(초안) 확인한 랠리 {e['found']}/{e['truth']} 찾음 · 서브 쪽 {pct(e['side_ok'], e['found'])} · "
                 f"랠리 아닌데 셈 {len(e.get('not_rally_counted') or [])} · "
+                f"세트별 센 랠리/점수 합 {' '.join(f'{a}/{b}' for a, b in e.get('set_rallies') or [])} · "
                 f"세트 {e['sets_auto']} (정답 {e['sets_true']})")
     return (f"랠리 {e['found']}/{e['truth']} (놓침 {len(e['missed'])}, 가짜 {len(e['extra'])}) · "
             f"서브 쪽 {pct(e['side_ok'], e['found'])} · 득점 팀 {pct(e['found'] - len(e['point_bad']), e['found'])} · "
