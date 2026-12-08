@@ -1,0 +1,104 @@
+{
+ "nov-2sets": {
+  "auto": {
+   "truth": 68,
+   "found": 67,
+   "missed": [
+    757.2
+   ],
+   "skipped_real": [
+    757.2
+   ],
+   "extra": [],
+   "not_rally_counted": [
+    399.77,
+    419.22,
+    427.46,
+    448.28,
+    468.3,
+    488.56,
+    504.34,
+    534.23,
+    556.76,
+    580.28,
+    651.78
+   ],
+   "side_ok": 66,
+   "side_bad": [
+    2499.1
+   ],
+   "points": 0,
+   "point_bad": [],
+   "complete": false,
+   "flow_ok": null,
+   "first_flow_bad": null,
+   "sets_auto": [
+    [
+     19,
+     21
+    ],
+    [
+     16,
+     21
+    ]
+   ],
+   "sets_true": [
+    [
+     15,
+     21
+    ],
+    [
+     17,
+     21
+    ]
+   ],
+   "sets_ok": false
+  },
+  "fit": {
+   "truth": 68,
+   "found": 67,
+   "missed": [
+    757.2
+   ],
+   "skipped_real": [
+    757.2
+   ],
+   "extra": [],
+   "not_rally_counted": [
+    651.78
+   ],
+   "side_ok": 66,
+   "side_bad": [
+    2499.1
+   ],
+   "points": 0,
+   "point_bad": [],
+   "complete": false,
+   "flow_ok": null,
+   "first_flow_bad": null,
+   "sets_auto": [
+    [
+     14,
+     21
+    ],
+    [
+     16,
+     21
+    ]
+   ],
+   "sets_true": [
+    [
+     15,
+     21
+    ],
+    [
+     17,
+     21
+    ]
+   ],
+   "sets_ok": false,
+   "changed": 2
+  },
+  "seconds": 1425.8
+ }
+}
