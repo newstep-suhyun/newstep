@@ -984,3 +984,38 @@ def test_second_video_whistles_and_huddles_merge():
     assert match.court_empty({"on_court": 1.0, "on_court_far": 6.0}) is False   # 반대편엔 선수들이 있다
     assert match.court_empty({"on_court": 1.0, "on_court_far": 0.0})
     assert match.court_empty({"on_court": 1.0}) and not match.court_empty({})
+
+
+def test_score_fix_saved_as_match_truth(tmp_path, monkeypatch):
+    """고친 랠리·점수 → 경기 정답(_labels/match-작업.json). 처음 자동 결과와 비교한 오차를 코치 화면에 보여 준다."""
+    monkeypatch.setattr(server, "analyze_match", fake_analyze_match)
+    monkeypatch.setattr(server, "match_rerender", fake_rerender)
+    c = TestClient(server.create_app(data_dir=tmp_path / "d"))
+    r = c.post("/api/uploads", json={"filename": "set1.mp4", "size": 0, "stream": True, "kind": "match",
+                                     "match": {"us": "새싹", "them": "번개", "our_side": "far", "set_no": 1}})
+    up = r.json()["upload_id"]
+    c.put(f"/api/uploads/{up}?offset=0", content=b"x" * 1000)
+    c.post(f"/api/uploads/{up}/complete", json={"size": 1000})
+    wait_done(c, up)
+    # 이름만 바꾸면 정답이 아니다
+    c.post(f"/api/jobs/{up}/match", json={"settings": {"them": "천둥"}})
+    wait_done(c, up)
+    assert c.app.state.labels.get(f"match-{up}") is None
+    r = c.post(f"/api/jobs/{up}/match", json={"overrides": {"0": "them", "2": "skip"}, "keep_video": True})
+    assert r.status_code == 200 and r.json()["video_kept"]
+    wait_done(c, up)
+    rec = c.app.state.labels.get(f"match-{up}")
+    assert rec["kind"] == "match" and rec["auto"]["sets"]
+    t = rec["truth"]["rallies"]
+    assert [x["point"] for x in t] == ["them", None]            # 랠리 아님(2번)은 빠지고, 마지막 랠리는 득점 팀 모름
+    assert t[1]["serve"] == "them" and t[1]["side"] == "near"    # 앞 랠리를 딴 팀이 서브, 상대 코트 = 가까운 쪽
+    for _ in range(50):
+        if (c.app.state.labels.get(f"match-{up}") or {}).get("video"):
+            break
+        time.sleep(0.05)
+    lab = c.get("/api/coach/labels").json()
+    assert lab["count"] == 0 and len(lab["matches"]) == 1        # 장면 정답과 따로 센다
+    m = lab["matches"][0]
+    assert m["job_id"] == up and m["eval"]["point_bad"] and "랠리" in m["line"]
+    s = lab["match_samples"][0]
+    assert s["truth"] == rec["truth"] and s["settings"]["our_side"] == "far" and s["checked_by"] == "user"

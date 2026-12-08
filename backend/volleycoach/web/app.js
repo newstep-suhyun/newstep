@@ -1710,6 +1710,7 @@ async function showCoach(msg) {
         el("button", { class: "btn", type: "submit" }, "저장"))),
     el("section", { class: "card" }, el("h2", {}, "저장된 코치 지식"), saved.length ? saved : el("p", { class: "muted" }, "아직 없어요.")),
     lab ? labelsCard(lab) : null,
+    lab ? matchLabelsCard(lab) : null,
     el("section", { class: "card" }, el("h2", {}, "사용자 평가"),
       rows.length ? el("table", { class: "metrics" }, el("tbody", {}, rows)) : el("p", { class: "muted" }, "아직 평가가 없어요."),
       recent.filter((r) => r.note).length ? el("div", {}, el("h3", {}, "최근 의견"),
@@ -1748,6 +1749,36 @@ function labelsCard(lab) {
       }).join(", ")),
       r.video ? " · 🎞 영상 보관" : "", " ", el("a", { href: `#/job/${r.job_id}`, class: "small" }, "결과 보기")))) : null,
     lab.samples.length ? el("button", { class: "btn ghost", type: "button", onclick: download }, "⬇ 샘플 점검 항목 내려받기") : null);
+}
+
+// 경기 정답: 사용자가 고친 랠리·점수. 처음 자동 결과가 얼마나 틀렸는지(랠리 찾기·서브 쪽·득점 팀·점수 흐름)
+function matchLabelsCard(lab) {
+  const ms = lab.matches || [];
+  const samples = lab.match_samples || [];
+  const download = () => {
+    const blob = new Blob([JSON.stringify({ samples }, null, 1)], { type: "application/json" });
+    const a = el("a", { href: URL.createObjectURL(blob), download: "user-matches.json" });
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  };
+  const sum = (k) => ms.reduce((n, m) => n + (m.eval ? (Array.isArray(m.eval[k]) ? m.eval[k].length : m.eval[k] || 0) : 0), 0);
+  const found = sum("found");
+  const pct = (a, b) => (b ? `${Math.round((100 * a) / b)}%` : "-");
+  return el("section", { class: "card" },
+    el("h2", {}, "🏐 경기 분석 정답 데이터"),
+    el("p", { class: "muted small" }, `사용자가 랠리·점수를 고친 경기 ${ms.length}건 · 영상 보관 동의 ${samples.length}건. `,
+      "고친 결과를 정답으로 보고, 처음 자동 결과가 얼마나 틀렸는지 세요."),
+    ms.length ? el("table", { class: "metrics" }, el("tbody", {},
+      el("tr", {}, el("th", {}, "랠리 찾음"), el("td", { class: "val" }, `${found}/${sum("truth")}`),
+        el("td", { class: "small muted" }, `놓침 ${sum("missed")} · 가짜 ${sum("extra")}`)),
+      el("tr", {}, el("th", {}, "서브 쪽"), el("td", { class: "val" }, pct(sum("side_ok"), found)), el("td", {})),
+      el("tr", {}, el("th", {}, "득점 팀"), el("td", { class: "val" }, pct(found - sum("point_bad"), found)), el("td", {})),
+      el("tr", {}, el("th", {}, "세트 점수 맞음"), el("td", { class: "val" }, `${ms.filter((m) => m.eval?.sets_ok).length}/${ms.length}`), el("td", {}))))
+      : el("p", { class: "muted" }, "아직 고친 경기가 없어요."),
+    ms.length ? el("ul", { class: "notes" }, ms.slice(0, 20).map((m) => el("li", { class: "small" },
+      m.line || "비교할 자동 결과가 없어요", m.video ? " · 🎞 영상 보관" : "", " ",
+      el("a", { href: `#/job/${m.job_id}`, class: "small" }, "결과 보기")))) : null,
+    samples.length ? el("button", { class: "btn ghost", type: "button", onclick: download }, "⬇ 경기 점검 항목 내려받기") : null);
 }
 
 async function reanalyze(id, button, skill = null, focus = null) {
@@ -2667,6 +2698,8 @@ function renderMatch(id, body) {
   const listCard = el("section", { class: "card rally-card" });
   const editCard = el("section", { class: "card" });
   const saveBar = el("div", { class: "save-bar", hidden: true });
+  // 고친 랠리·점수는 경기 분석 정확도를 재는 정답으로도 모은다. 영상 보관은 사용자가 고를 때만
+  const keepMatch = el("input", { type: "checkbox" });
   app.replaceChildren(head, saveBar, videoCard, statsCard, listCard, editCard,
     el("p", { class: "center" }, el("a", { href: "#/match", class: "btn ghost" }, "← 경기 분석 처음으로")));
 
@@ -2713,7 +2746,7 @@ function renderMatch(id, body) {
   const editRallies = async (op, rid, at = null) => {
     const { res, body: b } = await api(`api/jobs/${id}/rallies`, {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ op, rally: rid, at, settings, overrides }) });
+      body: JSON.stringify({ op, rally: rid, at, settings, overrides, keep_video: keepMatch.checked }) });
     if (!res.ok) return alert(b.error || "고치지 못했어요.");
     player.close();
     app.replaceChildren(fromTemplate("tpl-progress"));
@@ -3112,9 +3145,12 @@ function renderMatch(id, body) {
     saveBar.replaceChildren(...[
       el("span", {}, "고친 내용이 있어요."),
       body.can_rerender
-        ? el("button", { class: "btn small", type: "button", onclick: (e) => saveMatch(id, settings, overrides, e.target) }, "저장하고 영상 다시 만들기")
-        : el("button", { class: "btn small", type: "button", onclick: (e) => saveMatch(id, settings, overrides, e.target) }, "점수 저장"),
-      body.can_rerender ? null : el("span", { class: "muted small" }, "원본 영상이 서버에서 지워져 영상은 다시 만들 수 없어요.")].filter(Boolean));
+        ? el("button", { class: "btn small", type: "button", onclick: (e) => saveMatch(id, settings, overrides, e.target, keepMatch.checked) }, "저장하고 영상 다시 만들기")
+        : el("button", { class: "btn small", type: "button", onclick: (e) => saveMatch(id, settings, overrides, e.target, keepMatch.checked) }, "점수 저장"),
+      body.can_rerender ? null : el("span", { class: "muted small" }, "원본 영상이 서버에서 지워져 영상은 다시 만들 수 없어요."),
+      body.can_rerender ? el("label", { class: "small keep" }, keepMatch,
+        " 이 경기 영상을 랠리·점수 분석 정확도를 높이는 데 쓰도록 보관해도 좋아요 (선택, 다른 곳에 공개하지 않아요)") : null,
+    ].filter(Boolean));
     rememberMatch(id, { us: n.us, them: n.them, set_no: multi ? null : settings.set_no, final: multi ? won : fin, sets: multi ? sets.length : undefined });
   };
 
@@ -3200,11 +3236,12 @@ async function fetchParts(src, button) {
   return parts;
 }
 
-async function saveMatch(id, settings, overrides, button) {
+async function saveMatch(id, settings, overrides, button, keepVideo = false) {
   button.disabled = true;
   try {
     const { res, body } = await api(`api/jobs/${id}/match`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ settings, overrides }) });
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ settings, overrides, keep_video: keepVideo }) });
     if (!res.ok) { alert(body.error || body.detail || "저장하지 못했어요."); button.disabled = false; return; }
     app.replaceChildren(fromTemplate("tpl-progress"));
     showJob(id).catch(handleError);

@@ -749,7 +749,7 @@ def score_rallies(rallies: list[dict], our_side: str, overrides: dict | None = N
             auto = team(r["won"])              # 점수판 영상에서 바뀐 칸: 다음 서브 쪽보다 확실하다
         fixed = overrides.get(str(r["id"]))
         winner = fixed if fixed in ("us", "them") else auto
-        before = (us, them)
+        before, court = (us, them), side
         if not over and winner == "us":
             us += 1
         elif not over and winner == "them":
@@ -757,7 +757,8 @@ def score_rallies(rallies: list[dict], our_side: str, overrides: dict | None = N
         if not over and winner and deciding and not swapped and max(us, them) >= SWITCH_AT:
             side, swapped = flip[side], True
         row = {"id": r["id"], "server": server, "winner": winner, "auto": auto, "fixed": fixed in ("us", "them"),
-               "before": list(before), "after": [us, them], "after_end": over, "set": n, "target": tgt}
+               "before": list(before), "after": [us, them], "after_end": over, "set": n, "target": tgt,
+               "court": court}                 # 이 랠리 때 우리 코트(near/far)
         out.append(row)
         ended = set_over(us, them, tgt)
         over = over or ended

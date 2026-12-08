@@ -121,3 +121,58 @@ def summary_line(e: dict) -> str:
     return (f"랠리 {e['found']}/{e['truth']} (놓침 {len(e['missed'])}, 가짜 {len(e['extra'])}) · "
             f"서브 쪽 {pct(e['side_ok'], e['found'])} · 득점 팀 {pct(e['found'] - len(e['point_bad']), e['found'])} · "
             f"점수 흐름 {pct(e['flow_ok'], e['found'])} · 세트 {e['sets_auto']} (정답 {e['sets_true']})")
+
+
+# --- 앱에서 사용자가 고친 결과 → 정답 ---
+
+FLIP = {"near": "far", "far": "near"}
+
+
+def auto_snapshot(res: dict) -> dict:
+    """처음 자동 결과(점수까지 센 뒤): 나중에 사용자가 고친 결과와 비교해 오차를 센다."""
+    return {"rallies": [{k: r.get(k) for k in ("id", "start", "end", "serve_side")} for r in res.get("rallies") or []],
+            "score": [{k: s.get(k) for k in ("id", "server", "winner", "after", "set", "warmup")}
+                      for s in res.get("score") or []],
+            "sets": [{"final": s["final"]} for s in res.get("sets") or []],
+            "overrides": dict(res.get("overrides") or {})}
+
+
+def truth_from_result(res: dict) -> dict:
+    """사용자가 고친 결과(점수까지 센 뒤)를 정답 형식으로. 랠리 아님·몸풀기는 빼고,
+    서브한 팀은 앞 랠리 득점 팀(세트 첫 랠리는 자동 판정), 서브 쪽은 그때 우리 코트로 정한다."""
+    rows = {s["id"]: s for s in res.get("score") or []}
+    out, prev_set, prev_win = [], None, None
+    for r in res.get("rallies") or []:
+        s = rows.get(r["id"])
+        if not s or s.get("warmup"):
+            continue
+        serve = prev_win if s.get("set") == prev_set and prev_win in ("us", "them") else s.get("server")
+        item = {"t": round(float(r["start"]), 2), "set": s.get("set"), "serve": serve, "point": s.get("winner")}
+        if serve in ("us", "them") and s.get("court") in FLIP:
+            item["side"] = s["court"] if serve == "us" else FLIP[s["court"]]
+        out.append(item)
+        prev_set, prev_win = s.get("set"), s.get("winner")
+    sets = [{"no": i + 1, "final": s["final"]} for i, s in enumerate(res.get("sets") or [])]
+    return {"sets": sets, "rallies": out}
+
+
+def label_summary(rec: dict) -> dict | None:
+    """정답 한 건(경기)의 자동 결과 오차: evaluate 결과 + 한 줄 요약."""
+    auto, truth = rec.get("auto"), rec.get("truth")
+    if not auto or not truth:
+        return None
+    res = {"rallies": auto.get("rallies") or [], "score": auto.get("score") or [], "sets": auto.get("sets") or [],
+           "overrides": auto.get("overrides") or {}}
+    e = evaluate(res, truth)
+    return {"eval": e, "line": summary_line(e)}
+
+
+def as_match_sample(rec: dict) -> dict | None:
+    """경기 정답 한 건 → samples/matches.json 한 항목(영상을 보관한 것만)."""
+    if not rec.get("video") or not rec.get("truth"):
+        return None
+    st = rec.get("settings") or {}
+    keep = ("us", "them", "our_side", "sets_total", "set_no", "swap_sets", "court", "court2", "board", "board_sides")
+    return {"id": f"user-{rec['job_id'].removeprefix('match-')[:8]}", "file": rec["video"],
+            "desc": "앱에서 사용자가 랠리·점수를 고친 경기 영상", "checked_by": "user",
+            "settings": {k: st[k] for k in keep if st.get(k) is not None}, "truth": rec["truth"]}

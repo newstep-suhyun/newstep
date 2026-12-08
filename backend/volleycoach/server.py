@@ -41,6 +41,7 @@ from .match import (
     thumb_at,
 )
 from .match import rerender as match_rerender
+from .match_eval import as_match_sample, auto_snapshot, label_summary, truth_from_result
 from .pose import cut_clip
 from .referee import find_no_games
 from .report import (
@@ -242,6 +243,7 @@ class Jobs:
             res["settings"] = {**res["settings"], **((self.read(job_id) or {}).get("match") or {})}
             # 점수·랠리 목록을 먼저 보여 준다(모음 영상은 그 뒤에 만든다)
             pre = score_match(dict(res, highlight=None, highlight_pending=True))
+            res["auto"] = pre["auto"] = auto_snapshot(pre)   # 사용자가 고친 뒤 자동 결과 오차를 세려고
             self.save_match(job_id, pre)
             self.write(job_id, stage="랠리 모음 영상 만드는 중", progress=lo + span * 0.7)
             # 노게임 신호 찾기(표시만)는 모음 영상을 만드는 동안 함께 한다
@@ -1156,8 +1158,16 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
         """코치 화면: 모은 정답, 단계별 자동 장면 오차, samples.json에 붙여 넣을 항목(영상 보관한 것)."""
         check_admin(request)
         recs = labels.all()
-        return {"count": len(recs), "errors": label_errors(recs), "items": recs[:200],
-                "samples": [s for s in map(as_sample, recs) if s], "persistent": bool(jobs.archive)}
+        moments = [r for r in recs if r.get("kind") != "match"]
+        matches = []
+        for r in (r for r in recs if r.get("kind") == "match"):
+            summ = label_summary(r)
+            matches.append({"job_id": r["job_id"].removeprefix("match-"), "updated": r.get("updated"),
+                            "video": bool(r.get("video")), "line": summ["line"] if summ else None,
+                            "eval": summ["eval"] if summ else None})
+        return {"count": len(moments), "errors": label_errors(moments), "items": moments[:200],
+                "samples": [s for s in map(as_sample, moments) if s], "persistent": bool(jobs.archive),
+                "matches": matches[:100], "match_samples": [s for s in map(as_match_sample, recs) if s]}
 
     # --- 학습: 코치 화면 ---
     @app.get("/api/coach/knowledge")
@@ -1330,12 +1340,34 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
             clean[str(k)] = v
         return clean
 
+    def save_match_label(job_id: str, keep_video: bool) -> bool:
+        """사용자가 고친 랠리·점수를 경기 정답으로 저장. 영상 보관에 동의했으면 영상도. 보관하면 True."""
+        try:
+            res = jobs.load_match(job_id)
+            if not res or not res.get("auto"):
+                return False
+            label_id = f"match-{job_id}"
+            labels.save(label_id, {"kind": "match", "auto": res["auto"], "truth": truth_from_result(res),
+                                   "settings": res.get("settings") or {}, "keep_video": bool(keep_video)})
+            video = next(jobs.dir(job_id).glob("input.*"), None)
+            if keep_video and video is not None and not (labels.get(label_id) or {}).get("video"):
+                threading.Thread(target=labels.keep_video, args=(label_id, video), daemon=True).start()
+                return True
+        except Exception:  # noqa: BLE001 — 정답 저장이 실패해도 점수 수정은 저장된다
+            traceback.print_exc()
+        return False
+
     @app.post("/api/jobs/{job_id}/match")
-    def match_update(request: Request, job_id: str, settings: dict = Body({}), overrides: dict = Body({})):
-        """경기 분석 고치기: 팀 이름·우리 코트·랠리별 득점 팀(us/them) 또는 랠리 아님(skip)."""
+    def match_update(request: Request, job_id: str, settings: dict = Body({}), overrides: dict = Body({}),
+                     keep_video: bool = Body(False)):
+        """경기 분석 고치기: 팀 이름·우리 코트·랠리별 득점 팀(us/them) 또는 랠리 아님(skip).
+        고친 결과는 경기 정답으로도 모은다(keep_video: 정확도 개선용 영상 보관 동의)."""
         gate.check(request)
         check_id(job_id)
-        return jobs.update_match(job_id, clean_match_settings(settings), clean_overrides(overrides))
+        out = jobs.update_match(job_id, clean_match_settings(settings), clean_overrides(overrides))
+        if overrides and not out.get("pending"):
+            out["video_kept"] = save_match_label(job_id, keep_video)
+        return out
 
     @app.post("/api/jobs/{job_id}/fit")
     def match_fit(request: Request, job_id: str, finals: list = Body(...), settings: dict = Body({}),
@@ -1351,11 +1383,14 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
 
     @app.post("/api/jobs/{job_id}/rallies")
     def match_rallies(request: Request, job_id: str, op: str = Body(...), rally: int = Body(...),
-                      at: float | None = Body(None), settings: dict = Body({}), overrides: dict = Body({})):
+                      at: float | None = Body(None), settings: dict = Body({}), overrides: dict = Body({}),
+                      keep_video: bool = Body(False)):
         """붙은 랠리 나누기(op=split, at=원본 영상 초) / 앞 랠리와 합치기(op=merge). 고치던 점수도 함께 저장."""
         gate.check(request)
         check_id(job_id)
-        return jobs.edit_rallies(job_id, op, rally, at, clean_match_settings(settings), clean_overrides(overrides))
+        out = jobs.edit_rallies(job_id, op, rally, at, clean_match_settings(settings), clean_overrides(overrides))
+        out["video_kept"] = save_match_label(job_id, keep_video)
+        return out
 
     # --- 결과 공유 ---
     @app.delete("/api/jobs/{job_id}")
