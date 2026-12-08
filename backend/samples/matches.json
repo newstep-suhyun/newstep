@@ -1,0 +1,543 @@
+{
+ "samples": [
+  {
+   "id": "nov-2sets",
+   "file": "nov_2sets.mp4",
+   "desc": "신구회 vs NOV 2세트(엔드라인 뒤 높은 곳, 720p). NOV 2:0 승. 세트 사이 코트를 바꾸지 않음",
+   "settings": {
+    "us": "신구회",
+    "them": "NOV",
+    "our_side": "near",
+    "sets_total": 2,
+    "swap_sets": false,
+    "court": [
+     [
+      0.06,
+      0.865
+     ],
+     [
+      0.865,
+      0.875
+     ],
+     [
+      0.655,
+      0.3
+     ],
+     [
+      0.355,
+      0.3
+     ]
+    ]
+   },
+   "checked_by": "claude",
+   "truth": {
+    "complete": false,
+    "first_serve": 688.8,
+    "not_rallies": [
+     1051.8,
+     1551.8,
+     1555.5,
+     1626.7,
+     1720.2,
+     1953.2,
+     2365.7,
+     2730.4
+    ],
+    "sets": [
+     {
+      "no": 1,
+      "final": [
+       15,
+       21
+      ]
+     },
+     {
+      "no": 2,
+      "final": [
+       17,
+       21
+      ]
+     }
+    ],
+    "rallies": [
+     {
+      "t": 688.8,
+      "side": "near",
+      "set": 1,
+      "point": null,
+      "note": "화면으로 확인"
+     },
+     {
+      "t": 718.8,
+      "side": "near",
+      "set": 1,
+      "point": null,
+      "note": "화면으로 확인"
+     },
+     {
+      "t": 743.3,
+      "side": "far",
+      "set": 1,
+      "point": null,
+      "note": "화면으로 확인"
+     },
+     {
+      "t": 757.2,
+      "side": "far",
+      "set": 1,
+      "point": null,
+      "note": "화면으로 확인"
+     },
+     {
+      "t": 781.5,
+      "side": "far",
+      "set": 1,
+      "point": null,
+      "note": "화면으로 확인"
+     },
+     {
+      "t": 807.7,
+      "side": "near",
+      "set": 1,
+      "point": null,
+      "note": "화면으로 확인"
+     },
+     {
+      "t": 835.0,
+      "side": "near",
+      "set": 1,
+      "point": null,
+      "note": "화면으로 확인"
+     },
+     {
+      "t": 880.9,
+      "side": "far",
+      "set": 1,
+      "point": null,
+      "note": "화면으로 확인"
+     },
+     {
+      "t": 909.0,
+      "side": "near",
+      "set": 1,
+      "point": null,
+      "note": "화면으로 확인"
+     },
+     {
+      "t": 931.0,
+      "side": "far",
+      "set": 1,
+      "point": null,
+      "note": "화면으로 확인"
+     },
+     {
+      "t": 949.7,
+      "side": "near",
+      "set": 1,
+      "point": null,
+      "note": "화면으로 확인"
+     },
+     {
+      "t": 967.0,
+      "side": "far",
+      "set": 1,
+      "point": null,
+      "note": "화면으로 확인"
+     },
+     {
+      "t": 998.7,
+      "side": "near",
+      "set": 1,
+      "point": null,
+      "note": "화면으로 그럴듯"
+     },
+     {
+      "t": 1017.2,
+      "side": "far",
+      "set": 1,
+      "point": null,
+      "note": "화면으로 확인"
+     },
+     {
+      "t": 1062.2,
+      "side": "far",
+      "set": 1,
+      "point": null,
+      "note": "화면으로 그럴듯"
+     },
+     {
+      "t": 1072.1,
+      "side": "near",
+      "set": 1,
+      "point": null,
+      "note": "화면으로 확인"
+     },
+     {
+      "t": 1079.6,
+      "side": "near",
+      "set": 1,
+      "point": null,
+      "note": "화면으로 확인"
+     },
+     {
+      "t": 1088.5,
+      "side": "far",
+      "set": 1,
+      "point": null,
+      "note": "화면으로 확인"
+     },
+     {
+      "t": 1154.5,
+      "side": "far",
+      "set": 1,
+      "point": null,
+      "note": "화면으로 확인"
+     },
+     {
+      "t": 1164.2,
+      "side": "far",
+      "set": 1,
+      "point": null,
+      "note": "화면으로 그럴듯"
+     },
+     {
+      "t": 1187.2,
+      "side": "near",
+      "set": 1,
+      "point": null,
+      "note": "화면으로 확인"
+     },
+     {
+      "t": 1212.3,
+      "side": "far",
+      "set": 1,
+      "point": null,
+      "note": "화면으로 확인"
+     },
+     {
+      "t": 1234.1,
+      "side": "far",
+      "set": 1,
+      "point": null,
+      "note": "화면으로 확인"
+     },
+     {
+      "t": 1250.2,
+      "side": "near",
+      "set": 1,
+      "point": null,
+      "note": "화면으로 확인"
+     },
+     {
+      "t": 1274.6,
+      "side": "far",
+      "set": 1,
+      "point": null,
+      "note": "화면으로 확인"
+     },
+     {
+      "t": 1308.1,
+      "side": "near",
+      "set": 1,
+      "point": null,
+      "note": "화면으로 그럴듯"
+     },
+     {
+      "t": 1337.2,
+      "side": "near",
+      "set": 1,
+      "point": null,
+      "note": "화면으로 확인"
+     },
+     {
+      "t": 1374.8,
+      "side": "near",
+      "set": 1,
+      "point": null,
+      "note": "화면으로 확인"
+     },
+     {
+      "t": 1404.0,
+      "side": "far",
+      "set": 1,
+      "point": null,
+      "note": "화면으로 확인"
+     },
+     {
+      "t": 1485.0,
+      "side": "near",
+      "set": 1,
+      "point": null,
+      "note": "화면으로 확인"
+     },
+     {
+      "t": 1500.0,
+      "side": "far",
+      "set": 1,
+      "point": null,
+      "note": "화면으로 확인"
+     },
+     {
+      "t": 1507.7,
+      "side": "far",
+      "set": 1,
+      "point": null,
+      "note": "화면으로 확인"
+     },
+     {
+      "t": 1740.7,
+      "side": "far",
+      "set": 2,
+      "point": null,
+      "note": "화면으로 그럴듯"
+     },
+     {
+      "t": 1763.4,
+      "side": "far",
+      "set": 2,
+      "point": null,
+      "note": "화면으로 확인"
+     },
+     {
+      "t": 1780.0,
+      "side": "far",
+      "set": 2,
+      "point": null,
+      "note": "화면으로 그럴듯"
+     },
+     {
+      "t": 1806.3,
+      "side": "near",
+      "set": 2,
+      "point": null,
+      "note": "화면으로 확인"
+     },
+     {
+      "t": 1840.7,
+      "side": "far",
+      "set": 2,
+      "point": null,
+      "note": "화면으로 확인"
+     },
+     {
+      "t": 1864.8,
+      "side": "near",
+      "set": 2,
+      "point": null,
+      "note": "화면으로 확인"
+     },
+     {
+      "t": 1898.5,
+      "side": "far",
+      "set": 2,
+      "point": null,
+      "note": "화면으로 확인"
+     },
+     {
+      "t": 1966.3,
+      "side": "far",
+      "set": 2,
+      "point": null,
+      "note": "화면으로 확인"
+     },
+     {
+      "t": 1985.5,
+      "side": "near",
+      "set": 2,
+      "point": null,
+      "note": "화면으로 확인"
+     },
+     {
+      "t": 2002.0,
+      "side": "far",
+      "set": 2,
+      "point": null,
+      "note": "화면으로 확인"
+     },
+     {
+      "t": 2048.8,
+      "side": "far",
+      "set": 2,
+      "point": null,
+      "note": "화면으로 확인"
+     },
+     {
+      "t": 2078.0,
+      "side": "near",
+      "set": 2,
+      "point": null,
+      "note": "화면으로 확인"
+     },
+     {
+      "t": 2107.0,
+      "side": "far",
+      "set": 2,
+      "point": null,
+      "note": "화면으로 확인"
+     },
+     {
+      "t": 2131.5,
+      "side": "far",
+      "set": 2,
+      "point": null,
+      "note": "화면으로 확인"
+     },
+     {
+      "t": 2152.1,
+      "side": "near",
+      "set": 2,
+      "point": null,
+      "note": "화면으로 그럴듯"
+     },
+     {
+      "t": 2170.3,
+      "side": "far",
+      "set": 2,
+      "point": null,
+      "note": "화면으로 확인"
+     },
+     {
+      "t": 2219.2,
+      "side": "near",
+      "set": 2,
+      "point": null,
+      "note": "화면으로 확인"
+     },
+     {
+      "t": 2244.4,
+      "side": "far",
+      "set": 2,
+      "point": null,
+      "note": "화면으로 확인"
+     },
+     {
+      "t": 2296.3,
+      "side": "far",
+      "set": 2,
+      "point": null,
+      "note": "화면으로 확인"
+     },
+     {
+      "t": 2387.8,
+      "side": "far",
+      "set": 2,
+      "point": null,
+      "note": "화면으로 확인"
+     },
+     {
+      "t": 2410.3,
+      "side": "near",
+      "set": 2,
+      "point": null,
+      "note": "화면으로 확인"
+     },
+     {
+      "t": 2432.7,
+      "side": "near",
+      "set": 2,
+      "point": null,
+      "note": "화면으로 확인"
+     },
+     {
+      "t": 2499.1,
+      "side": "near",
+      "set": 2,
+      "point": null,
+      "note": "화면으로 확인"
+     },
+     {
+      "t": 2566.8,
+      "side": "far",
+      "set": 2,
+      "point": null,
+      "note": "화면으로 확인"
+     },
+     {
+      "t": 2660.5,
+      "side": "near",
+      "set": 2,
+      "point": null,
+      "note": "화면으로 그럴듯"
+     },
+     {
+      "t": 2679.6,
+      "side": "near",
+      "set": 2,
+      "point": null,
+      "note": "화면으로 확인"
+     },
+     {
+      "t": 2749.6,
+      "side": "near",
+      "set": 2,
+      "point": null,
+      "note": "화면으로 그럴듯"
+     },
+     {
+      "t": 2788.9,
+      "side": "far",
+      "set": 2,
+      "point": null,
+      "note": "화면으로 확인"
+     },
+     {
+      "t": 2808.5,
+      "side": "near",
+      "set": 2,
+      "point": null,
+      "note": "화면으로 확인"
+     },
+     {
+      "t": 2865.7,
+      "side": "far",
+      "set": 2,
+      "point": null,
+      "note": "화면으로 확인"
+     },
+     {
+      "t": 2895.9,
+      "side": "near",
+      "set": 2,
+      "point": null,
+      "note": "화면으로 확인"
+     },
+     {
+      "t": 2923.3,
+      "side": "near",
+      "set": 2,
+      "point": null,
+      "note": "화면으로 확인"
+     },
+     {
+      "t": 2944.8,
+      "side": "far",
+      "set": 2,
+      "point": null,
+      "note": "화면으로 확인"
+     },
+     {
+      "t": 2964.1,
+      "side": "near",
+      "set": 2,
+      "point": null,
+      "note": "화면으로 확인"
+     },
+     {
+      "t": 2993.5,
+      "side": "far",
+      "set": 2,
+      "point": null,
+      "note": "화면으로 확인"
+     },
+     {
+      "t": 3015.1,
+      "side": "far",
+      "set": 2,
+      "point": null,
+      "note": "화면으로 확인"
+     }
+    ]
+   }
+  }
+ ]
+}

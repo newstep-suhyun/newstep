@@ -1356,7 +1356,7 @@ def sync_second(video_path, second_path, whistles: list[dict]) -> tuple[dict, di
 
 
 def analyze_match(video_path: str | Path, out_dir: str | Path, settings: dict, on_progress=None,
-                  board_video: str | Path | None = None) -> dict:
+                  board_video: str | Path | None = None, scan_cache: str | Path | None = None) -> dict:
     """세트 영상 분석 전체. settings: us·them(팀 이름), our_side(near/far), set_no.
     board_video: 두 번째 영상(반대편에서 찍은 경기 영상 또는 점수판만 찍은 영상). 소리로 시간을 맞춘 뒤
     settings["court2"](그 영상의 코트 모서리)가 있으면 그 영상 쪽 코트는 그 영상으로 보고(서브 쪽·세레모니),
@@ -1368,12 +1368,21 @@ def analyze_match(video_path: str | Path, out_dir: str | Path, settings: dict, o
         if on_progress:
             on_progress(stage, frac)
 
-    progress("공 따라가며 랠리 찾는 중", 0.02)
-    scan = scan_flights(video_path, lambda r: progress("공 따라가며 랠리 찾는 중", 0.02 + 0.68 * r))
-    progress("주심 호루라기 찾는 중", 0.7)
-    from .audio import whistles_in
+    cached = None
+    if scan_cache is not None and Path(scan_cache).exists():   # 샘플 점검: 오래 걸리는 공·호루라기 찾기는 한 번만
+        cached = json.loads(Path(scan_cache).read_text("utf-8"))
+    if cached:
+        scan, whistles = cached["scan"], cached["whistles"]
+    else:
+        progress("공 따라가며 랠리 찾는 중", 0.02)
+        scan = scan_flights(video_path, lambda r: progress("공 따라가며 랠리 찾는 중", 0.02 + 0.68 * r))
+        progress("주심 호루라기 찾는 중", 0.7)
+        from .audio import whistles_in
 
-    whistles = whistles_in(video_path)
+        whistles = whistles_in(video_path)
+        if scan_cache is not None:
+            Path(scan_cache).parent.mkdir(parents=True, exist_ok=True)
+            Path(scan_cache).write_text(json.dumps({"scan": scan, "whistles": whistles}), "utf-8")
     second = second_info = None
     if board_video:
         progress("두 번째 영상과 시간 맞추는 중", 0.705)

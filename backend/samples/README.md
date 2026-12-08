@@ -52,3 +52,16 @@ python samples/run.py --videos 영상폴더
 - `events`: 장면 이름과 [정답 시각, 허용 오차]. 이름: ready(준비), contact(공 닿음), follow(팔 뻗기), load(도약 준비), takeoff(도약), peak(최고점), landing(착지)
 - `track`: 같은 선수를 따라갔는지 볼 시각과 위치(`r`: 허용 거리, 기본 0.08)
 - 정답이 없으면 `"kind": "smoke"`로 분석이 끝나는지만 봐요
+
+## 경기 영상 점검 (랠리 나누기·점수 세기)
+
+```bash
+cd backend
+python samples/match_run.py --videos 영상폴더 [--fit] [--save]
+```
+
+- `matches.json`: 경기 영상과 정답. 정답은 랠리마다 서브 친 시각(`t`), 서브한 코트(`side`: near 카메라 쪽 / far), 서브한 팀(`serve`), 점수 딴 팀(`point`), 세트(`set`)
+- 표의 항목: 랠리 찾음·놓침·가짜(랠리 아닌데 셈), 서브 쪽 맞은 비율, 득점 팀 맞은 비율, 점수 흐름이 처음 어긋난 곳, 세트 점수
+- `--fit`: 실제 세트 점수를 알려 줬을 때(앱의 '실제 점수 알려 주기') 몇 랠리를 고쳐서 맞추는지도 봐요
+- 공·호루라기 찾기는 오래 걸려서 `.match_cache/`에 영상별로 저장해 두고 다시 써요(공 찾기를 고쳤으면 `--rescan`)
+- 랠리를 다 적지 못한 초안 정답은 `"complete": false`: 적은 랠리의 서브 쪽과 `first_serve`(첫 서브 전 몸풀기)·`not_rallies`(작전 타임·세트 사이)를 랠리로 셌는지만 봐요

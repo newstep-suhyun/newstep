@@ -9,3 +9,4 @@ out/
 backend/data/
 .firebaserc
 .firebase/
+backend/samples/.match_cache/
