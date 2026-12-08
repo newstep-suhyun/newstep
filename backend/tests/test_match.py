@@ -1112,3 +1112,22 @@ def test_known_set_count_prefers_court_change_over_longer_pause():
     add("far", 20)
     sc = match.score_rallies(rallies, "near", n_sets=2, empty=[[brk0 + 4, brk0 + 90]])
     assert [s["id"] for s in sc if s.get("set_end")] == [35] and pause0 > 0
+
+
+def test_warmup_cut_after_one_minute_when_people_counted():
+    rallies, t = [], 0.0
+
+    def add(side, n, people, gap=20.0):
+        nonlocal t
+        for _ in range(n):
+            rallies.append({"id": len(rallies), "start": t, "end": t + 8, "serve_side": side, "on_court": people})
+            t += 8 + gap
+
+    add("far", 5, 4)                       # 몸풀기: 코트에 몇 명만
+    t += 70                                # 1분 남짓 쉬고 경기 시작
+    add("near", 10, 12)
+    sc = match.score_rallies(rallies, "near")
+    assert all(s["warmup"] for s in sc[:5]) and sc[5]["before"] == [0, 0]
+    for r in rallies:
+        r.pop("on_court")                  # 사람 수를 모르면 예전처럼 100초는 쉬어야 몸풀기로 본다
+    assert not any(s.get("warmup") for s in match.score_rallies(rallies, "near"))

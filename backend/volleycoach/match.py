@@ -733,6 +733,7 @@ def target_of(set_no) -> int:
 
 
 WARMUP_PEOPLE = 0.6       # 몸풀기: 서브 무렵 코트의 사람 수가 경기 전체 보통의 이 비율 아래
+WARMUP_BREAK = 60.0       # 사람 수로 몸풀기를 가릴 수 있으면 이만큼(초)만 쉬어도 몸풀기 끝(모르면 SET_BREAK_LOOSE)
 
 
 def looks_warmup(seg: list[dict], everything: list[dict]) -> bool:
@@ -746,6 +747,10 @@ def looks_warmup(seg: list[dict], everything: list[dict]) -> bool:
     if a is None or not b:
         return True
     return a < WARMUP_PEOPLE * b
+
+
+def people_known(seg: list[dict]) -> bool:
+    return sum(1 for r in seg if r.get("on_court") is not None) >= 3
 
 
 def plan_sets(act: list[dict], n_sets: int, empty=None) -> set[int]:
@@ -825,8 +830,8 @@ def score_rallies(rallies: list[dict], our_side: str, overrides: dict | None = N
                 brk = "end"
             elif gap >= SET_BREAK_LOOSE and lead >= tgt - 5:
                 brk = "loose"
-            elif gap >= SET_BREAK_LOOSE and not ended_any and n == n0 and lead < 10 \
-                    and looks_warmup(act[seg0:k + 1], act):
+            elif gap >= (WARMUP_BREAK if people_known(act[seg0:k + 1]) else SET_BREAK_LOOSE) \
+                    and not ended_any and n == n0 and lead < 10 and looks_warmup(act[seg0:k + 1], act):
                 brk = "warmup"
 
         def next_side(w):                      # w가 이기면 다음 랠리 때 우리 코트(마지막 세트 8점 코트 교대)
