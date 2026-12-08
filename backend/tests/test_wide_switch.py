@@ -99,3 +99,12 @@ def test_splice_keeps_approach_and_takes_the_jump_from_the_new_track():
     assert sorted(t) == list(range(30))
     assert all(t[i][0][LM["l_hip"], 0] == 100.0 for i in t)
     assert tw[5][0, 0] == 1.0 and tw[25][0, 0] == 2.0
+
+
+def test_path_between_sparse_points():
+    from volleycoach.wide import _path_at
+
+    path = {10: (100.0, 300.0), 12: (100.0, 260.0), 30: (0.0, 0.0)}
+    assert np.allclose(_path_at(path, 11), (100, 280))
+    assert _path_at(path, 20) is None                 # 너무 떨어진 점 사이는 모른다
+    assert _path_at(path, 5) is None and _path_at(None, 11) is None

@@ -367,7 +367,7 @@ def _find_jumper(hi: HiFrames, track: dict, fps: float, last: int, have: float =
 
     도약 순간 겹쳐 있던 옆 선수로 넘어가면 따라간 자세엔 점프가 없다. 그때 그 근처(가로로 몸통 2배 안,
     크기 비슷)에서 점프한 사람이 원래 선수다. 따라간 자세에 이미 있는 점프(have, 몸통 길이 비율)보다
-    0.3 넘게 높이 뛴 사람만, 그리고 그 순간 이미 따라가고 있던 사람이 아닐 때만 고른다. 돌려주는 값: (가장 높이 뜬 프레임, 그때 몸 중심, 몸통 길이(고해상도)) 또는 None."""
+    0.3 넘게 높이 뛴 사람만, 그리고 그 순간 이미 따라가고 있던 사람이 아닐 때만 고른다. 돌려주는 값: (가장 높이 뜬 프레임, 그때 몸 중심, 몸통 길이, 그 사람의 경로 {프레임: 몸 중심})(고해상도) 또는 None."""
     from .limbs import rtmo_people
 
     fr, cores, torsos = _cores(track, hi.scale)
@@ -422,8 +422,95 @@ def _find_jumper(hi: HiFrames, track: dict, fps: float, last: int, have: float =
         if f_top in track and np.linalg.norm(cores[fr.index(f_top)] - p[k][1]) <= 0.4 * lvl:
             continue                                # 이미 따라가고 있는 그 사람
         if rise[k] >= max(0.9, have + 0.3) * lvl and (found is None or rise[k] > found[0]):
-            found = (float(rise[k]), p[k][0], p[k][1], p[k][2])
+            found = (float(rise[k]), p[k][0], p[k][1], p[k][2], {e[0]: e[1] for e in p})
     return None if found is None else found[1:]
+
+
+def _fix_jump(hi: HiFrames, track: dict, world: dict, fps: float, around: float = 0.7) -> int:
+    """점프 구간(최고점 앞뒤 around초)을 여러 사람 모델(RTMO)로 한 장씩 다시 이어 본다.
+
+    이륙·착지 순간엔 몸이 빠르게 움직여 속도로만 예상하면 옆이나 바로 아래 서 있는 선수에게 잠깐 붙는다.
+    최고점(따라간 자세)의 그 선수에서 시작해 앞뒤로 속도까지 맞춰 가며 같은 사람을 잇고, 따라간 자세가
+    그 사람에게서 벗어났거나 빈 장면은 RTMO 관절로 바꾼다(3D는 비워 앞뒤 값으로 메워지게). 바꾼 장면 수."""
+    from .limbs import rtmo_people
+
+    fr, cores, torsos = _cores(track, hi.scale)
+    if len(fr) < fps:
+        return 0
+    s0, s1 = fr[0], fr[-1]
+    pts, _, _ = _track_arrays(track, s0, s1)
+    jump, peak = jump_score(smooth(pts), fps)
+    if jump < JUMP_CLEAR:
+        return 0
+    top = s0 + peak
+    lvl = float(np.median(torsos))
+    pos = dict(zip(fr, cores))
+
+    def people_at(f, c, t):
+        if not hi.has(f):
+            return []
+        frame = hi.get(f)
+        h, w = frame.shape[:2]
+        side = int(np.clip(10 * t, 64, min(h, w)))
+        x0 = int(np.clip(c[0] - side / 2, 0, w - side))
+        y0 = int(np.clip(c[1] - 0.5 * t - side / 2, 0, h - side))
+        out = []
+        for q in rtmo_people(frame[y0:y0 + side, x0:x0 + side]):
+            if (q[[5, 6, 11, 12], 2] < 0.3).any():
+                continue
+            q = q.copy()
+            q[:, :2] += (x0, y0)
+            sh, hp = q[[5, 6], :2].mean(0), q[[11, 12], :2].mean(0)
+            out.append(((sh + hp) / 2, float(np.linalg.norm(sh - hp)), q))
+        return out
+
+    k = min(range(len(fr)), key=lambda j: abs(fr[j] - top))
+    start = fr[k]
+    seen = people_at(start, cores[k], lvl)
+    near = [p for p in seen if np.linalg.norm(p[0] - cores[k]) <= 0.4 * lvl]
+    if not near:
+        return 0
+    first = min(near, key=lambda p: np.linalg.norm(p[0] - cores[k]))
+    path = {start: first}
+    for step in (1, -1):
+        prev, vel, f, lost = first, np.zeros(2), start + step, 0
+        while abs(f - start) <= around * fps and s0 <= f <= s1 and lost <= 2:
+            guess = prev[0] + vel * (lost + 1)
+            cand = [p for p in people_at(f, guess, prev[1])
+                    if 0.75 <= p[1] / prev[1] <= 1.33 and np.linalg.norm(p[0] - guess) <= 0.5 * prev[1] * (lost + 1)]
+            if not cand:
+                lost += 1
+                f += step
+                continue
+            best = min(cand, key=lambda p: np.linalg.norm(p[0] - guess))
+            vel = 0.5 * vel + 0.5 * (best[0] - prev[0]) / (lost + 1)
+            path[f], prev, lost = best, best, 0
+            f += step
+    changed = 0
+    for f, (c, t, q) in path.items():
+        if f in pos and np.linalg.norm(pos[f] - c) <= 0.5 * t:
+            continue                                    # 따라간 자세가 그 사람 위에 있음
+        pts2, vis = _coco_pose(q)
+        track[f] = (pts2 / hi.scale, vis)
+        world.pop(f, None)
+        changed += 1
+    if changed:
+        log.info("track: re-followed %d jump frames with RTMO", changed)
+    return changed
+
+
+def _path_at(path: dict | None, i: int):
+    """띄엄띄엄 찍힌 경로에서 i 프레임의 위치(앞뒤 점 사이 직선). 경로 밖이면 None."""
+    if not path:
+        return None
+    if i in path:
+        return np.asarray(path[i], float)
+    fs = sorted(path)
+    k = int(np.searchsorted(fs, i))
+    if k == 0 or k >= len(fs) or fs[k] - fs[k - 1] > 6:
+        return None
+    a, b = fs[k - 1], fs[k]
+    return np.asarray(path[a], float) + (np.asarray(path[b], float) - np.asarray(path[a], float)) * (i - a) / (b - a)
 
 
 def _splice(track: dict, world: dict, new: dict, new_world: dict, top: int):
@@ -445,6 +532,21 @@ def _splice(track: dict, world: dict, new: dict, new_world: dict, top: int):
     out_w = {f: v for f, v in world.items() if f < cut}
     out.update({f: v for f, v in new.items() if f >= cut})
     out_w.update({f: v for f, v in new_world.items() if f >= cut})
+    # 다시 따라간 경로가 놓친 장면(도약 직전 겹침 등)은 원래 경로가 그 사이를 자연스럽게 잇는 경우만 채운다
+    nf = sorted(new)
+    for f in range(cut + 1, top):
+        if f in new or f not in pos:
+            continue
+        k = int(np.searchsorted(nf, f))
+        if k == 0 or k >= len(nf):
+            continue
+        a, b = nf[k - 1], nf[k]
+        ca, cb = dict(zip(nfr, ncores))[a], dict(zip(nfr, ncores))[b]
+        guess = ca + (cb - ca) * (f - a) / (b - a)
+        if np.linalg.norm(pos[f] - guess) <= 0.6 * lvl:
+            out[f] = track[f]
+            if f in world:
+                out_w[f] = world[f]
     return out, out_w
 
 
@@ -454,7 +556,8 @@ JUMP_SURE = 1.2        # 이보다 낮으면 근처에 더 높이 뛴 사람이 
 
 def track_wide(hi: HiFrames, fps: float, start: int, xy: tuple[float, float], precise: bool = False,
                on_progress=None, window: float = 3.0, guide: dict | None = None, ahead: float = 0.0,
-               jumps: bool = False, reseed: bool = True, body: tuple | None = None) -> dict:
+               jumps: bool = False, reseed: bool = True, body: tuple | None = None,
+               path: dict | None = None) -> dict:
     """누른 위치(축소 좌표)의 선수를 고해상도에서 앞뒤 window초 따라가며 자세(2D·3D)를 인식한다.
 
     프레임마다: 예상 위치 주변에서 사람 상자를 찾고(못 찾으면 예상 위치 그대로), 그 주변을 잘라 자세를 인식한다.
@@ -470,6 +573,8 @@ def track_wide(hi: HiFrames, fps: float, start: int, xy: tuple[float, float], pr
       찾아 거기서부터 다시 따라가 이어 붙인다(reseed).
     body: (몸 중심, 몸통 길이)(고해상도). 알고 있으면 처음부터 그 위치·크기로 받아들일 자세를 거른다
       (공중에 뜬 순간처럼 첫 장면 자세 인식이 어려울 때 옆 선수로 시작하지 않게).
+    path: {프레임: 몸 중심}(고해상도, 띄엄띄엄). 있으면 그 사이 프레임은 이 경로로 예상 위치를 잡는다
+      (빠르게 떠오르고 내려오는 동안 속도로만 예상하면 바로 아래 서 있는 선수로 넘어간다).
     """
     import mediapipe as mp
     from mediapipe.tasks.python import BaseOptions, vision
@@ -580,6 +685,9 @@ def track_wide(hi: HiFrames, fps: float, start: int, xy: tuple[float, float], pr
                     landed[0] = _past_peak(track, fps, i)
                 frame = hi.get(i)
                 pred = core + vel
+                on_path = _path_at(path, i)
+                if on_path is not None:
+                    pred = on_path
                 g = guide_box(guide, i, hi.scale)
                 if g is not None and off_guide(pred[0], g, tall):     # 예상이 경로에서 벗어났으면 경로 쪽으로 되돌린다
                     pred = np.array([g[0] + g[2] / 2, pred[1]])
@@ -648,16 +756,18 @@ def track_wide(hi: HiFrames, fps: float, start: int, xy: tuple[float, float], pr
     if jumps and reseed and size < JUMP_SURE:
         seed = _find_jumper(hi, track, fps, far_i, size)
         if seed is not None:
-            f, c, t = seed
+            f, c, t, way = seed
             log.info("track: no jump; re-tracking the player who jumps at frame %d", f)
             try:
                 again = track_wide(hi, fps, f, tuple(c / hi.scale), precise, None,
                                    window=max(window, (f - min(track)) / fps + 0.2), guide=guide,
-                                   jumps=True, reseed=False, body=(c, t))
+                                   jumps=True, reseed=False, body=(c, t), path=way)
                 if _jump_size(again["track"], fps) > size:     # 다시 따라간 쪽에 더 뚜렷한 점프가 있을 때만
                     track, world = _splice(track, world, again["track"], again["world"], f)
             except ValueError:
                 pass
+    if jumps and reseed:
+        _fix_jump(hi, track, world, fps)
     s0, s1 = min(track), max(track)
     pts, _, _ = _track_arrays(track, s0, s1)
     jump, peak = jump_score(smooth(pts), fps)
@@ -741,7 +851,8 @@ def _drop_switches(track: dict, world: dict, start: int, step_ratio: float = 0.1
             tol = np.log(1 + step_ratio) + per_frame * abs(fr[near_k] - fr[edge_k])
             diff = abs(np.log(lvl_new / lvl_keep))
             kept_len = sum(segs[q][1] - segs[q][0] for q in keep)
-            land = jump_beyond(edge_k, near_k, direction, lvl_keep) if diff <= np.log(1.35) else None
+            # 웅크렸다(몸통 70%쯤) 펴며 뛰면 크기가 40% 넘게 변한다: 끊김 없이 크게 떠오르면 그래도 같은 선수
+            land = jump_beyond(edge_k, near_k, direction, lvl_keep) if diff <= np.log(1.6) else None
             if land is not None:
                 while 0 <= j < len(segs) and (segs[j][0] <= land if direction == 1 else segs[j][1] - 1 >= land):
                     keep.add(j)
