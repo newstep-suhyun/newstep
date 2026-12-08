@@ -14,7 +14,7 @@ from dataclasses import replace
 import cv2
 import numpy as np
 
-from .pose import LM, PoseSequence, ensure_model
+from .pose import LM, MP_FLIP, PoseSequence, ensure_model
 
 L_HIP, R_HIP, L_SH, R_SH = LM["l_hip"], LM["r_hip"], LM["l_shoulder"], LM["r_shoulder"]
 
@@ -60,6 +60,33 @@ def world_landmarks(frames: list[np.ndarray], seq: PoseSequence, precise: bool =
     return out
 
 
+LR_CLEAR = 0.3      # 화면에서 어깨·엉덩이 좌우 폭이 몸통 길이의 이만큼 넘으면 좌우가 분명하다
+LR_SURE = 0.15      # 3D에서 좌우 폭이 이만큼(미터) 넘으면 3D 쪽 좌우도 분명하다
+
+
+def align_world(seq: PoseSequence, world: np.ndarray) -> tuple[np.ndarray, int]:
+    """3D 좌표에서 왼쪽·오른쪽 이름이 뒤바뀐 장면을 화면(2D) 기준으로 되돌린다. (고친 3D, 뒤집은 장면 수)
+
+    MediaPipe 3D는 점프 중 몇 장면만 앞뒤를 헷갈려 좌우 이름을 통째로 바꿔 붙인다. 2D는 RTMO로 이미
+    바로잡았고(limbs.fix_limbs), MediaPipe 3D의 x축은 화면 가로와 같은 방향이라, 몸이 옆으로 서지 않아
+    두 쪽 모두 좌우가 분명한 장면에서 방향이 반대면 3D 쪽을 뒤집는다. 그대로 두면 가상 측면 영상에서
+    양팔·양다리가 섞여 때리는 팔 지표가 엉뚱하게 나온다."""
+    raw = seq.raw if seq.raw is not None and len(seq.raw) == len(seq) else seq.points
+    W = np.array(world, dtype=float, copy=True)
+    n = 0
+    for i in range(min(len(W), len(seq))):
+        if np.isnan(W[i, 0, 0]):
+            continue
+        P = raw[i]
+        T = float(np.linalg.norm((P[L_SH] + P[R_SH]) / 2 - (P[L_HIP] + P[R_HIP]) / 2))
+        a2 = float(((P[R_SH] - P[L_SH]) + (P[R_HIP] - P[L_HIP]))[0]) / max(T, 1e-6)
+        aw = float(((W[i, R_SH] - W[i, L_SH]) + (W[i, R_HIP] - W[i, L_HIP]))[0])
+        if abs(a2) > LR_CLEAR and abs(aw) > LR_SURE and (a2 > 0) != (aw > 0):
+            W[i] = W[i][MP_FLIP]
+            n += 1
+    return W, n
+
+
 def _fill(arr: np.ndarray) -> np.ndarray | None:
     ok = ~np.isnan(arr[:, 0, 0])
     if ok.sum() < max(5, 0.5 * len(arr)):
@@ -99,6 +126,17 @@ def _straightness(P: np.ndarray, s: str) -> float:
     """어깨~손목 직선거리 / (위팔 + 아래팔). 1이면 곧게 편 팔."""
     sh, el, wr = P[LM[f"{s}_shoulder"]], P[LM[f"{s}_elbow"]], P[LM[f"{s}_wrist"]]
     return float(np.linalg.norm(wr - sh) / max(np.linalg.norm(el - sh) + np.linalg.norm(wr - el), 1e-6))
+
+
+MISSING_MAX = 0.3   # 지표를 재는 구간에서 3D가 없는(앞뒤로 메운) 장면이 이 비율을 넘으면 3D를 믿지 않는다
+
+
+def world_missing(world: np.ndarray, a: int, b: int) -> bool:
+    """[a, b] 구간에서 3D를 못 구해 앞뒤 값으로 메운 장면이 많은지(가상 측면이 지어낸 자세)."""
+    a, b = max(0, a), min(len(world) - 1, b)
+    if b < a:
+        return False
+    return float(np.isnan(world[a:b + 1, 0, 0]).mean()) > MISSING_MAX
 
 
 def arm_collapsed(seq: PoseSequence, world: np.ndarray, i: int, side2d: str, side3d: str) -> bool:

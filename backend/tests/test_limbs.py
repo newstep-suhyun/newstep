@@ -153,3 +153,22 @@ def test_collapsed_3d_arm_is_not_trusted_when_2d_arm_is_straight():
     bent[:, LM["r_wrist"]] = bent[:, LM["r_shoulder"]] + (5, -10)           # 화면에서도 굽었으면 3D를 믿는다
     assert not arm_collapsed(PoseSequence(points=bent, visibility=np.ones((n, 33)), detected=np.ones(n, dtype=bool),
                                           fps=30, width=400, height=300, raw=bent), world, 3, "right", "right")
+
+
+def test_world_frames_with_swapped_sides_follow_the_2d_body():
+    """MediaPipe 3D가 몇 장면만 좌우 이름을 바꿔 붙이면, 좌우가 분명한 2D 몸 기준으로 되돌린다."""
+    from volleycoach.pose import MP_FLIP
+    from volleycoach.view3d import align_world, world_missing
+
+    n = 6
+    pts = np.stack([body(100) for _ in range(n)])
+    seq = PoseSequence(points=pts, visibility=np.ones((n, 33)), detected=np.ones(n, dtype=bool), fps=30,
+                       width=400, height=300, raw=pts.copy())
+    world = np.zeros((n, 33, 3))
+    world[:, :, :2] = (pts - pts[:, [LM["l_hip"]]]) / 100          # 화면과 같은 방향의 3D(미터)
+    bad = world.copy()
+    bad[2] = bad[2][MP_FLIP]
+    bad[4] = np.nan                                                   # 못 구한 장면은 그대로 둔다
+    fixed, flipped = align_world(seq, bad)
+    assert flipped == 1 and np.allclose(fixed[2], world[2]) and np.isnan(fixed[4]).all()
+    assert world_missing(bad, 3, 5) and not world_missing(bad, 0, 3)

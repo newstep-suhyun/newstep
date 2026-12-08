@@ -63,8 +63,12 @@ def _keep_2d_arm(first, second, seq, world) -> set[str]:
     """때리는 팔 지표 중 3D를 믿을 수 없는 것은 2D 값(참고용)으로 되돌린다. 되돌린 지표 이름을 돌려준다.
 
     - 3D 팔이 접혀 나온 장면(view3d.arm_collapsed)의 팔 지표는 2D 값으로.
+    - 재는 구간에 3D가 없는(앞뒤로 메운) 장면이 많으면 2D 값으로: 스윙 전 팔꿈치 높이는 도약~타점 전체,
+      다른 팔 지표는 그 장면 앞뒤 두 장면을 본다.
     - 타점 팔꿈치는 2D가 더 펴져 있으면 2D로: 곧게 편 팔은 어느 방향에서 찍어도 화면에 곧게 보인다."""
-    from .view3d import arm_collapsed
+    from .view3d import arm_collapsed, world_missing
+
+    ph = second.phases
 
     flat = {m.key: m for m in first.metrics}
     kept = set()
@@ -72,7 +76,12 @@ def _keep_2d_arm(first, second, seq, world) -> set[str]:
         a = flat.get(m.key)
         if m.key not in ARM_KEYS or a is None or a.value is None:
             continue
+        if m.key == "elbow_cocking" and ph.takeoff is not None and ph.contact is not None:
+            span = (ph.takeoff, ph.contact)
+        else:
+            span = (m.frame - 2, m.frame + 2) if m.frame is not None else None
         bad = m.frame is not None and arm_collapsed(seq, world, m.frame, first.hitting_arm, second.hitting_arm)
+        bad = bad or (span is not None and world_missing(world, *span))
         straighter = m.key == "elbow_contact" and m.value is not None and a.value > m.value
         if bad or straighter or m.value is None:
             second.metrics[k] = a
@@ -89,12 +98,13 @@ def analyze_any_view(seq, skill: str = DEFAULT, frames=None, precise: bool = Fal
     if first.view == "side" or (frames is None and world is None):
         return first
     try:
-        from .view3d import virtual_side, world_landmarks
+        from .view3d import align_world, virtual_side, world_landmarks
 
         if world is None:
             world = world_landmarks(frames, seq, precise, on_progress)
         elif callable(world):      # 저장해 둔 결과가 있으면 그걸 쓰고, 없을 때만 계산하는 함수
             world = world()
+        world, _ = align_world(seq, world)    # 3D에서 좌우가 뒤바뀐 장면을 화면 기준으로 되돌린다
         vseq = virtual_side(seq, world)
     except Exception:              # 3D 추정이 실패해도 원래 결과는 보여 준다
         import traceback

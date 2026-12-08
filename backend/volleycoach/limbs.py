@@ -20,7 +20,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .pose import DEFAULT_MODEL_DIR, LM, PoseSequence, smooth
+from .pose import DEFAULT_MODEL_DIR, LM, MP_FLIP, PoseSequence, smooth
 
 RTMO_FILE = "rtmo_m_body7_640.onnx"
 # 공식 배포본(OpenMMLab, rtmlib가 쓰는 것)과, 그게 안 될 때 쓰는 같은 모델의 사본(해시로 확인)
@@ -46,11 +46,6 @@ SURE = 0.5         # RTMO 관절 점수가 이 이상이면 그 위치로 바꾼
 SEEN = 0.3         # 이 점수 미만인 RTMO 관절은 없는 것으로 본다
 MIRROR_GAP = 0.25  # 좌우를 반대로 맞췄을 때 이만큼 더 멀어야 '분명히' 바뀐 것으로 센다
 _session = None
-
-
-# MediaPipe 33점의 좌우 짝을 맞바꾸는 순서(코 0은 그대로)
-MP_FLIP = np.array([0, 4, 5, 6, 1, 2, 3, 8, 7, 10, 9, 12, 11, 14, 13, 16, 15, 18, 17, 20, 19, 22, 21,
-                    24, 23, 26, 25, 28, 27, 30, 29, 32, 31])
 
 
 def _swap(name: str) -> str:
