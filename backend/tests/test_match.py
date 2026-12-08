@@ -836,6 +836,19 @@ def test_mark_quiet_skips_ball_play_after_long_end_whistle():
     assert R[1].get("between") and not R[4].get("between")
 
 
+
+def test_mark_quiet_keeps_short_rally_with_its_own_end_whistle():
+    """앞 랠리에 바로 붙은 짧은 랠리라도 그 안에서 랠리 끝 호루라기가 울렸으면 서브 득점·범실로 끝난 진짜 랠리."""
+    from volleycoach.match import mark_quiet
+    wh = [{"t": t, "kind": "serve"} for t in (0, 15.2, 22.5, 40)]
+    R = [{"id": 0, "start": 5, "end": 15.2, "flights": 12, "heard": {"serve": True, "end": False}},
+         {"id": 1, "start": 15.6, "end": 21.0, "flights": 6, "heard": {"serve": True, "end": True}},    # 짧은 진짜 랠리
+         {"id": 2, "start": 24, "end": 34, "flights": 10, "heard": {"serve": True, "end": True}},
+         {"id": 3, "start": 41, "end": 50, "flights": 9, "heard": {"serve": True, "end": True}}]
+    assert mark_quiet(R, wh) == {}
+    assert not R[1].get("between")
+
+
 def test_camera_check_static_and_moving(tmp_path):
     import cv2
 

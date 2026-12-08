@@ -1284,10 +1284,12 @@ def mark_quiet(rallies: list[dict], whistles: list[dict]) -> dict:
         prev = rallies[k - 1] if k else None
         nxt = rallies[k + 1] if k + 1 < len(rallies) else None
         if prev and nxt and r["start"] - prev["end"] <= BETWEEN_TOUCH and not prev["heard"]["end"] \
+                and not r["heard"]["end"] \
                 and r["end"] - r["start"] <= BETWEEN_MAX_SEC and nxt["start"] - r["end"] > 1.5 \
                 and any(r["end"] - 0.5 <= w <= nxt["start"] for w in serves):
             # 앞 랠리에 바로 붙어 시작했고, 끝나자마자 서브 호루라기가 또 울렸다: 길게 분 '랠리 끝' 호루라기를
-            # 서브 허락으로 잘못 들어 생긴 조각(득점 뒤 공 주고받기). 진짜 서브는 그다음 호루라기 뒤
+            # 서브 허락으로 잘못 들어 생긴 조각(득점 뒤 공 주고받기). 진짜 서브는 그다음 호루라기 뒤.
+            # 그 조각 안에서 랠리 끝 호루라기가 또 울렸으면 짧게 끝난 진짜 랠리(서브 득점·범실)라 두지 않는다
             r["quiet"] = r["between"] = True
             out[str(r["id"])] = "skip"
         elif not r["heard"]["serve"]:
