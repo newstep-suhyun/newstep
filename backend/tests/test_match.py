@@ -1046,3 +1046,13 @@ def test_long_pause_with_full_court_is_not_warmup():
     few = [{"on_court": 4} for _ in range(5)]
     assert not match.looks_warmup(full[:4], full + few) and match.looks_warmup(few, full + few)
     assert match.looks_warmup(full[:2], full)            # 사람 수를 셀 수 없으면 예전처럼 몸풀기로 본다
+
+
+def test_long_ball_play_without_whistle_is_not_a_rally():
+    w = [{"t": 10.0 + 20 * k, "kind": "serve"} for k in range(4)]
+    mk = lambda i, s, e, n, heard: {"id": i, "start": s, "end": e, "flights": n,
+                                    "heard": {"serve": heard, "end": False}}
+    r = [mk(0, 11, 20, 8, True), mk(1, 31, 40, 9, True), mk(2, 46, 107, 66, False),   # 61초 공 놀이(공기압 재기)
+         mk(3, 115, 128, 20, False), mk(4, 131, 140, 9, True)]                          # 13초: 호루라기 못 들은 랠리
+    out = match.mark_quiet(r, w)
+    assert out == {"2": "skip"} and r[3].get("no_whistle")

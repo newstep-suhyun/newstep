@@ -70,3 +70,17 @@ def test_draft_truth_skips_extras_and_flow_but_counts_non_rallies():
     assert e["extra"] == [] and e["flow_ok"] is None
     assert e["not_rally_counted"] == [5.0, 50.0]
     assert "(초안)" in summary_line(e)
+
+
+def test_mid_set_score_check_compares_score_before_that_time():
+    rallies = [{"id": k, "start": t, "serve_side": "near"} for k, t in enumerate([5.0, 10.0, 40.0, 70.0, 100.0])]
+    score = [{"id": 0, "warmup": True, "set": 1, "after": [0, 0]},
+             {"id": 1, "winner": "us", "set": 1, "after": [1, 0]},
+             {"id": 2, "winner": "them", "set": 1, "after": [1, 1]},
+             {"id": 3, "winner": "us", "set": 1, "after": [2, 1]},
+             {"id": 4, "winner": "us", "set": 1, "after": [3, 1]}]
+    truth = TRUTH | {"complete": False, "checks": [{"t": 60.0, "set": 1, "score": [1, 1]},
+                                                   {"t": 99.0, "set": 1, "score": [1, 2]}]}
+    e = evaluate(_res(rallies, score, [{"final": [3, 1]}]), truth)
+    assert [(c["auto"], c["true"]) for c in e["checks"]] == [([1, 1], [1, 1]), ([2, 1], [1, 2])]
+    assert "1:39 점수 2:1 (정답 1:2)" in summary_line(e)

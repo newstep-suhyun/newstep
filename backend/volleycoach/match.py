@@ -1197,10 +1197,11 @@ def render_highlight(video_path: str | Path, rallies: list[dict], scored: list[d
 
 BETWEEN_TOUCH = 1.0      # 앞 랠리 끝과 이만큼(초) 안에 붙어 시작하면 '득점 뒤 공 주고받기'일 수 있다
 BETWEEN_MAX_SEC = 10.0
-PRESERVE_SEC = 2.5       # 서브 호루라기 직후 이보다 짧은 비행(3번 이하)은 서버에게 공 건네기
+PRESERVE_SEC = 3.0       # 서브 호루라기 직후 이보다 짧은 비행(3번 이하)은 서버에게 공 건네기
 QUIET_KEEP_FLIGHTS = 10   # 서브 호루라기를 못 들었어도 공이 이만큼 넘게 오가고
 QUIET_KEEP_SEC = 8.0      # 이만큼 넘게 이어지고
 QUIET_KEEP_GAP = 25.0     # 앞 랠리가 끝나고 이만큼 안에 시작했으면 랠리로 남긴다(작전 타임·교체 중 공 놀이는 더 오래 쉰 뒤)
+QUIET_KEEP_MAX_SEC = 32.0  # 호루라기 없이 이보다 오래 공이 오가면 랠리가 아니라 쉬는 동안 공 놀이(공기압 다시 재기 등)
 
 
 HUDDLE_SPREAD = 1.6      # 가까운 코트 선수들이 이만큼(m, 무게중심까지 거리 중앙값) 안으로 모이면 세레모니·하이파이브
@@ -1329,7 +1330,8 @@ def mark_quiet(rallies: list[dict], whistles: list[dict]) -> dict:
             out[str(r["id"])] = "skip"
         elif not r["heard"]["serve"]:
             gap = r["start"] - prev_end if prev_end is not None else 1e9
-            if r["flights"] >= QUIET_KEEP_FLIGHTS and r["end"] - r["start"] >= QUIET_KEEP_SEC and gap <= QUIET_KEEP_GAP:
+            if r["flights"] >= QUIET_KEEP_FLIGHTS and QUIET_KEEP_SEC <= r["end"] - r["start"] <= QUIET_KEEP_MAX_SEC \
+                    and gap <= QUIET_KEEP_GAP:
                 # 길고 공이 여러 번 오간 랠리가 앞 랠리 바로 뒤에 이어졌다: 호루라기를 못 들었을 뿐인 진짜 랠리로 본다
                 r["no_whistle"] = True
             else:

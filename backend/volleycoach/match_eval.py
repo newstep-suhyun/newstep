@@ -84,7 +84,8 @@ def evaluate(res: dict, truth: dict, tol: float = MATCH_TOL) -> dict:
              if complete and i not in matched and r["id"] not in skipped
              and not (rows.get(r["id"]) or {}).get("warmup")]
     # 랠리가 아닌데 센 것: 첫 서브 전(몸풀기)·정답이 랠리 아니라고 적은 시각
-    counted = [r["start"] for r in rallies if r["id"] not in skipped and not (rows.get(r["id"]) or {}).get("warmup")]
+    counted = [r["start"] for r in rallies if r["id"] in rows and r["id"] not in skipped
+               and not rows[r["id"]].get("warmup")]
     first = truth.get("first_serve")
     fake = sorted({t for t in counted if first is not None and t < first - tol}
                   | {t for t in counted for n in truth.get("not_rallies") or [] if abs(t - n) <= tol})
@@ -97,6 +98,17 @@ def evaluate(res: dict, truth: dict, tol: float = MATCH_TOL) -> dict:
             per[row["set"]] = per.get(row["set"], 0) + 1
     set_rallies = [[per.get(i + 1, 0), sum(f)] for i, f in enumerate(sets_true)]
     n_points = sum(1 for t in T if t.get("point") in ("us", "them"))
+    # 중간 점수(사용자가 '이 시각에 몇 대 몇'이라고 알려 준 것): 그 시각 전까지 센 점수와 비교
+    start_of = {r["id"]: r["start"] for r in rallies}
+    checks = []
+    for c in truth.get("checks") or []:
+        got = (0, 0)
+        for row in sorted(rows.values(), key=lambda x: start_of.get(x["id"], 0)):
+            if row.get("warmup") or row["id"] in skipped or row.get("set") != c["set"]:
+                continue
+            if start_of.get(row["id"], 1e18) < c["t"] and row.get("after"):
+                got = tuple(row["after"])
+        checks.append({"t": c["t"], "true": list(c["score"]), "auto": list(got)})
     return {
         "truth": len(T),
         "found": len(found),
@@ -115,7 +127,12 @@ def evaluate(res: dict, truth: dict, tol: float = MATCH_TOL) -> dict:
         "sets_true": sets_true,
         "sets_ok": sets_auto == sets_true,
         "set_rallies": set_rallies,
+        "checks": checks,
     }
+
+
+def _clock(t: float) -> str:
+    return f"{int(t // 60)}:{int(t % 60):02d}"
 
 
 def summary_line(e: dict) -> str:
@@ -125,6 +142,8 @@ def summary_line(e: dict) -> str:
         return (f"(초안) 확인한 랠리 {e['found']}/{e['truth']} 찾음 · 서브 쪽 {pct(e['side_ok'], e['found'])} · "
                 f"랠리 아닌데 셈 {len(e.get('not_rally_counted') or [])} · "
                 f"세트별 센 랠리/점수 합 {' '.join(f'{a}/{b}' for a, b in e.get('set_rallies') or [])} · "
+                + "".join(f"{_clock(c['t'])} 점수 {c['auto'][0]}:{c['auto'][1]} (정답 {c['true'][0]}:{c['true'][1]}) · "
+                          for c in e.get("checks") or []) +
                 f"세트 {e['sets_auto']} (정답 {e['sets_true']})")
     return (f"랠리 {e['found']}/{e['truth']} (놓침 {len(e['missed'])}, 가짜 {len(e['extra'])}) · "
             f"서브 쪽 {pct(e['side_ok'], e['found'])} · 득점 팀 {pct(e['found'] - len(e['point_bad']), e['found'])} · "

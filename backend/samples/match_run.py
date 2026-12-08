@@ -32,16 +32,16 @@ def run_one(video: Path, sample: dict, cache: Path, rescan: bool, fit: bool, reu
     out = Path(tempfile.mkdtemp(prefix="vc-match-"))
     key = cache / f"{sample['id']}.scan.json"
     saved = cache / f"{sample['id']}.match.json"
+    first = cache / f"{sample['id']}.auto.json"          # 점수 매기기 전 결과(--reuse 때 그대로 다시 씀)
     if rescan:
         key.unlink(missing_ok=True)
     t0 = time.time()
     try:
-        old = json.loads(saved.read_text("utf-8")) if reuse and saved.exists() else None
-        if old and "overrides_auto" in old:      # 점수 매기기만 다시(랠리 찾기·서브 쪽은 지난 실행 그대로)
-            res = old | {"overrides": dict(old["overrides_auto"]), "settings": dict(sample["settings"])}
+        if reuse and first.exists():             # 점수 매기기만 다시(랠리 찾기·서브 쪽은 지난 실행 그대로)
+            res = json.loads(first.read_text("utf-8"))
         else:
             res = M.analyze_match(video, out, dict(sample["settings"]), scan_cache=key)
-        res["overrides_auto"] = dict(res.get("overrides") or {})
+            first.write_text(json.dumps(res, ensure_ascii=False), "utf-8")
         M.score_match(res)
         row = {"auto": evaluate(res, sample["truth"])}
         if fit:
