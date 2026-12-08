@@ -15,10 +15,17 @@ import urllib.request
 from pathlib import Path
 
 import cv2
-
 import numpy as np
 
-from .pose import DEFAULT_MODEL_DIR, LM, ensure_model, jump_score, read_frames, smooth, _track_arrays
+from .pose import (
+    DEFAULT_MODEL_DIR,
+    LM,
+    _track_arrays,
+    ensure_model,
+    jump_score,
+    read_frames,
+    smooth,
+)
 
 log = logging.getLogger(__name__)
 
@@ -823,14 +830,13 @@ def _drop_switches(track: dict, world: dict, start: int, step_ratio: float = 0.1
         if not jumps:
             return None
         base = cores[edge_k, 1]
-        k, top, top_k = edge_k, 0.0, None
+        k, top = edge_k, 0.0
         while 0 <= k + direction < len(fr) and abs(fr[k + direction] - fr[edge_k]) <= 1.2 * fps:
             nk = k + direction
             if np.linalg.norm(cores[nk] - cores[k]) > 0.7 * lvl * abs(fr[nk] - fr[k]):
                 break                                   # 순간이동: 다른 사람으로 넘어감
             rise = base - cores[nk, 1]
-            if rise > top:
-                top, top_k = rise, nk
+            top = max(top, rise)
             k = nk
         if top < 0.8 * lvl:
             return None

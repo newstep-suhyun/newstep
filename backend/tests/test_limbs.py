@@ -172,3 +172,65 @@ def test_world_frames_with_swapped_sides_follow_the_2d_body():
     fixed, flipped = align_world(seq, bad)
     assert flipped == 1 and np.allclose(fixed[2], world[2]) and np.isnan(fixed[4]).all()
     assert world_missing(bad, 3, 5) and not world_missing(bad, 0, 3)
+
+
+def test_contact_moves_from_cocked_arm_to_reached_arm():
+    """손목이 가장 높은 장면에서 팔이 굽어 있으면(젖힌 순간) 그 뒤 팔을 곧게 뻗은 장면을 타점으로 본다."""
+    from volleycoach.spike import reach_contact
+
+    n = 12
+    pts = np.stack([body(100) for _ in range(n)])
+    for i in range(n):                                                  # 굽힌 채 머리 위로 든 오른팔
+        pts[i, LM["r_elbow"]] = pts[i, LM["r_shoulder"]] + (20, -5)
+        pts[i, LM["r_wrist"]] = pts[i, LM["r_shoulder"]] + (5, -25)
+    raw = pts.copy()
+    raw[7, LM["r_elbow"]] = raw[7, LM["r_shoulder"]] + (0, -24)          # 7번 장면에서만 곧게 뻗음
+    raw[7, LM["r_wrist"]] = raw[7, LM["r_shoulder"]] + (0, -48)
+    seq = PoseSequence(points=pts, visibility=np.ones((n, 33)), detected=np.ones(n, dtype=bool), fps=30,
+                       width=400, height=300, raw=raw)
+    assert reach_contact(seq, 4, "right") == 7
+    assert reach_contact(seq, 4, "right", hi=6) == 4                     # 구간 밖이면 그대로
+    straight = PoseSequence(points=raw, visibility=np.ones((n, 33)), detected=np.ones(n, dtype=bool), fps=30,
+                            width=400, height=300, raw=raw)
+    assert reach_contact(straight, 7, "right") == 7                     # 이미 뻗은 팔이면 그대로
+
+
+def test_toss_contact_ignores_filled_frames_while_setter_hidden():
+    """세터가 가려져 앞뒤 값으로 메운 장면에서는 팔꿈치가 고르게 펴지는 것처럼 보여도 받는 순간으로 고르지 않는다."""
+    from volleycoach.setting import find_set_phases
+
+    n, fps = 40, 30
+    pts = np.stack([body(100) for _ in range(n)])
+    elbows = np.r_[np.linspace(60, 130, 20), [130, 120, 150, 175, 178], np.full(15, 178.0)]
+    for i in range(n):
+        for s, sgn in (("l", -1), ("r", 1)):
+            sh = pts[i, LM[f"{s}_shoulder"]]
+            a = np.radians(180 - elbows[i])                             # 팔꿈치 각도 → 아래팔 꺾임
+            el = sh + (sgn * 6, -24)
+            pts[i, LM[f"{s}_elbow"]] = el
+            pts[i, LM[f"{s}_wrist"]] = el + 24 * np.array([sgn * np.sin(a), -np.cos(a)])
+    detected = np.ones(n, dtype=bool)
+    detected[2:20] = False                                              # 2~19번은 가려져 메운 장면
+    seq = PoseSequence(points=pts, visibility=np.ones((n, 33)), detected=detected, fps=fps, width=400, height=300)
+    ph, _ = find_set_phases(seq)
+    assert ph.contact == 21                                             # 보인 장면 중 가장 굽힌 순간
+
+
+def test_back_view_keeps_contact_time_found_in_the_image(monkeypatch):
+    """뒤에서 찍어 3D 가상 측면으로 다시 재도, 타점 시각은 화면에서 찾은 장면을 쓴다(3D로는 각도만)."""
+    from dataclasses import replace
+
+    from volleycoach import skills, view3d
+
+    from .synthetic import make_spike
+
+    seq = make_spike(good=True)
+    first = skills.analyze(seq, "spike")
+    real = skills.analyze
+    monkeypatch.setattr(skills, "analyze", lambda s, k: replace(real(s, k), view="back") if s is seq else real(s, k))
+    shifted = seq.points.copy()
+    shifted[:-4] = seq.points[4:]                                      # 3D 쪽은 장면이 4장 앞당겨진 것처럼
+    monkeypatch.setattr(view3d, "align_world", lambda q, w: (w, None))
+    monkeypatch.setattr(view3d, "virtual_side", lambda q, w: replace(q, points=shifted, raw=None))
+    out = skills.analyze_any_view(seq, "spike", world=np.zeros((len(seq), 33, 3)))
+    assert out.view3d and out.phases.contact == first.phases.contact

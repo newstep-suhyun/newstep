@@ -10,7 +10,14 @@ from dataclasses import asdict, dataclass, field
 
 import numpy as np
 
-from .geometry import angle, angle_from_vertical_up, dist, local_lift, midpoint, rolling_median
+from .geometry import (
+    angle,
+    angle_from_vertical_up,
+    dist,
+    local_lift,
+    midpoint,
+    rolling_median,
+)
 from .pose import LM, PoseSequence, snap_contact
 
 
@@ -137,6 +144,35 @@ def contact_elbow(seq: PoseSequence, c: int, side: str) -> float:
     return max(vals)
 
 
+COCKED = 0.8     # 손목이 가장 높은 장면인데 팔 곧음이 이보다 낮으면 아직 팔을 젖힌(코킹) 순간
+REACHED = 0.85   # 팔을 뻗었다고 보는 곧음(어깨~손목 직선거리 / 위팔+아래팔)
+REACH_WINDOW = 0.25
+
+
+def _straight(P: np.ndarray, i: int, s: str) -> float:
+    sh, el, wr = P[i, LM[f"{s}_shoulder"], :2], P[i, LM[f"{s}_elbow"], :2], P[i, LM[f"{s}_wrist"], :2]
+    return float(np.linalg.norm(wr - sh) / max(np.linalg.norm(el - sh) + np.linalg.norm(wr - el), 1e-6))
+
+
+def reach_contact(seq: PoseSequence, c: int, side: str, hi: int | None = None) -> int:
+    """손목이 가장 높은 장면(c)에서 팔이 굽어 있으면 공을 치기 전 팔을 젖힌 순간이다.
+
+    빠르게 휘두르는 팔은 흐려져 자세 추정이 공을 맞히는 장면에서 손목을 놓치곤 한다(손목이 갑자기 어깨 아래로).
+    그러면 '손목이 가장 높은 순간'은 팔을 젖힌 순간이 되어 실제 타점보다 0.1~0.2초 이르다.
+    타점은 팔을 뻗은 순간이므로, 그 뒤 REACH_WINDOW초 안에서 팔이 처음 곧게 펴진 장면으로 옮긴다.
+    팔 곧음은 부드럽게 하기 전 좌표로 잰다(5장면 평균은 굽은 팔과 뻗은 팔을 섞는다).
+    """
+    raw = seq.raw if seq.raw is not None and len(seq.raw) == len(seq) else seq.points
+    s = side[0]
+    if _straight(raw, c, s) >= COCKED:
+        return c
+    hi = len(seq) - 1 if hi is None else min(hi, len(seq) - 1)
+    for i in range(c + 1, min(hi, c + int(REACH_WINDOW * seq.fps)) + 1):
+        if seq.detected[i] and _straight(raw, i, s) >= REACHED:
+            return i
+    return c
+
+
 def body_scale(seq: PoseSequence) -> np.ndarray:
     """프레임별 몸통 길이(어깨 중앙~엉덩이 중앙). 선수가 카메라와 가까워지거나 멀어져도 비율 유지."""
     mid_sh = midpoint(seq.joint("l_shoulder"), seq.joint("r_shoulder"))
@@ -221,6 +257,7 @@ def find_phases(seq: PoseSequence) -> tuple[Phases, str, list[str]]:
     fastest = a0 + int(np.argmax(down[a0:a1 + 1]))
     a = max(a0, fastest - int(0.25 * fps))
     ph.contact = a + int(np.argmin(wrist_y[a:fastest + 1]))
+    ph.contact = reach_contact(seq, ph.contact, side, a1)
     ph.contact = snap_contact(seq, ph.contact, 0.25, max(0, a0 - int(0.1 * fps)), a1)
 
     if ph.takeoff is not None:
@@ -250,7 +287,6 @@ def analyze_spike(seq: PoseSequence) -> SpikeAnalysis:
     shoulder = seq.joint(f"{p}_shoulder")
     elbow = seq.joint(f"{p}_elbow")
     wrist = seq.joint(f"{p}_wrist")
-    mid_sh = midpoint(seq.joint("l_shoulder"), seq.joint("r_shoulder"))
     mid_hip = midpoint(seq.joint("l_hip"), seq.joint("r_hip"))
     scale = body_scale(seq)
     torso = float(np.median(scale))

@@ -501,9 +501,8 @@ def _drop_glitches(pts: np.ndarray, det: np.ndarray, win: int = 7) -> np.ndarray
         if len(near) < 4:
             continue
         ref = float(np.median(torso[near]))
-        if ref > 0 and not 0.65 <= torso[i] / ref <= 1.5:
-            out[i] = False
-        elif ref > 0 and max(pts[i, LM["l_ankle"], 1], pts[i, LM["r_ankle"], 1]) - hip[i, 1] < 0.4 * ref:
+        legs = max(pts[i, LM["l_ankle"], 1], pts[i, LM["r_ankle"], 1]) - hip[i, 1]
+        if ref > 0 and (not 0.65 <= torso[i] / ref <= 1.5 or legs < 0.4 * ref):
             out[i] = False
     return out
 

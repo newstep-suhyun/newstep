@@ -1,7 +1,5 @@
 import json
 
-import numpy as np
-
 from volleycoach.report import build_report
 from volleycoach.spike import analyze_spike
 from volleycoach.template_coach import LIBRARY, template_feedback

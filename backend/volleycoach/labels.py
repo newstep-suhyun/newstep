@@ -94,8 +94,11 @@ def as_sample(rec: dict) -> dict | None:
     """정답 한 건 → samples/samples.json 한 항목(영상을 보관한 것만)."""
     if not rec.get("video"):
         return None
-    s = {"id": f"user-{rec['job_id'][:8]}", "file": rec["video"], "skill": rec.get("skill") or "spike",
+    jid, _, rep = rec["job_id"].partition("-r")      # 여러 번 한 동작 중 하나를 고친 것: {job}-r{시각×10}
+    s = {"id": f"user-{jid[:8]}" + (f"-r{rep}" if rep else ""), "file": rec["video"], "skill": rec.get("skill") or "spike",
          "desc": "앱에서 사용자가 장면을 고친 영상", "checked_by": "user"}
+    if rec.get("focus") is not None:
+        s["focus"] = rec["focus"]
     if rec.get("point"):
         f, x, y = rec["point"]
         s["tap"] = {"t": round(f / rec["fps"], 3), "x": x, "y": y}

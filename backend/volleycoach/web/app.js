@@ -1296,7 +1296,7 @@ function renderResult(id, data, stored = false, shared = null) {
         el("thead", {}, el("tr", {}, el("th", {}, "항목"), el("th", {}, "결과"), el("th", {}, "권장"))),
         el("tbody", {}, metricRows))),
 
-    repsCard(report),
+    repsCard(report, shared || data.can_reanalyze === false ? null : id),
 
     filmingCard(report),
 
@@ -1318,11 +1318,16 @@ function renderResult(id, data, stored = false, shared = null) {
 }
 
 // 한 영상에서 같은 기술을 여러 번 했을 때: 동작별 수치 비교
-function repsCard(report) {
+function repsCard(report, editId) {
   const r = report.reps;
   if (!r || !r.items || r.items.length < 2 || !r.metrics.length) return null;
+  // 다른 동작을 골라 자세히 보기(사진·영상·장면 고치기를 그 동작 기준으로). 원본 영상이 남아 있을 때만
+  const pick = (it) => editId && !it.primary ? el("button", {
+    class: "btn small ghost", type: "button", title: "이 동작을 위에서 자세히 보고 장면을 고칠 수 있어요",
+    onclick: (e) => reanalyze(editId, e.currentTarget, null, it.time_sec),
+  }, "자세히") : null;
   const head = r.items.map((it) => el("th", { class: "small" }, `${it.index}번째`, it.primary ? " ★" : "",
-    el("div", { class: "muted" }, `${it.time_sec}초`)));
+    it.corrected ? " ✏️" : "", el("div", { class: "muted" }, `${it.time_sec}초`), pick(it)));
   const cell = (m, v) => v ? el("td", { class: "val" }, el("span", { class: `dot ${v.status}`, title: STATUS_TEXT[v.status] }),
     short({ ...m, value: v.value })) : el("td", { class: "val muted" }, "–");
   const short = (m) => formatValue(m).replace("몸통 ", "");      // 좁은 화면에 표가 들어가게
@@ -1335,6 +1340,7 @@ function repsCard(report) {
   return el("section", { class: "card reps" },
     el("h2", {}, `여러 번 한 동작 비교 (${r.count}번)`),
     el("p", { class: "muted small" }, "이 영상에서 같은 동작을 여러 번 찾아 모두 쟀어요. ★ 표시가 위에서 자세히 본 동작이에요.",
+      editId ? " '자세히'를 누르면 그 동작을 위에서 자세히 보고 장면도 고칠 수 있어요(분석 후 1시간 안)." : "",
       worst ? ` 가장 좋았던 건 ${best.index}번째(${best.time_sec}초), 가장 아쉬웠던 건 ${worst.index}번째(${worst.time_sec}초)예요.` : ""),
     el("div", { class: "scroll-x" }, el("table", { class: "metrics cmp" },
       el("thead", {}, el("tr", {}, el("th", {}, "항목"), ...head, el("th", { class: "small" }, "평균"))),
@@ -1744,17 +1750,19 @@ function labelsCard(lab) {
     lab.samples.length ? el("button", { class: "btn ghost", type: "button", onclick: download }, "⬇ 샘플 점검 항목 내려받기") : null);
 }
 
-async function reanalyze(id, button, skill = null) {
+async function reanalyze(id, button, skill = null, focus = null) {
   button.disabled = true;
   try {
-    const { res, body } = await api(`api/jobs/${id}/reanalyze`, skill
-      ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ skill }) }
+    const { res, body } = await api(`api/jobs/${id}/reanalyze`, skill || focus !== null
+      ? { method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(skill ? { skill } : { focus }) }
       : { method: "POST" });
     if (!res.ok) throw new Error(body.error || "다시 분석하지 못했어요.");
     await localDel(id);                  // 이 기기에 저장된 예전 결과 대신 새 결과를 받도록
     if (skill) remember(id, skill);
     app.replaceChildren(fromTemplate("tpl-progress"));
-    setProgress(skill ? `${skillOf(skill).name}(으)로 다시 분석하는 중…` : "고정밀로 다시 분석하는 중…", 0.86);
+    setProgress(skill ? `${skillOf(skill).name}(으)로 다시 분석하는 중…`
+      : focus !== null ? `${focus}초 동작을 자세히 분석하는 중…` : "고정밀로 다시 분석하는 중…", 0.86);
     pollTimer = setTimeout(() => showJob(id).catch(handleError), 800);
   } catch (e) {
     if (e instanceof NeedCode) return handleError(e);

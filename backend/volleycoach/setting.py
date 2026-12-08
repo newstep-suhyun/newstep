@@ -11,7 +11,16 @@ import numpy as np
 from .geometry import angle, midpoint
 from .pose import LM, PoseSequence, snap_contact
 from .serve import serve_direction
-from .spike import Metric, Phases, SpikeAnalysis, apply_moments, _grade, _knee_angles, body_scale, camera_view
+from .spike import (
+    Metric,
+    Phases,
+    SpikeAnalysis,
+    _grade,
+    _knee_angles,
+    apply_moments,
+    body_scale,
+    camera_view,
+)
 
 SET_PHASES = [("ready", "준비"), ("contact", "공 받는 순간"), ("follow", "팔 뻗기")]
 
@@ -32,11 +41,14 @@ def find_set_phases(seq: PoseSequence) -> tuple[Phases, list[str]]:
     if not up.any():
         warnings.append("손을 머리 위로 올린 토스 자세를 찾지 못했습니다. 상체와 손이 잘 보이게 찍어 주세요.")
     # 손이 어깨 위에 있는 동안 팔꿈치가 가장 빠르게 펴지는 순간(공을 밀어 내는 순간)
-    opening = np.r_[0, np.diff(elbows)] * up
+    # 선수가 가려져 자세를 앞뒤 값으로 메운 장면은 팔꿈치가 고르게 펴지는 것처럼 보이므로, 보인 장면이 있으면 그 장면만 본다
+    seen = np.asarray(seq.detected, bool)
+    ok = up & seen if (up & seen).any() else up
+    opening = np.r_[0, np.diff(elbows)] * ok
     push = int(np.argmax(opening)) if up.any() else int(np.argmin(hands_y))
     a = max(0, push - int(0.35 * fps))
     # 받는 순간: 밀기 직전, 손이 머리 위에 있으면서 팔꿈치를 가장 많이 굽힌 순간
-    cand = np.where(up[a:push + 1], elbows[a:push + 1], np.inf)
+    cand = np.where(ok[a:push + 1], elbows[a:push + 1], np.inf)
     ph.contact = a + int(np.argmin(cand)) if np.isfinite(cand).any() else push
     ph.contact = snap_contact(seq, ph.contact, 0.3)
     # 팔 뻗기: 그 뒤 0.5초 안에서 팔꿈치가 가장 펴진 순간

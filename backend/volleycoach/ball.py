@@ -338,6 +338,8 @@ def hand_contacts(frames: list, seq, reach: float = 0.3) -> list[int]:
             for lo, hi in ((f0 - k, f0 + 2), (f1 - 2, f1 + k)):
                 best = None
                 for g in range(max(0, lo), min(n - 1, hi) + 1):
+                    if not seq.detected[g]:         # 선수가 가려져 손 위치를 메운 장면은 맞은 순간으로 보지 않는다
+                        continue
                     bx, by = _pred(m, g)
                     d = float(np.min(np.hypot(hands[g, :, 0] - bx, hands[g, :, 1] - by))) / body
                     if best is None or d < best[0]:

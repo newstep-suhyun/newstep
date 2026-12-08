@@ -32,7 +32,7 @@ def fake_find(video, out, on_progress=None, target=None):
 
 
 def fake_analyze(video, out, choice=0, chosen_by_user=False, on_progress=None, point=None, precise=False,
-                 skill="spike", moments=None):
+                 skill="spike", moments=None, focus=None):
     if point and point[1] == 0.99 or (precise and point and point[1] == 0.77):   # 선수를 놓친 경우 흉내
         raise ValueError("선수를 충분히 따라가지 못했습니다.")
     seq = make_spike(good=False)
@@ -47,6 +47,7 @@ def fake_analyze(video, out, choice=0, chosen_by_user=False, on_progress=None, p
     report["skill"] = skill
     report["corrected"] = sorted(fixed)
     report["pick"] = {"t": 1.0, "x": 0.5, "y": 0.5}
+    report["focus"] = focus
     save_pose(out, seq)
     (out / "detections.pkl").write_bytes(b"x")
     (out / "motion.mp4").write_bytes(bytes(range(256)) * 4)
@@ -554,3 +555,37 @@ def test_correction_after_video_is_deleted_recomputes_from_saved_pose(client):
     assert rep2["images"].get("takeoff") == rep["images"].get("takeoff")              # 그대로인 장면 사진은 남긴다
     assert {m["key"]: m["value"] for m in rep2["metrics"]}["elbow_contact"] != old_value
     assert rep2["motion"] == rep["motion"] and body["coach"]["improvements"] is not None
+
+
+def test_another_repetition_can_be_viewed_and_corrected_separately(client):
+    """같은 동작을 여러 번 했으면 다른 동작을 골라 자세히 보고, 그 동작의 장면도 따로 고친다."""
+    job = client.post("/api/analyze", files={"video": ("spike.mp4", b"fake video", "video/mp4")}).json()["job_id"]
+    body = wait(client, job)
+    fps = body["report"]["video"]["fps"]
+    first = round(body["report"]["phases"]["contact"]["time_sec"] + 2 / fps, 3)
+    client.post(f"/api/jobs/{job}/moments", json={"moments": {"contact": first}})
+    wait(client, job, pick=False)
+    assert client.post(f"/api/jobs/{job}/reanalyze", json={"focus": -5}).status_code == 400
+    assert client.post(f"/api/jobs/{job}/reanalyze", json={"focus": 1.5}).json()["ok"]
+    body = wait(client, job, pick=False)
+    st = client.app.state.jobs.read(job)
+    assert body["report"]["focus"] == 1.5 and st["focus"] == 1.5 and not st.get("precise")
+    assert abs(body["report"]["phases"]["contact"]["time_sec"] - first) < 0.02       # 고친 장면은 그대로
+    # 가짜 분석은 같은 구간을 돌려주므로, 다른 동작의 정답은 따로 저장되는지만 본다
+    second = round(first + 1 / fps, 3)
+    client.post(f"/api/jobs/{job}/moments", json={"moments": {"landing": second + 0.3}})
+    wait(client, job, pick=False)
+    rec = client.app.state.labels.get(f"{job}-r15")
+    assert rec and rec["focus"] == 1.5 and rec["moments"] == {"landing": round(second + 0.3, 3)}
+    sets = client.app.state.jobs.read(job)["moments"]
+    assert sets == [{"contact": first, "landing": round(second + 0.3, 3)}]            # 같은 구간이면 한 묶음
+
+
+def test_moments_for_each_repetition_go_to_their_own_window():
+    from volleycoach.report import moment_frames
+
+    seq = make_spike(good=False)
+    a, b = seq.offset / seq.fps, (seq.offset + len(seq) + 30) / seq.fps
+    assert moment_frames([{"contact": a + 0.5}, {"contact": b}], seq) == {"contact": round((a + 0.5) * seq.fps) - seq.offset}
+    assert moment_frames({"contact": b}, seq) == {}
+    assert moment_frames(None, seq) == {}

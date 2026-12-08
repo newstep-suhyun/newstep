@@ -10,6 +10,7 @@ import argparse
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import secrets
@@ -17,7 +18,6 @@ import shutil
 import threading
 import time
 import traceback
-import logging
 import urllib.parse
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -27,16 +27,31 @@ from fastapi import Body, FastAPI, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from .knowledge import REASONS, Knowledge, catalog
-from .labels import Labels, as_sample, errors as label_errors
-from .pose import cut_clip
 from . import gcs
 from .board import clean_boxes
-from .match import (analyze_match, fit_finals, rerender as match_rerender, score_match, score_rallies, set_target, shrink_source, split_rally,
-                    thumb_at)
+from .knowledge import REASONS, Knowledge, catalog
+from .labels import Labels, as_sample
+from .labels import errors as label_errors
+from .match import (
+    analyze_match,
+    fit_finals,
+    score_match,
+    shrink_source,
+    split_rally,
+    thumb_at,
+)
+from .match import rerender as match_rerender
+from .pose import cut_clip
 from .referee import find_no_games
-from .report import POSE_FILE, analyze_player, find_players, recompute_report
-from .skills import DEFAULT as DEFAULT_SKILL, SKILLS
+from .report import (
+    POSE_FILE,
+    analyze_player,
+    find_players,
+    moment_sets,
+    recompute_report,
+)
+from .skills import DEFAULT as DEFAULT_SKILL
+from .skills import SKILLS
 
 WEB_DIR = Path(__file__).parent / "web"
 DATA_DIR = Path(os.environ.get("VOLLEYCOACH_DATA_DIR", Path(__file__).resolve().parent.parent / "data"))
@@ -171,7 +186,7 @@ class Jobs:
         st = self.read(job_id) or {}
         report = analyze_player(video, out, choice, chosen_by_user, on_progress=self.progress(job_id),
                                 point=point, precise=precise, skill=st.get("skill") or DEFAULT_SKILL,
-                                moments=st.get("moments"))
+                                moments=st.get("moments"), focus=st.get("focus"))
         start = (self.read(job_id) or {}).get("clip_start")
         if start:                        # 긴 영상에서 고른 구간: 결과에 원래 영상 기준 시작 시각 표시
             report["clip_start"] = start
@@ -411,8 +426,10 @@ class Jobs:
                          lambda: self._finish(job_id, video, choice, chosen_by_user=True, point=point, precise=precise),
                          back={"state": "choose", "stage": "선수 선택", "progress": 0.85})
 
-    def reanalyze(self, job_id: str, skill: str | None = None):
-        """끝난 분석을 같은 선수로 다시 한다. skill이 없으면 고정밀 모델로, 있으면 그 기술로(정밀도는 그대로)."""
+    def reanalyze(self, job_id: str, skill: str | None = None, focus: float | None = None):
+        """끝난 분석을 같은 선수로 다시 한다. skill이 없으면 고정밀 모델로, 있으면 그 기술로(정밀도는 그대로).
+
+        focus: 같은 동작을 여러 번 했을 때 자세히 볼 동작의 영상 시각(초)(정밀도·기술은 그대로)."""
         st = self.read(job_id)
         video = next(self.dir(job_id).glob("input.*"), None)
         if not st or st.get("state") != "done":
@@ -421,11 +438,14 @@ class Jobs:
             raise HTTPException(410, "원본 영상이 지워져서(분석 후 1시간 보관) 다시 분석할 수 없습니다. 영상을 다시 올려 주세요.")
         point = tuple(st["point"]) if st.get("point") else None
         choice = st.get("choice") or 0
-        prev = {k: st.get(k) for k in ("precise", "finished", "skill", "moments")}
-        precise = bool(st.get("precise")) if skill else True
-        # 다른 기술로 다시 보면 단계 이름이 달라져 사용자가 고친 장면은 버린다
-        self.write(job_id, state="queued", stage="대기 중", progress=0.86, error=None, created=time.time(),
-                   **({"skill": skill, "moments": None} if skill and skill != st.get("skill") else {}))
+        prev = {k: st.get(k) for k in ("precise", "finished", "skill", "moments", "focus")}
+        precise = bool(st.get("precise")) if skill or focus is not None else True
+        change = {}
+        if skill and skill != st.get("skill"):   # 다른 기술로 다시 보면 단계 이름이 달라져 고친 장면·고른 동작은 버린다
+            change = {"skill": skill, "moments": None, "focus": None}
+        elif focus is not None:
+            change = {"focus": round(float(focus), 3)}
+        self.write(job_id, state="queued", stage="대기 중", progress=0.86, error=None, created=time.time(), **change)
         # 다시 분석하다 선수를 못 따라가면 기존 결과를 그대로 두고 알려 준다
         self.pool.submit(self._safe, job_id, video,
                          lambda: self._finish(job_id, video, choice, chosen_by_user=True, point=point, precise=precise),
@@ -435,7 +455,7 @@ class Jobs:
         return next(self.dir(job_id).glob("input.*"), None) is not None and \
             (self.dir(job_id) / "out" / "detections.pkl").exists()
 
-    def correct(self, job_id: str, moments: dict):
+    def correct(self, job_id: str, moments):
         """사용자가 고친 장면으로 같은 선수·같은 설정을 다시 분석한다(지표·사진·영상이 그 장면 기준으로)."""
         st = self.read(job_id)
         if not st or st.get("state") != "done":
@@ -445,7 +465,7 @@ class Jobs:
             raise HTTPException(410, "원본 영상이 지워져서 다시 계산할 수 없습니다.")
         point = tuple(st["point"]) if st.get("point") else None
         choice = st.get("choice") or 0
-        prev = {k: st.get(k) for k in ("precise", "finished", "skill", "moments")}
+        prev = {k: st.get(k) for k in ("precise", "finished", "skill", "moments", "focus")}
         self.write(job_id, state="queued", stage="고친 장면으로 다시 계산 중", progress=0.86, error=None,
                    created=time.time(), moments=moments)
         self.pool.submit(self._safe, job_id, video,
@@ -453,7 +473,7 @@ class Jobs:
                                               precise=bool(st.get("precise"))),
                          back={"state": "done", "stage": "완료", "progress": 1.0, **prev})
 
-    def recompute(self, job_id: str, moments: dict) -> bool:
+    def recompute(self, job_id: str, moments) -> bool:
         """원본 영상이 지워진 결과: 보관한 뼈대 좌표로 고친 장면 기준 수치·코칭만 다시 계산한다."""
         out = self.result_dir(job_id)
         report = recompute_report(out, moments)
@@ -1102,23 +1122,30 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
             raise HTTPException(400, "고친 장면이 없습니다.")
         auto = {k: v["time_sec"] for k, v in phases.items() if k in keys and v and v.get("time_sec") is not None
                 and k not in (report.get("corrected") or [])}
-        prior = (labels.get(job_id) or {}).get("moments") or st.get("moments") or {}
-        rec = labels.save(job_id, {
+        # 같은 동작을 여러 번 했으면 고친 장면은 동작마다 따로 둔다(지금 자세히 보는 동작 구간에 든 것만 합친다)
+        sets = moment_sets(st.get("moments"))
+        inside = lambda m: any(t is not None and start - 0.01 <= float(t) <= end + 0.01 for t in m.values())
+        mine = next((m for m in sets if inside(m)), {})
+        merged = {**mine, **clean}
+        sets = [m for m in sets if m is not mine] + [merged]
+        focus = st.get("focus")
+        label_id = job_id if focus is None else f"{job_id}-r{round(float(focus) * 10)}"
+        rec = labels.save(label_id, {
             "skill": report.get("skill") or st.get("skill") or DEFAULT_SKILL, "fps": fps, "moments": clean, "auto": auto,
             "view": report.get("view"), "wide": bool(report.get("wide")), "precise": bool(st.get("precise")),
             "point": st.get("point"), "pick": report.get("pick"), "clip_start": report.get("clip_start"),
-            "keep_video": bool(keep_video)})
+            "focus": focus, "keep_video": bool(keep_video)})
         video = next(jobs.dir(job_id).glob("input.*"), None)
         kept = bool(keep_video and video is not None)
         if kept:          # 큰 영상은 보관 폴더(Cloud Storage) 복사가 오래 걸려 따로 한다
-            threading.Thread(target=labels.keep_video, args=(job_id, video), daemon=True).start()
+            threading.Thread(target=labels.keep_video, args=(label_id, video), daemon=True).start()
         again = jobs.can_reanalyze(job_id)
         recomputed = False
         if again:
-            jobs.correct(job_id, {**prior, **clean})
+            jobs.correct(job_id, sets)
         else:             # 원본이 지워졌으면 보관한 뼈대 좌표로 수치만 다시 계산
             try:
-                recomputed = jobs.recompute(job_id, {**prior, **clean})
+                recomputed = jobs.recompute(job_id, sets)
             except Exception:
                 traceback.print_exc()
         return {"saved": True, "reanalyzing": again, "recomputed": recomputed, "video_kept": kept,
@@ -1173,12 +1200,15 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
         return {"ok": True}
 
     @app.post("/api/jobs/{job_id}/reanalyze")
-    def reanalyze(request: Request, job_id: str, skill: str | None = Body(None, embed=True)):
+    def reanalyze(request: Request, job_id: str, skill: str | None = Body(None), focus: float | None = Body(None)):
+        """skill: 다른 기술로 다시 보기. focus: 여러 번 한 동작 중 이 영상 시각(초)의 동작을 자세히 보기. 둘 다 없으면 고정밀."""
         gate.check(request)
         check_id(job_id)
         if skill is not None:
             check_skill(skill)
-        jobs.reanalyze(job_id, skill)
+        if focus is not None and not (0 <= focus <= 24 * 3600):
+            raise HTTPException(400, "동작 시각이 올바르지 않습니다.")
+        jobs.reanalyze(job_id, skill, focus)
         return {"ok": True}
 
     def image_file(job_id: str, name: str):

@@ -76,6 +76,7 @@ def test_tracker_keeps_identity_when_two_people():
 def test_one_server_split_and_duplicated_is_one_candidate():
     """서브 한 명이 인식 끊김·중복 인식·상체만 잡힌 인식으로 여러 조각이 나도 후보 하나로 합친다."""
     from volleycoach.pose import rank_candidates, track_people
+
     from .synthetic import make_serve
     a = make_serve(good=True, jump=True)
     n = len(a)
@@ -109,6 +110,7 @@ def test_two_people_side_by_side_stay_separate_after_stitching():
 def test_skill_guess_is_right_or_silent():
     from volleycoach.pose import rank_candidates
     from volleycoach.skill_guess import guess_skill
+
     from .synthetic import make_block, make_receive, make_serve, make_set
     cases = {"spike": make_spike(True), "serve": make_serve(True), "receive": make_receive(True),
              "block": make_block(True), "toss": make_set(True)}
@@ -126,6 +128,7 @@ def test_toss_with_small_jump_and_result_sequence_guess():
     """점프하며 토스해도(손은 뛰기 전부터 이마 위) 토스로 본다. 분석한 자세 기록으로도 추정한다."""
     from volleycoach.pose import rank_candidates
     from volleycoach.skill_guess import guess_sequence, guess_skill
+
     from .synthetic import make_set
     s = make_set(True)
     n = len(s)

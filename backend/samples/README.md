@@ -47,6 +47,8 @@ python samples/run.py --videos 영상폴더
 
 - `skill`: spike, toss, serve, receive, block
 - `pick`: 분석할 선수. 그 시각(초)에 선수 몸 가운데가 화면 어디인지(왼쪽 위 0, 오른쪽 아래 1)
+- `tap`(+`precise`): `pick` 대신 앱의 '직접 지정하기'처럼 그 시각·위치를 누른 선수를 따라가요
+- `focus`: 같은 동작을 여러 번 했을 때 자세히 볼 동작의 영상 시각(초). 없으면 선수가 가장 잘 보이는 동작
 - `events`: 장면 이름과 [정답 시각, 허용 오차]. 이름: ready(준비), contact(공 닿음), follow(팔 뻗기), load(도약 준비), takeoff(도약), peak(최고점), landing(착지)
 - `track`: 같은 선수를 따라갔는지 볼 시각과 위치(`r`: 허용 거리, 기본 0.08)
 - 정답이 없으면 `"kind": "smoke"`로 분석이 끝나는지만 봐요

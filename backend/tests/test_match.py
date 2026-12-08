@@ -5,7 +5,6 @@ import time
 from pathlib import Path
 
 import numpy as np
-
 from fastapi.testclient import TestClient
 
 from volleycoach import match, server
@@ -258,6 +257,7 @@ def test_split_and_merge_endpoint(tmp_path, monkeypatch):
 
 def test_whistles_found_and_classified():
     import numpy as np
+
     from volleycoach import audio
 
     sr = audio.SR
@@ -401,6 +401,7 @@ def test_scores_shown_before_highlight_and_trim_cut_on_server(tmp_path, monkeypa
 def test_shrink_source_cuts_range(tmp_path):
     import shutil
     import subprocess
+
     import pytest
     if not shutil.which("ffmpeg"):
         pytest.skip("ffmpeg 없음")
@@ -467,7 +468,7 @@ def test_serve_is_flight_from_endline_not_first_one():
 def test_ball_handed_to_server_after_whistle_is_not_a_rally():
     """서브 호루라기 직후 서버에게 공을 건넨 1초짜리 비행은 랠리가 아니다(같은 호루라기로 진짜 서브가 몇 초 뒤에 나옴).
     서브 에이스처럼 짧아도 끝 호루라기가 사이에 있으면 진짜 랠리다."""
-    f = lambda t0, t1, y0=0.45: {"t0": t0, "t1": t1, "x0": 0.5, "y0": y0, "x1": 0.5, "y1": 0.4,  # noqa: E731
+    f = lambda t0, t1, y0=0.45: {"t0": t0, "t1": t1, "x0": 0.5, "y0": y0, "x1": 0.5, "y1": 0.4,
                                  "area0": 0.004, "n": 10}
     flights = [f(42.5, 43.2), f(48.9, 49.6, 0.97), f(49.7, 50.3), f(50.4, 52.0), f(52.4, 53.5)]
     whistles = [{"t": 42.4, "kind": "serve"}, {"t": 53.8, "kind": "end"}]
@@ -747,16 +748,16 @@ def test_fit_endpoint(tmp_path, monkeypatch):
 def test_board_reads_which_card_changed(tmp_path):
     """점수판 칸이 랠리 사이에 바뀌면 그 칸 팀 득점. 지나가는 사람이 잠깐 가려도 서브 직전 몇 초의 가운데 값으로 본다."""
     import cv2
+
     from volleycoach import board
 
     path = tmp_path / "b.mp4"
     w = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), 10, (160, 90))
-    digits = {0: 0, 1: 0}
     serves = [5.0 + 10 * k for k in range(8)]
     winners = [0, 1, 1, 0, 0, 1, 0]                  # 랠리 k를 이긴 칸
     rng = np.random.default_rng(0)
     pats = [rng.integers(0, 255, (20, 14), dtype=np.uint8) for _ in range(30)]
-    for f in range(int(80 * 10)):
+    for f in range(80 * 10):
         t = f / 10
         img = np.full((90, 160, 3), 120, np.uint8)
         done = [k for k in range(7) if serves[k] + 4 < t]          # 랠리 끝난 뒤 점수를 넘긴다
@@ -795,6 +796,7 @@ def test_board_sides_votes_and_user_given_side():
 def test_load_match_falls_back_to_archive(tmp_path):
     """로컬 out 폴더는 있는데 report.json이 없으면(서버 재시작 등) 보관본을 읽는다."""
     import json as _json
+
     from volleycoach.server import Jobs
     jobs = Jobs(tmp_path / "jobs", archive=tmp_path / "arc")
     jid = "a" * 32
@@ -836,6 +838,7 @@ def test_mark_quiet_skips_ball_play_after_long_end_whistle():
 
 def test_camera_check_static_and_moving(tmp_path):
     import cv2
+
     from volleycoach.camera import camera_check
     rng = np.random.default_rng(0)
     bg = (rng.random((400, 1200)) * 255).astype(np.uint8)

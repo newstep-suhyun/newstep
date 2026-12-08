@@ -313,6 +313,7 @@ dialog#viewer .close { position: absolute; right: .5rem; top: .5rem; background:
 .reps .metrics.cmp th, .reps .metrics.cmp td { font-size: .8rem; padding: .45rem .25rem; }
 .reps .metrics tbody th { min-width: 6em; }
 .reps .metrics .dot { margin-right: .2rem; }
+.reps .metrics thead .btn.small { display: block; margin-top: .25rem; padding: .15rem .45rem; font-size: .72rem; }
 
 /* ---------- 탭 · 경기 분석 ---------- */
 .tabs { display: flex; gap: .3rem; background: #e7ebf3; padding: .25rem; border-radius: 12px; margin: .8rem 0 0; }

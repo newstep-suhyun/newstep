@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 
 import anthropic
+
 from .feedback import CoachFeedback
 
 MODEL = "claude-opus-5-5"

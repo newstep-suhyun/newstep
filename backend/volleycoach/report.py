@@ -5,16 +5,32 @@ from __future__ import annotations
 import json
 import pickle
 from dataclasses import replace
-
-import numpy as np
 from pathlib import Path
 
-from .annotate import save_candidate_images, save_keyframes, save_motion_video, save_scene_images
-from .pose import (LM, WINDOWS, action_centers, detect_people, ensure_model, native_step, rank_candidates, read_frames, read_window,
-                   sequence_for, track_from_point)
+import numpy as np
+
+from .annotate import (
+    save_candidate_images,
+    save_keyframes,
+    save_motion_video,
+    save_scene_images,
+)
 from .ball import hand_contacts
+from .pose import (
+    LM,
+    WINDOWS,
+    action_centers,
+    detect_people,
+    ensure_model,
+    native_step,
+    rank_candidates,
+    read_frames,
+    read_window,
+    sequence_for,
+    track_from_point,
+)
+from .skills import DEFAULT, analyze_any_view, skill_name
 from .view3d import world_landmarks
-from .skills import DEFAULT, analyze, analyze_any_view, skill_name
 
 
 def build_report(analysis, seq, images: dict[str, str]) -> dict:
@@ -111,12 +127,14 @@ def _read_numbers(frames, cands: list[dict], w: int, h: int) -> dict:
 
 def analyze_player(video_path: str | Path, out_dir: str | Path, choice: int = 0, chosen_by_user: bool = False,
                    on_progress=None, point: tuple[int, float, float] | None = None, precise: bool = False,
-                   skill: str = DEFAULT, moments: dict | None = None) -> dict:
+                   skill: str = DEFAULT, moments: dict | list | None = None, focus: float | None = None) -> dict:
     """2단계: 고른 선수의 동작(skill: spike/serve)을 분석해 리포트와 이미지를 만든다.
 
     choice: 후보 번호(0부터). point=(프레임, x비율, y비율)이면 그 위치를 누른 선수를 직접 따라가 분석한다.
     precise: 고정밀 모델로 선수 주변을 확대해 다시 인식한다(더 정확하지만 느림).
-    moments: 사용자가 결과 화면에서 고친 장면 {단계: 영상 시각(초)}. 자동으로 찾은 장면 대신 쓴다.
+    moments: 사용자가 결과 화면에서 고친 장면 {단계: 영상 시각(초)}(여러 번 한 동작이면 동작마다 하나씩 든 목록).
+      자동으로 찾은 장면 대신 쓴다.
+    focus: 같은 동작을 여러 번 했을 때 자세히 볼 동작의 영상 시각(초). 없으면 선수가 가장 잘 보이는 동작.
     """
     shown = [0.0]
 
@@ -170,6 +188,8 @@ def analyze_player(video_path: str | Path, out_dir: str | Path, choice: int = 0,
             q = sequence_for(cand, fps, w, h, "", skill, center=c)
             return round(float(q.detected.mean()) * min(1.0, len(q) / ((pre + post) * fps)), 1)
         centers.sort(key=lambda c: -quality(c))
+        if focus is not None:                   # 사용자가 결과 화면에서 고른 동작을 자세히 본다
+            centers.sort(key=lambda c: abs(c / fps - float(focus)))
 
     def prepare(k: int, c: int):
         """k번째 동작(기준 순간 c)의 (자세 시퀀스, 프레임 목록, 3D 좌표 함수)."""
@@ -187,7 +207,7 @@ def analyze_player(video_path: str | Path, out_dir: str | Path, choice: int = 0,
         wkey = ("world", who, precise, round(seq.fps, 3), seq.offset, len(seq))
         progress("공 맞는 순간 찾는 중", 0.94)
         seq = replace(seq, ball_contacts=tuple(cache.get(("ball",) + wkey[1:], lambda: hand_contacts(frames, seq))))
-        world = lambda: cache.get(wkey, lambda: world_landmarks(  # noqa: E731
+        world = lambda: cache.get(wkey, lambda: world_landmarks(
             frames, seq, precise, lambda r: progress("3D 자세 계산 중", 0.95 + 0.01 * r)))
         return seq, frames, world
 
@@ -197,6 +217,7 @@ def analyze_player(video_path: str | Path, out_dir: str | Path, choice: int = 0,
         progress(f"{k + 1}번째 동작 분석 중", 0.9)
         try:
             seq_k, frames_k, world_k = prepare(k, c)
+            seq_k = replace(seq_k, moments=moment_frames(moments, seq_k))
             extra.append((analyze_any_view(seq_k, skill, frames_k, precise, world=world_k), seq_k))
         except Exception:
             import traceback
@@ -282,6 +303,7 @@ def _rep_summary(items: list) -> dict | None:
         key = a.phases.contact if a.phases.contact is not None else len(seq) // 2
         score = float(np.mean([pts[v["status"]] for v in ms.values()])) if ms else 0.0
         reps.append({"time_sec": round((seq.offset + key) / seq.fps, 2), "primary": primary,
+                     "corrected": bool(getattr(seq, "moments", None)),
                      "score": round(score, 2), "ball_contact": a.ball_contact, "metrics": ms})
     reps.sort(key=lambda r: r["time_sec"])
     for i, r in enumerate(reps, 1):
@@ -399,7 +421,7 @@ def _wide_player(video_path, out_dir: Path, saved: dict, choice: int, point, ski
     ahead = JUMP_AHEAD if skill in ("spike", "block") else 0.0
     hi = HiFrames(video_path, (h, w), keep=lambda i: -span <= i - int(f) <= span + int(ahead * fps))
     who = ("wide5", int(f), round(float(x), 4), round(float(y), 4), ahead)
-    make = lambda: track_wide(hi, fps, int(f), (x * w, y * h), precise=True, guide=guide, ahead=ahead,  # noqa: E731
+    make = lambda: track_wide(hi, fps, int(f), (x * w, y * h), precise=True, guide=guide, ahead=ahead,
                               jumps=ahead > 0,
                               on_progress=lambda r: progress(stage, 0.86 + 0.08 * r))
     cand = cache.get(who, make) if cache is not None else make()
@@ -471,7 +493,7 @@ def load_pose(path: Path):
 
     with np.load(path, allow_pickle=False) as z:
         meta = json.loads(str(z["meta"]))
-        get = lambda k: z[k].astype(float) if k in z.files else None  # noqa: E731
+        get = lambda k: z[k].astype(float) if k in z.files else None
         seq = PoseSequence(points=z["points"].astype(float), visibility=z["visibility"].astype(float),
                            detected=z["detected"].astype(bool), fps=meta["fps"], width=meta["width"],
                            height=meta["height"], offset=meta["offset"], note=meta.get("note", ""),
@@ -483,7 +505,7 @@ def load_pose(path: Path):
 KEEP_FIELDS = ("precise", "wide", "limbs", "reps", "guess", "filming", "motion", "clip_start")
 
 
-def recompute_report(out_dir: Path, moments: dict) -> dict | None:
+def recompute_report(out_dir: Path, moments) -> dict | None:
     """원본 영상 없이, 보관한 뼈대 좌표로 사용자가 고친 장면 기준 수치를 다시 계산해 report.json을 고쳐 쓴다.
 
     사진은 새로 만들 수 없어 장면(프레임)이 그대로인 것만 남긴다. 슬로우 영상은 그대로 쓴다(장면 표시만 바뀜).
@@ -531,15 +553,23 @@ def _pick_point(seq, analysis) -> dict | None:
         return None
 
 
-def moment_frames(moments: dict | None, seq) -> dict[str, int]:
-    """사용자가 고친 장면 {단계: 영상 시각(초)} → 이 시퀀스의 프레임 번호. 분석 구간 밖의 장면은 버린다."""
+def moment_sets(moments) -> list[dict]:
+    """고친 장면: 예전 형식(한 동작 {단계: 초})과 동작마다 하나씩 든 목록을 모두 목록으로."""
+    if not moments:
+        return []
+    return [m for m in (moments if isinstance(moments, list) else [moments]) if isinstance(m, dict) and m]
+
+
+def moment_frames(moments, seq) -> dict[str, int]:
+    """사용자가 고친 장면 {단계: 영상 시각(초)}(또는 그 목록) → 이 시퀀스의 프레임 번호. 분석 구간 밖의 장면은 버린다."""
     out = {}
-    for k, t in (moments or {}).items():
-        if t is None:
-            continue
-        i = round(float(t) * seq.fps) - seq.offset
-        if 0 <= i < len(seq):
-            out[k] = i
+    for one in moment_sets(moments):
+        for k, t in one.items():
+            if t is None:
+                continue
+            i = round(float(t) * seq.fps) - seq.offset
+            if 0 <= i < len(seq):
+                out[k] = i
     return out
 
 

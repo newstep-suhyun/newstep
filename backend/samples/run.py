@@ -32,8 +32,8 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
-from volleycoach import report as R  # noqa: E402
-from volleycoach.pose import LM, rank_candidates  # noqa: E402
+from volleycoach import report as R
+from volleycoach.pose import LM, rank_candidates
 
 CORE = [LM["l_shoulder"], LM["r_shoulder"], LM["l_hip"], LM["r_hip"]]
 
@@ -99,7 +99,8 @@ def run_one(video: Path, sample: dict) -> dict:
         else:
             choice = resolve_pick(out, sample["pick"])
         rep = R.analyze_player(video, out, choice=choice, chosen_by_user=True, point=point,
-                               precise=bool(sample.get("precise")), skill=sample.get("skill", "spike"))
+                               precise=bool(sample.get("precise")), skill=sample.get("skill", "spike"),
+                               focus=sample.get("focus"))
         res["choice"] = choice
         res["phases"] = {k: v.get("time_sec") for k, v in rep["phases"].items() if v.get("time_sec") is not None}
         res["warnings"] = rep.get("warnings", [])

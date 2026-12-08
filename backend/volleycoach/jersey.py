@@ -27,9 +27,9 @@ def _recognizer():
     global _REC
     if _REC is None:
         try:
-            import rapidocr_onnxruntime  # noqa: F401  (아래 모듈 경로를 등록한다)
             from pathlib import Path
 
+            import rapidocr_onnxruntime
             from rapidocr_onnxruntime.ch_ppocr_v3_rec import TextRecognizer
             from rapidocr_onnxruntime.utils import concat_model_path, read_yaml
 

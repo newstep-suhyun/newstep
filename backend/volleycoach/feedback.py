@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from pydantic import BaseModel, Field
 
 
@@ -49,8 +51,7 @@ class CoachFeedback(BaseModel):
     filming_tips: list[str] = Field(description="다음 촬영 때 분석 정확도를 높이는 팁, 필요 없으면 빈 목록")
 
 
-def save_feedback(feedback: CoachFeedback, out_dir) -> "Path":
-    from pathlib import Path
+def save_feedback(feedback: CoachFeedback, out_dir) -> Path:
 
     path = Path(out_dir) / "coach.json"
     path.write_text(feedback.model_dump_json(indent=2), encoding="utf-8")

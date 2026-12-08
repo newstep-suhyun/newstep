@@ -10,7 +10,17 @@ import numpy as np
 
 from .geometry import angle, angle_from_vertical_up, midpoint
 from .pose import LM, PoseSequence, snap_contact
-from .spike import Metric, Phases, SpikeAnalysis, apply_moments, _grade, _knee_angles, ankle_lift, body_scale, camera_view
+from .spike import (
+    Metric,
+    Phases,
+    SpikeAnalysis,
+    _grade,
+    _knee_angles,
+    ankle_lift,
+    apply_moments,
+    body_scale,
+    camera_view,
+)
 
 FLOAT_PHASES = [("toss", "토스"), ("contact", "타점"), ("follow", "팔로스루")]
 JUMP_PHASES = [("toss", "토스"), ("takeoff", "도약"), ("contact", "타점"), ("landing", "착지")]
@@ -106,7 +116,7 @@ def analyze_serve(seq: PoseSequence) -> SpikeAnalysis:
             f"선수 인식률이 낮습니다({seq.detection_rate:.0%}). 선수 전신이 화면에 크게 나오도록 찍어 주세요.")
     ph, side, kind, w = find_serve_phases(seq)
     warnings += w
-    p, o = side[0], ("l" if side == "right" else "r")
+    p = side[0]
     shoulder, elbow, wrist = (seq.joint(f"{p}_{j}") for j in ("shoulder", "elbow", "wrist"))
     mid_sh = midpoint(seq.joint("l_shoulder"), seq.joint("r_shoulder"))
     mid_hip = midpoint(seq.joint("l_hip"), seq.joint("r_hip"))

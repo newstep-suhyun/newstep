@@ -1,7 +1,13 @@
-import numpy as np
 import cv2
+import numpy as np
 
-from volleycoach.ball import assign_touches, ball_candidates, ball_flights, ball_touches, find_touches
+from volleycoach.ball import (
+    assign_touches,
+    ball_candidates,
+    ball_flights,
+    ball_touches,
+    find_touches,
+)
 
 FPS = 30.0
 W, H = 640, 360

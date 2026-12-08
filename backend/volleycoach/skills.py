@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from .block import analyze_block
 from .receive import analyze_receive
-from .setting import analyze_set
 from .serve import KIND_NAME, analyze_serve
+from .setting import analyze_set
 from .spike import analyze_spike
 
 SKILLS = {
@@ -112,6 +114,10 @@ def analyze_any_view(seq, skill: str = DEFAULT, frames=None, precise: bool = Fal
         return first
     if vseq is None:
         return first
+    if skill == "spike" and first.phases.contact is not None and "contact" not in vseq.moments:
+        # 공을 맞히는 순간(시각)은 화면에서 직접 보이는 손 움직임으로 찾은 것이 낫다. 3D는 빠르게 휘두르는
+        # 팔을 더 자주 놓쳐 타점을 앞당기곤 한다(팔을 젖힌 순간을 곧게 뻗은 팔로 봄). 3D로는 각도만 잰다
+        vseq = replace(vseq, moments={**vseq.moments, "contact": first.phases.contact})
     second = analyze(vseq, skill)
     kept = _keep_2d_arm(first, second, seq, world)
     low_before = {m.key for m in first.metrics if m.confidence == "low"}

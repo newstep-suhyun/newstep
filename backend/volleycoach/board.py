@@ -169,7 +169,7 @@ def stable_states(times: np.ndarray, cell: np.ndarray) -> list[dict]:
         segs.append([i])
     min_len = max(2, int(STABLE_SEC * FPS))
     st = [{"t0": float(times[g[0]]), "t1": float(times[g[-1]]), "v": np.median(cell[g], 0)} for g in segs if len(g) >= min_len]
-    dur = lambda x: x["t1"] - x["t0"]           # noqa: E731
+    dur = lambda x: x["t1"] - x["t0"]
 
     def merge_equal():
         k = 0

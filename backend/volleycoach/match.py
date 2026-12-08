@@ -21,7 +21,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from .ball import _dedupe, ball_candidates, ball_flights
+from .ball import _dedupe, ball_flights
 
 log = logging.getLogger(__name__)
 
@@ -123,7 +123,7 @@ def scan_flights(video_path: str | Path, on_progress=None) -> dict:
             "x0": round(float(s[0, 1]) / W, 4), "y0": round(float(s[0, 2]) / H, 4),
             "x1": round(float(s[-1, 1]) / W, 4), "y1": round(float(s[-1, 2]) / H, 4),
             "area0": round(float(np.median(s[:k, 4])) / person_h ** 2, 5),
-            "n": int(len(s)),
+            "n": len(s),
             "ay": round(ay, 2),
         })
     flights.sort(key=lambda f: f["t0"])
@@ -457,7 +457,7 @@ def board_sides(rallies: list[dict], cells: list[tuple], set_of: dict[int, int],
             continue
         tried = {}
         for first in ("near", "far"):          # 0번 칸(또는 '바뀜')이 이 쪽 팀
-            side_of = lambda c, first=first: first if c == 0 else flip[first]   # noqa: E731
+            side_of = lambda c, first=first: first if c == 0 else flip[first]
             w = sum(cells[k][1] for k in idx)
             agree = sum(cells[k][1] for k in idx if side_of(cells[k][0]) == rallies[k + 1]["serve_side"]) / max(w, 1e-6)
             tried[first] = (first, agree, side_of)
@@ -707,7 +707,7 @@ def score_rallies(rallies: list[dict], our_side: str, overrides: dict | None = N
     side, swapped = our_side, False
     out, us, them, over, fresh, seg0, ended_any = [], 0, 0, False, True, 0, False
     for k, r in enumerate(act):
-        team = lambda s, side=side: "us" if s == side else "them"   # noqa: E731
+        team = lambda s, side=side: "us" if s == side else "them"
         server = team(r["serve_side"]) if fresh or not out else (out[-1]["winner"] or team(r["serve_side"]))
         fresh = False
         nxt = act[k + 1] if k + 1 < len(act) else None
