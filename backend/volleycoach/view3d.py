@@ -92,4 +92,4 @@ def virtual_side(seq: PoseSequence, world: np.ndarray) -> PoseSequence | None:
     hip_img = (seq.points[:, L_HIP] + seq.points[:, R_HIP]) / 2
     hip_w = np.stack([(x[:, L_HIP] + x[:, R_HIP]) / 2, (y[:, L_HIP] + y[:, R_HIP]) / 2], axis=1)
     pts = hip_img[:, None, :] + (np.stack([x, y], axis=-1) - hip_w[:, None, :]) * scale
-    return replace(seq, points=pts)
+    return replace(seq, points=pts, raw=None)   # 2D 원래 좌표는 가상 측면과 맞지 않는다

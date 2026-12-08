@@ -11,7 +11,7 @@ from dataclasses import asdict, dataclass, field
 import numpy as np
 
 from .geometry import angle, angle_from_vertical_up, dist, local_lift, midpoint, rolling_median
-from .pose import PoseSequence, snap_contact
+from .pose import LM, PoseSequence, snap_contact
 
 
 @dataclass
@@ -111,6 +111,22 @@ def hitting_side(seq: PoseSequence, start: int = 0, end: int | None = None) -> s
         return float(np.diff(y).max()) if len(y) > 1 else 0.0
 
     return "right" if max_down("r_wrist") >= max_down("l_wrist") else "left"
+
+
+def contact_elbow(seq: PoseSequence, c: int, side: str) -> float:
+    """타점 팔꿈치 각도: 부드럽게 하기 전 좌표로, 타점과 앞뒤 한 장면 중 때리는 팔이 가장 펴진 값.
+
+    때리는 팔은 한 장면에 크게 움직여 5장면 평균을 내면 펴진 팔도 굽은 것처럼 나온다(예: 실제 160°가 110°).
+    타점을 한 장면쯤 어긋나게 잡아도 팔을 끝까지 뻗은 순간을 놓치지 않게 앞뒤 한 장면도 본다.
+    """
+    raw = seq.raw if seq.raw is not None and len(seq.raw) == len(seq) else seq.points
+    p = side[0]
+    sh, el, wr = (raw[:, LM[f"{p}_{j}"]] for j in ("shoulder", "elbow", "wrist"))
+    near = range(max(0, c - 1), min(len(seq), c + 2))
+    vals = [float(angle(sh[i], el[i], wr[i])) for i in near if wr[i, 1] < sh[i, 1]]   # 머리 위로 뻗은 장면만
+    if not vals:
+        vals = [float(angle(seq.joint(f"{p}_shoulder")[c], seq.joint(f"{p}_elbow")[c], seq.joint(f"{p}_wrist")[c]))]
+    return max(vals)
 
 
 def body_scale(seq: PoseSequence) -> np.ndarray:
@@ -297,7 +313,7 @@ def analyze_spike(seq: PoseSequence) -> SpikeAnalysis:
 
     # 5) 타점에서 팔꿈치 펴짐
     c = ph.contact
-    v = float(angle(shoulder[c], elbow[c], wrist[c]))
+    v = contact_elbow(seq, c, side)
     st = _grade(v, (155, 180), (140, 180))
     fb = (f"타점에서 팔을 {v:.0f}°로 거의 끝까지 펴서 높은 타점을 잡았습니다." if st == "good"
           else f"타점에서 팔꿈치 각도가 {v:.0f}°로 팔이 덜 펴진 상태에서 공을 치고 있습니다.")
@@ -370,7 +386,6 @@ def analyze_spike(seq: PoseSequence) -> SpikeAnalysis:
             m.feedback = "선수가 카메라에서 멀어지며 점프해 점프 높이를 측정할 수 없었습니다."
         low = view != "side" and (m.key in angle_keys or m.key in depth_keys)
         if m.frame is not None and m.key in angle_keys:
-            from .pose import LM
             v = seq.visibility[m.frame, [LM[j] for j in arm_ids]]
             if seq.detected[m.frame] and v.min() < 0.5 and m.key in ("elbow_contact", "arm_reach", "elbow_cocking"):
                 low = True

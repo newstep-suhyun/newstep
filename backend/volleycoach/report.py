@@ -474,6 +474,9 @@ def _finish_report(seq, frames, truncated: bool, out_dir: Path, progress, precis
     report["wide"] = hi is not None
     report["skill_name"] = skill_name(analysis.skill, analysis.kind)
     report["limbs"] = limb_info
+    if limb_info and limb_info.get("mirrored") and report.get("hitting_arm") in ("left", "right"):
+        # 뒤에서 찍어 MediaPipe가 왼쪽·오른쪽 이름을 통째로 바꿔 붙였다(RTMO 기준): 보여 주는 이름만 바로잡는다
+        report["hitting_arm"] = "left" if report["hitting_arm"] == "right" else "right"
     report["reps"] = _rep_summary([(analysis, seq, True)] + [(a, s, False) for a, s in extra or []])
     try:                       # 고른 기술과 동작이 달라 보이면 결과 화면에서 안내
         from .skill_guess import guess_sequence

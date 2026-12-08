@@ -56,6 +56,19 @@ VIEW_NOTE = ("옆이 아닌 방향(뒤·앞·대각선)에서 찍혀, 무릎·�
              "'3D 추정' 항목은 옆에서 찍었을 때보다 ±10~15° 정도 오차가 있을 수 있어요.")
 
 
+def _keep_straight_arm(first, second) -> None:
+    """타점 팔꿈치: 2D에서 펴져 보이면 그 값을 쓴다.
+
+    곧게 편 팔은 어느 방향에서 찍어도 화면에 곧게 보인다. 3D 좌표(MediaPipe)는 빠르게 휘두르는 팔을
+    어깨 근처에 뭉쳐 찍어 펴진 팔도 굽은 것처럼 나오므로, 2D 값이 더 펴져 있으면 그쪽을 믿는다."""
+    flat = {m.key: m for m in first.metrics}
+    for k, m in enumerate(second.metrics):
+        a = flat.get(m.key)
+        if m.key == "elbow_contact" and a is not None and a.value is not None and m.value is not None \
+                and a.value > m.value:
+            second.metrics[k] = a
+
+
 def analyze_any_view(seq, skill: str = DEFAULT, frames=None, precise: bool = False, on_progress=None, world=None):
     """옆이 아닌 방향에서 찍었으면 3D 자세로 만든 가상 측면 영상으로 다시 분석한다(실패하면 원래 결과).
 
@@ -79,6 +92,7 @@ def analyze_any_view(seq, skill: str = DEFAULT, frames=None, precise: bool = Fal
     if vseq is None:
         return first
     second = analyze(vseq, skill)
+    _keep_straight_arm(first, second)
     low_before = {m.key for m in first.metrics if m.confidence == "low"}
     for m in second.metrics:
         if m.key in low_before and m.status != "unknown":

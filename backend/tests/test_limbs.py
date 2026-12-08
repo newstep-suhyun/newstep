@@ -98,3 +98,37 @@ def test_jump_found_from_hips_when_legs_are_stolen():
             pts[i, LM[name], 1] -= up[k]
     jump, peak = jump_score(pts, fps)
     assert 64 <= peak <= 72 and jump > 0.5
+
+
+def test_frames_where_mediapipe_flips_front_and_back_are_turned_back():
+    """뒤에서 찍은 점프 중 몇 장면만 MediaPipe가 왼쪽·오른쪽을 통째로 바꿔 붙이면, RTMO와 영상 대부분에 맞춰 되돌린다."""
+    from volleycoach.limbs import MP_FLIP
+
+    n = 10
+    pts = np.stack([body(100 + i) for i in range(n)])
+    pts[:, LM["r_wrist"]] = pts[:, LM["r_shoulder"]] + (0, -45)   # 오른팔을 머리 위로
+    pts[:, LM["r_elbow"]] = pts[:, LM["r_shoulder"]] + (0, -22)
+    mp = pts.copy()
+    for i in (7, 8):
+        mp[i] = mp[i][MP_FLIP]
+    seq = PoseSequence(points=mp.copy(), visibility=np.ones((n, 33)), detected=np.ones(n, dtype=bool), fps=30,
+                       width=400, height=300, raw=mp.copy())
+    img = np.zeros((300, 400, 3), np.uint8)
+    calls = iter(range(n))
+    out, info = fix_limbs(seq, lambda i: (img, 1.0), detect=lambda im, box: coco(pts[next(calls)])[None])
+    assert info["flipped"] == 2 and not info["mirrored"]
+    assert np.allclose(out.raw, pts)
+
+
+def test_contact_elbow_uses_unsmoothed_highest_arm():
+    """빠르게 휘두르는 팔은 평균을 내면 굽어 보인다: 타점 앞뒤 원래 좌표로 잰다."""
+    from volleycoach.spike import contact_elbow
+
+    n = 9
+    pts = np.stack([body(100) for _ in range(n)])
+    raw = pts.copy()
+    raw[4, LM["r_elbow"]] = raw[4, LM["r_shoulder"]] + (0, -24)       # 타점 한 장면에서만 오른팔을 곧게
+    raw[4, LM["r_wrist"]] = raw[4, LM["r_shoulder"]] + (0, -48)
+    seq = PoseSequence(points=pts, visibility=np.ones((n, 33)), detected=np.ones(n, dtype=bool), fps=30,
+                       width=400, height=300, raw=raw)
+    assert contact_elbow(seq, 5, "right") > 175

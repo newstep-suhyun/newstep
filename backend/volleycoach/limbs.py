@@ -44,7 +44,13 @@ NEAR = 0.35        # 몸통 길이 비율: 이만큼 가까우면 같은 관절
 MATCH = 0.5        # 몸통 4점 평균 거리가 이보다 작아야 같은 사람
 SURE = 0.5         # RTMO 관절 점수가 이 이상이면 그 위치로 바꾼다(아니면 숨김)
 SEEN = 0.3         # 이 점수 미만인 RTMO 관절은 없는 것으로 본다
+MIRROR_GAP = 0.25  # 좌우를 반대로 맞췄을 때 이만큼 더 멀어야 '분명히' 바뀐 것으로 센다
 _session = None
+
+
+# MediaPipe 33점의 좌우 짝을 맞바꾸는 순서(코 0은 그대로)
+MP_FLIP = np.array([0, 4, 5, 6, 1, 2, 3, 8, 7, 10, 9, 12, 11, 14, 13, 16, 15, 18, 17, 20, 19, 22, 21,
+                    24, 23, 26, 25, 28, 27, 30, 29, 32, 31])
 
 
 def _swap(name: str) -> str:
@@ -145,18 +151,14 @@ def _torso_len(p: np.ndarray) -> float:
     return float(np.linalg.norm(sh - hip))
 
 
-def check_frame(p: np.ndarray, people: np.ndarray, fill: bool = False) -> tuple[dict[str, np.ndarray], set[str]]:
-    """한 장면: MediaPipe 관절 p (33, 2)와 RTMO 사람들 (N, 17, 3) → (바꿀 관절 {이름: 위치}, 숨길 관절).
+def _match(p: np.ndarray, people: np.ndarray):
+    """분석하는 선수 = 몸통 4점이 가장 가까운 RTMO 사람(좌우가 바뀌어 나온 경우도 본다).
 
-    다리(무릎·발목): 두 모델이 다르게 보면, RTMO가 그 선수의 관절을 확실히 찾았을 때 RTMO를 믿는다.
-      겹친 장면에서 MediaPipe는 옆 사람 다리를 이어 붙이거나 다리 둘을 엉뚱하게 섞는데, RTMO는 사람마다 따로 찾는다.
-    팔(팔꿈치·손목): 때리는 팔 수치에 쓰여 조심한다. 다른 사람 관절 위에 있을 때만 바꾸거나 숨긴다.
-    fill=True(MediaPipe가 놓친 장면, 앞뒤로 메운 값): RTMO가 확실히 찾은 관절은 모두 RTMO 값으로."""
+    돌려주는 것: (몸통 대비 거리, 사람 번호, 좌우 바뀜 여부, 좌우를 반대로 했을 때 거리) 또는 None."""
     T = _torso_len(p)
-    if T < 4 or not len(people):
-        return {}, set()
-    # 분석하는 선수 = 몸통 4점이 가장 가까운 사람(좌우가 바뀌어 나온 경우도 본다)
-    best = None
+    if T < 4:
+        return None
+    best, dist = None, {}
     for k, q in enumerate(people):
         for sw in (False, True):
             ds = []
@@ -166,11 +168,30 @@ def check_frame(p: np.ndarray, people: np.ndarray, fill: bool = False) -> tuple[
                     ds.append(np.linalg.norm(p[LM[n]] - q[c, :2]))
             if len(ds) >= 3:
                 d = float(np.mean(ds)) / T
+                dist[(k, sw)] = d
                 if best is None or d < best[0]:
                     best = (d, k, sw)
+    if best is None:
+        return None
+    d, k, sw = best
+    return d, k, sw, dist.get((k, not sw), np.inf)
+
+
+def check_frame(p: np.ndarray, people: np.ndarray, fill: bool = False) -> tuple[dict[str, np.ndarray], set[str]]:
+    """한 장면: MediaPipe 관절 p (33, 2)와 RTMO 사람들 (N, 17, 3) → (바꿀 관절 {이름: 위치}, 숨길 관절).
+
+    다리(무릎·발목): 두 모델이 다르게 보면, RTMO가 그 선수의 관절을 확실히 찾았을 때 RTMO를 믿는다.
+      겹친 장면에서 MediaPipe는 옆 사람 다리를 이어 붙이거나 다리 둘을 엉뚱하게 섞는데, RTMO는 사람마다 따로 찾는다.
+    팔(팔꿈치·손목): 같은 쪽 팔꿈치·손목을 RTMO가 둘 다 확실히 찾았으면 RTMO를 믿는다. 그렇지 않으면
+      다른 사람 관절 위에 있을 때만 바꾸거나 숨긴다(때리는 팔 수치에 쓰여 조심한다).
+    fill=True(MediaPipe가 놓친 장면, 앞뒤로 메운 값): RTMO가 확실히 찾은 관절은 모두 RTMO 값으로."""
+    T = _torso_len(p)
+    if T < 4 or not len(people):
+        return {}, set()
+    best = _match(p, people)
     if best is None or best[0] > (0.7 if fill else MATCH):
         return {}, set()
-    _, me, sw = best
+    _, me, sw, _ = best
     own = people[me]
     move, hide = {}, set()
     if fill:
@@ -187,12 +208,22 @@ def check_frame(p: np.ndarray, people: np.ndarray, fill: bool = False) -> tuple[
         c = NAME_TO_COCO[_swap(n) if sw else n]
         pair = (c, NAME_TO_COCO[_swap(COCO[c])])          # 그 선수의 같은 종류 관절(좌우 둘 다)
         d_own = min((np.linalg.norm(pj - own[cc, :2]) / T for cc in pair if own[cc, 2] >= SEEN), default=np.inf)
+        leg = n.endswith(("knee", "ankle"))
+        if not leg and own[c, 2] >= SURE and np.linalg.norm(pj - own[c, :2]) / T > NEAR:
+            # 팔: 같은 쪽 팔꿈치·손목을 RTMO가 둘 다 확실히 찾았는데 MediaPipe와 다르면 RTMO를 믿는다.
+            # 머리 위로 빠르게 휘두르는 팔은 흐려져 MediaPipe가 어깨 근처에 뭉쳐 찍는데(타점 팔꿈치가
+            # 굽은 것처럼 나옴), 그 위치가 반대쪽 팔 근처라 '그 선수 관절 근처'로 통과돼 버렸다.
+            side = n.split("_")[0]
+            pair_ok = all(own[NAME_TO_COCO[_swap(f"{side}_{j}") if sw else f"{side}_{j}"], 2] >= SURE
+                          for j in ("elbow", "wrist"))
+            if pair_ok:
+                move[n] = own[c, :2].copy()
+                continue
         if d_own <= NEAR:
             continue
         d_other = min((np.linalg.norm(pj - q[cc, :2]) / T for q in others for cc in pair if q[cc, 2] >= SEEN),
                       default=np.inf)
         stolen = d_other <= NEAR and d_other < d_own
-        leg = n.endswith(("knee", "ankle"))
         if (leg or stolen) and own[c, 2] >= SURE:
             move[n] = own[c, :2].copy()
         elif stolen:
@@ -249,9 +280,11 @@ def fix_limbs(seq: PoseSequence, frame_at, detect=None, on_progress=None) -> tup
     n = len(seq)
     good = np.repeat(seq.detected[:, None], raw.shape[1], axis=1)
     hidden = np.zeros(good.shape, dtype=bool)
-    info = {"checked": 0, "moved": 0, "filled": 0, "hidden": 0}
+    info = {"checked": 0, "moved": 0, "filled": 0, "hidden": 0, "flipped": 0, "mirrored": False}
+    votes = [0, 0]                                 # RTMO와 좌우가 [같은, 반대인] 장면 수
     if detect is _rtmo_in and _model() is None:
         return seq, dict(info, skipped="no_model")
+    seen = []                                      # (장면, 배율, RTMO 사람들)
     for i in range(n):
         if on_progress and i % 10 == 0:
             on_progress(i / max(1, n))
@@ -267,8 +300,25 @@ def fix_limbs(seq: PoseSequence, frame_at, detect=None, on_progress=None) -> tup
         info["checked"] += 1
         if not len(people):
             continue
+        seen.append((i, s, people))
+        m = _match(p, people)
+        if seq.detected[i] and m is not None and m[0] <= MATCH and m[3] - m[0] >= MIRROR_GAP:
+            votes[int(m[2])] += 1
+    # 분명한 장면 대부분이 한쪽이면 그 좌우 관계를 애매한 장면에도 쓴다
+    lean = True if votes[1] >= 5 and votes[1] >= 3 * votes[0] else \
+        False if votes[0] >= 5 and votes[0] >= 3 * votes[1] else None
+    vis = seq.visibility.copy()
+    for i, s, people in seen:
         missed = not seq.detected[i]
-        move, hide = check_frame(p, people, fill=missed)
+        if lean is not None and not missed:
+            # 뒤에서 찍으면 MediaPipe가 점프 중 몇 장면만 앞뒤를 헷갈려 왼쪽·오른쪽을 통째로 바꿔 붙인다
+            # (몸이 옆으로 서 몸통이 좁아 보일 때). RTMO는 장면마다 일정해서, 영상 대부분과 반대로 나온
+            # 장면은 MediaPipe 좌우를 뒤집어 맞춘다. 그대로 두면 타점에서 때리는 팔 이름과 각도가 엉킨다.
+            m = _match(raw[i] * s, people)
+            if m is not None and m[0] <= MATCH and m[2] != lean:
+                raw[i], vis[i] = raw[i][MP_FLIP], vis[i][MP_FLIP]
+                info["flipped"] += 1
+        move, hide = check_frame(raw[i] * s, people, fill=missed)
         for name, xy in move.items():
             new = xy / s
             delta = new - raw[i, LM[name]]
@@ -283,7 +333,11 @@ def fix_limbs(seq: PoseSequence, frame_at, detect=None, on_progress=None) -> tup
                 good[i, f] = False
                 hidden[i, f] = True
             info["hidden"] += 1
-    if not (info["moved"] or info["filled"] or info["hidden"]):
+    # 뒤에서 찍으면 MediaPipe가 앞뒤를 헷갈려 왼쪽·오른쪽 이름을 통째로 바꿔 붙이곤 한다. RTMO가 대부분의
+    # 장면에서 분명히 반대로 보면 '때리는 팔' 이름을 뒤집어 보여 줄 수 있게 알린다(좌표는 그대로).
+    info["mirrored"] = lean is True
+    info["votes"] = votes
+    if not (info["moved"] or info["filled"] or info["hidden"] or info["flipped"]):
         return seq, info
     raw = _fill(raw, good)
-    return replace(seq, points=smooth(raw), raw=raw, hidden=hidden), info
+    return replace(seq, points=smooth(raw), raw=raw, hidden=hidden, visibility=vis), info
