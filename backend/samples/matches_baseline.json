@@ -1,8 +1,8 @@
 {
  "nov-2sets": {
   "auto": {
-   "truth": 74,
-   "found": 71,
+   "truth": 73,
+   "found": 70,
    "missed": [
     1127.0,
     1445.0,
@@ -15,11 +15,12 @@
    "not_rally_counted": [
     1079.61,
     1164.16,
+    1234.13,
     1328.56,
     1427.56,
     1499.96
    ],
-   "side_ok": 71,
+   "side_ok": 70,
    "side_bad": [],
    "points": 12,
    "point_bad": [
@@ -85,8 +86,8 @@
    ]
   },
   "fit": {
-   "truth": 74,
-   "found": 71,
+   "truth": 73,
+   "found": 70,
    "missed": [
     1127.0,
     1445.0,
@@ -98,11 +99,12 @@
    "extra": [],
    "not_rally_counted": [
     1079.61,
+    1234.13,
     1328.56,
     1427.56,
     1499.96
    ],
-   "side_ok": 71,
+   "side_ok": 70,
    "side_bad": [],
    "points": 12,
    "point_bad": [
