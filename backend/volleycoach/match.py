@@ -27,6 +27,9 @@ log = logging.getLogger(__name__)
 
 SCAN_FPS = 30.0          # 공을 찾을 때 쓰는 프레임 수(초당). 공은 빨라서 30은 돼야 포물선이 잡힌다
 SCAN_SIDE = 960          # 공을 찾을 때 줄이는 크기(긴 변). 더 줄이면 먼 코트의 공이 너무 작아진다
+PERSON_EVERY = 60.0      # 선수 키를 다시 잴 장면을 이만큼(초)마다 하나씩 남긴다
+PERSON_SPREAD = 40       # 그런 장면은 많아야 이만큼(40분)
+PERSON_JUMP = 1.5        # 앞부분 키가 경기 전체 키의 이 배를 넘으면 경기 전체 키를 쓴다
 RALLY_GAP = 4.0          # 공이 이보다 오래 안 보이면 랠리가 끝난 것으로 본다(초)
 PRE_ROLL = 2.5           # 모음 영상에서 서브 전 준비 동작을 보여 줄 시간(초)
 POST_ROLL = 1.5          # 랠리가 끝난 뒤 보여 줄 시간(초)
@@ -35,13 +38,13 @@ TARGET = 21              # 9인제 한 세트 점수
 
 # ---------------------------------------------------------------- 1) 공 비행 찾기
 
-def _person_height(frames: list[np.ndarray], fps: float) -> float:
+def _person_height(frames: list[np.ndarray], fps: float, picks: int = 6) -> float:
     """화면 속 선수 키(픽셀). 공 크기·속도 기준으로 쓴다. 못 구하면 화면 높이의 18%."""
     h = frames[0].shape[0]
     try:
         from .pose import detect_people
 
-        pick = [frames[i] for i in np.linspace(0, len(frames) - 1, min(6, len(frames))).astype(int)]
+        pick = [frames[i] for i in np.linspace(0, len(frames) - 1, min(picks, len(frames))).astype(int)]
         dets = detect_people(pick, fps)
         heights = [float(np.ptp(p[0][:, 1])) for d in dets for p in d]
         heights = [v for v in heights if v > 0.04 * h]
@@ -69,6 +72,7 @@ def scan_flights(video_path: str | Path, on_progress=None) -> dict:
     step = max(1, round(src_fps / SCAN_FPS))
     fps = src_fps / step
     sample: list[np.ndarray] = []          # 선수 키를 재려고 앞부분 몇 장만 남긴다
+    spread: list[np.ndarray] = []          # 경기 전체에서 고르게 남긴 장면(선수 키를 다시 잴 때)
     stream = None
     times: list[float] = []
     size = None
@@ -91,6 +95,8 @@ def scan_flights(video_path: str | Path, on_progress=None) -> dict:
         sc = SCAN_SIDE / max(h, w)
         if sc < 1:
             frame = cv2.resize(frame, (int(w * sc), int(h * sc)), interpolation=cv2.INTER_AREA)
+        if len(times) % int(PERSON_EVERY * fps) == int(fps) and len(spread) < PERSON_SPREAD:
+            spread.append(frame)
         if stream is None:
             if len(times) % int(fps) == 1 and len(sample) < 6:
                 sample.append(frame)
@@ -108,6 +114,13 @@ def scan_flights(video_path: str | Path, on_progress=None) -> dict:
         raise ValueError("영상에서 프레임을 읽지 못했습니다. 다른 영상으로 시도해 주세요.")
     if stream is None:                     # 아주 짧은 영상
         return {"fps": fps, "duration": round(times[-1], 2), "size": size, "person_h": None, "flights": []}
+    if len(spread) >= 3:
+        # 영상 첫 몇 초에는 선수들이 카메라 바로 앞에 줄 서 있기도 해서(인사·몸풀기) 키가 몇 배로 재진다.
+        # 경기 전체에서 고르게 잰 키보다 훨씬 크면 그쪽으로 바꾼다(비슷하면 지금까지처럼 앞부분 값)
+        later = _person_height(spread, fps, picks=12)
+        log.info("선수 키: 앞부분 %.0f, 경기 전체 %.0f", person_h, later)
+        if person_h > PERSON_JUMP * later:
+            person_h = later
     H = size[1] * min(1.0, SCAN_SIDE / max(size))
     W = size[0] * min(1.0, SCAN_SIDE / max(size))
     # 무작위 탐색이라 한 번에 다 못 찾을 수 있어 두 번 찾아 합친다
