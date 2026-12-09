@@ -1168,3 +1168,32 @@ def test_warmup_cut_after_one_minute_when_people_counted():
     for r in rallies:
         r.pop("on_court")                  # 사람 수를 모르면 예전처럼 100초는 쉬어야 몸풀기로 본다
     assert not any(s.get("warmup") for s in match.score_rallies(rallies, "near"))
+
+
+def test_set_end_trims_most_fake_rally_before_court_change():
+    """코트 교대 직전 랠리가 세트의 마지막 득점이어야 한다: 그보다 먼저 21점이 되면 가장 가짜 같은 랠리
+    (끝 호루라기 없이 앞 랠리 끝나고 5초 만에 시작)부터 빼고, 진짜 랠리(호루라기 둘 다)는 남긴다."""
+    winners = ["near", "far"] * 18 + ["near", "near", "near"]          # 우리(near) 21 : 18, 마지막 득점에 세트 끝
+    sides = ["near"] + winners[:-1]
+    rallies = []
+    t = 0.0
+    for k, sd in enumerate(sides):
+        rallies.append({"id": k, "start": t, "end": t + 8, "serve_side": sd, "flights": 10, "sure": True,
+                        "heard": {"serve": True, "end": True}})
+        t += 25
+        if k == 10:                         # 득점 뒤 코트 옆 공 이동: 앞 랠리 끝나고 5초 만에 '서브'
+            rallies.append({"id": 99, "start": rallies[-1]["end"] + 5, "end": rallies[-1]["end"] + 11,
+                            "serve_side": "near", "flights": 8, "sure": True, "heard": {"serve": True, "end": False}})
+    brk = rallies[-1]["end"]
+    for k in range(5):                      # 2세트
+        rallies.append({"id": 200 + k, "start": brk + 120 + 25 * k, "end": brk + 128 + 25 * k, "serve_side": "far",
+                        "flights": 10, "sure": True, "heard": {"serve": True, "end": True}})
+    res = {"settings": {"our_side": "near", "set_no": None}, "rallies": rallies, "overrides": {},
+           "empty": [[brk + 5, brk + 100]]}
+    before = match.score_match(json.loads(json.dumps(res)))
+    assert any(s["after_end"] for s in before["score"] if s["set"] == 1)     # 가짜 때문에 교대 전에 세트가 끝남
+    assert match.trim_set_ends(res) == [99]
+    assert res["overrides"]["99"] == "skip" and res["rallies"][11]["set_trim"]
+    assert res["sets"][0]["final"] == [21, 18]
+    assert not any(s["after_end"] for s in res["score"] if s["set"] == 1)
+    assert match.trim_set_ends(res) == []                                   # 다시 해도 그대로

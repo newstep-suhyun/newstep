@@ -964,6 +964,88 @@ def sets_of(score: list[dict]) -> list[dict]:
 
 FIT_MAX_CHANGES = 12      # 실제 점수에 맞출 때 많아야 이만큼만 고친다(그보다 많이 틀리면 세트 나누기부터 틀린 것)
 
+FAKE_SOON = (3.0, 10.0)   # 앞 랠리가 끝나고 이 사이에 시작: 끝 호루라기·판정·서브 호루라기·서브까지 하기엔 이르다
+#                           (3초 안은 앞 랠리 끝을 늦게 잡은 것이라 따지지 않는다)
+TRIM_MAX_COST = 0.75      # 의심 점수가 이보다 낮은(가짜 같은) 랠리만 세트 끝 맞추기로 뺀다
+TRIM_MAX = 6              # 한 세트에서 많아야 이만큼만 뺀다
+
+
+def fake_cost(r: dict, prev_end: float | None) -> float:
+    """랠리를 '랠리 아님'으로 빼는 비용(낮을수록 가짜 같다, 보통 랠리는 0.8~1.4).
+    진짜 랠리는 서브 호루라기로 시작해 끝 호루라기로 끝나고(주심은 늘 분다), 앞 랠리 끝에서 서브까지
+    호루라기 두 번과 판정이 있어 몇 초는 걸린다. 짧기만 한 랠리는 서브 범실·에이스일 수 있어
+    끝 호루라기가 없을 때만 의심한다."""
+    heard = r.get("heard") or {}
+    c = 1.1
+    if not heard.get("serve") or r.get("no_whistle"):
+        c -= 0.5
+    if heard.get("end"):
+        c += 0.3
+    else:
+        c -= 0.3
+        if (r.get("end", 0) - r.get("start", 0)) < 5 or r.get("flights", 99) <= 5:
+            c -= 0.2
+    gap = r.get("start", 0) - prev_end if prev_end is not None else None
+    if gap is not None and FAKE_SOON[0] <= gap < FAKE_SOON[1]:
+        c -= 0.2 + 0.02 * (FAKE_SOON[1] - gap)    # 앞 랠리 끝에 가까울수록 더 의심
+    return round(c, 3)
+
+
+def _court_change_sets(score: list[dict], rallies: list[dict], empty) -> dict[int, tuple[int, bool]]:
+    """코트 교대(코트가 1분 넘게 빔)로 끝난 세트마다 (세트 끝 점수 뒤에 남은 랠리 수, 교대 직전 랠리 때 세트 끝 점수인지)."""
+    by = {r["id"]: r for r in rallies}
+    rows = [x for x in score if not x.get("warmup")]
+    out = {}
+    for k, row in enumerate(rows):
+        nxt = rows[k + 1] if k + 1 < len(rows) else None
+        if nxt is None or nxt.get("set") == row.get("set"):
+            continue
+        a, b = by.get(row["id"]), by.get(nxt["id"])
+        if not a or not b or "end" not in a or "start" not in b or not empty_between(empty, a["end"], b["start"]):
+            continue
+        extra = sum(1 for x in rows if x.get("set") == row.get("set") and x.get("after_end"))
+        out[row["set"]] = (extra, set_over(*row["after"], row["target"]))
+    return out
+
+
+def trim_set_ends(res: dict) -> list[int]:
+    """코트 교대 직전 랠리가 세트의 마지막 득점이어야 한다. 그보다 앞서 세트 끝 점수가 됐으면 가짜 랠리
+    (득점 뒤 코트 옆 공 이동·서브 준비 동작 등)가 섞인 것: 그 세트에서 가장 가짜 같은 랠리부터 하나씩 빼서
+    세트가 교대 직전에 딱 끝나면 멈춘다. 빼서 세트 끝 점수가 모자라게 되는 랠리는 다시 넣고 다음 것을 본다.
+    뺀 랠리 id들을 돌려준다(res["overrides"]에 'skip', 랠리에 set_trim 표시)."""
+    ov = res.setdefault("overrides", {})
+    by = {r["id"]: r for r in res["rallies"]}
+
+    def check():
+        sc = score_match(res)["score"]
+        return sc, _court_change_sets(sc, res["rallies"], res.get("empty"))
+
+    trimmed: list[int] = []
+    sc, sets = check()
+    for n in sorted(sets):
+        tried: set[int] = set()
+        done = 0
+        while sets.get(n, (0, True))[0] > 0 and done < TRIM_MAX:
+            rows = [x for x in sc if not x.get("warmup") and x.get("set") == n]
+            cand = sorted((fake_cost(by[x["id"]], by[rows[k - 1]["id"]].get("end") if k else None), x["id"])
+                          for k, x in enumerate(rows))
+            cand = [i for c, i in cand if c < TRIM_MAX_COST and i not in tried and str(i) not in ov]
+            if not cand:
+                break
+            rid = cand[0]
+            tried.add(rid)
+            ov[str(rid)] = "skip"
+            sc2, sets2 = check()
+            if n not in sets2 or not sets2[n][1]:      # 빼니 세트 끝 점수가 안 된다: 진짜 랠리였을 것
+                del ov[str(rid)]
+                continue
+            sc, sets = sc2, sets2
+            by[rid]["set_trim"] = True
+            trimmed.append(rid)
+            done += 1
+    score_match(res)
+    return trimmed
+
 
 def _serve_doubt(rallies: list[dict]) -> dict[int, float]:
     """랠리 id → 서브 쪽 판정이 틀렸을 법한 정도(0 확실 ~ 1 모름). 득점 팀을 바꾸는 비용으로 쓴다."""
@@ -1681,6 +1763,10 @@ def analyze_match(video_path: str | Path, out_dir: str | Path, settings: dict, o
         "flights_all": [[round(f["t0"], 2), round(f["t1"], 2), round(f["x0"], 4), round(f["y0"], 4),
                          round(f["area0"], 6)] for f in scan["flights"]],
     }
+    try:
+        trim_set_ends(result)                  # 코트 교대 전에 세트가 끝나 버리면 가장 가짜 같은 랠리부터 뺀다
+    except Exception:
+        log.exception("set end trim failed")
     (out_dir / "match.json").write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
     return result
 
