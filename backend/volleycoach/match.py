@@ -1008,6 +1008,30 @@ def _court_change_sets(score: list[dict], rallies: list[dict], empty) -> dict[in
     return out
 
 
+UNHEARD_MIN = 10     # 끝 호루라기를 들은 랠리가 이만큼 넘고
+UNHEARD_RATE = 0.9   # 그중 이만큼 넘게 서브 호루라기도 들었으면 이 영상은 호루라기가 잘 들린다
+
+
+def drop_unheard(res: dict) -> list[int]:
+    """호루라기가 잘 들리는 영상에서 서브 호루라기 없이 시작한 장면은 랠리가 아니다.
+
+    주심은 랠리마다 꼭 끝 호루라기 → 득점 판정 → 서브 호루라기를 분다. 함성에 묻혀 못 듣는 영상을 위해
+    '길고 공이 여러 번 오간' 장면은 서브 호루라기 없이도 랠리로 남겨 두는데(no_whistle), 서브 호루라기를
+    거의 다 듣는 영상이라면 그런 장면은 코트 옆 공 이동·부상 중단·작전 타임 중 공 놀이다."""
+    R = res.get("rallies") or []
+    ov = res.setdefault("overrides", {})
+    heard_end = [r for r in R if (r.get("heard") or {}).get("end")]
+    if len(heard_end) < UNHEARD_MIN or sum(1 for r in heard_end if r["heard"].get("serve")) < UNHEARD_RATE * len(heard_end):
+        return []
+    out = []
+    for r in R:
+        if r.get("no_whistle") and str(r["id"]) not in ov:
+            ov[str(r["id"])] = "skip"
+            r["unheard_skip"] = True
+            out.append(r["id"])
+    return out
+
+
 def trim_set_ends(res: dict) -> list[int]:
     """코트 교대 직전 랠리가 세트의 마지막 득점이어야 한다. 그보다 앞서 세트 끝 점수가 됐으면 가짜 랠리
     (득점 뒤 코트 옆 공 이동·서브 준비 동작 등)가 섞인 것: 그 세트에서 가장 가짜 같은 랠리부터 하나씩 빼서
@@ -1763,6 +1787,7 @@ def analyze_match(video_path: str | Path, out_dir: str | Path, settings: dict, o
         "flights_all": [[round(f["t0"], 2), round(f["t1"], 2), round(f["x0"], 4), round(f["y0"], 4),
                          round(f["area0"], 6)] for f in scan["flights"]],
     }
+    drop_unheard(result)                       # 호루라기가 잘 들리는 영상이면 서브 호루라기 없는 장면은 뺀다
     try:
         trim_set_ends(result)                  # 코트 교대 전에 세트가 끝나 버리면 가장 가짜 같은 랠리부터 뺀다
     except Exception:

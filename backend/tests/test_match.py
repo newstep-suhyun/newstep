@@ -1197,3 +1197,21 @@ def test_set_end_trims_most_fake_rally_before_court_change():
     assert res["sets"][0]["final"] == [21, 18]
     assert not any(s["after_end"] for s in res["score"] if s["set"] == 1)
     assert match.trim_set_ends(res) == []                                   # 다시 해도 그대로
+
+
+def test_drop_unheard_only_when_whistles_are_reliable():
+    def rally(i, serve=True, end=True, no_whistle=False):
+        r = {"id": i, "start": i * 30.0, "end": i * 30.0 + 10, "serve_side": "near", "sure": True, "flights": 12,
+             "heard": {"serve": serve, "end": end}}
+        if no_whistle:
+            r["no_whistle"] = True
+        return r
+    good = [rally(i) for i in range(12)] + [rally(20, serve=False, end=False, no_whistle=True)]
+    res = {"rallies": good, "overrides": {}}
+    assert match.drop_unheard(res) == [20]
+    assert res["overrides"]["20"] == "skip" and good[-1]["unheard_skip"]
+    assert match.drop_unheard(res) == []          # 두 번 해도 그대로
+    # 서브 호루라기를 자주 못 듣는 영상: 호루라기 없는 긴 랠리는 그대로 둔다
+    poor = [rally(i, serve=i % 3 != 0) for i in range(12)] + [rally(20, serve=False, end=False, no_whistle=True)]
+    res = {"rallies": poor, "overrides": {}}
+    assert match.drop_unheard(res) == [] and res["overrides"] == {}

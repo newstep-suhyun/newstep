@@ -39,6 +39,7 @@ def run_one(video: Path, sample: dict, cache: Path, rescan: bool, fit: bool, reu
     try:
         if reuse and first.exists():             # 점수 매기기만 다시(랠리 찾기·서브 쪽은 지난 실행 그대로)
             res = json.loads(first.read_text("utf-8"))
+            M.drop_unheard(res)                  # 예전에 저장한 결과에도 같은 뒤처리(이미 했으면 그대로)
             M.trim_set_ends(res)                 # 예전에 저장한 결과에도 세트 끝 맞추기(이미 했으면 그대로)
         else:
             res = M.analyze_match(video, out, dict(sample["settings"]), scan_cache=key)
