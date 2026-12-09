@@ -28,7 +28,6 @@ log = logging.getLogger(__name__)
 SCAN_FPS = 30.0          # 공을 찾을 때 쓰는 프레임 수(초당). 공은 빨라서 30은 돼야 포물선이 잡힌다
 SCAN_SIDE = 960          # 공을 찾을 때 줄이는 크기(긴 변). 더 줄이면 먼 코트의 공이 너무 작아진다
 RALLY_GAP = 4.0          # 공이 이보다 오래 안 보이면 랠리가 끝난 것으로 본다(초)
-SERVE_CYCLE = 8.0        # 서브 허락 호루라기끼리는 이만큼(초)은 떨어진다(서브 범실 점수도 10초쯤). 더 가까우면 뒤는 끝 호루라기
 PRE_ROLL = 2.5           # 모음 영상에서 서브 전 준비 동작을 보여 줄 시간(초)
 POST_ROLL = 1.5          # 랠리가 끝난 뒤 보여 줄 시간(초)
 TARGET = 21              # 9인제 한 세트 점수
@@ -167,18 +166,75 @@ def _serve_picker(flights: list[dict]):
     return pick
 
 
+WHISTLE_SIGMA = 0.4      # 호루라기 길이(로그)의 퍼짐: 서브·끝 호루라기 길이가 이만큼 흩어진다
+CYCLE_MIN = 12.0         # 서브 호루라기 → 서브 → 랠리 → 끝 호루라기 → 다음 서브 호루라기: 아무리 빨라도 이만큼(초)
+MISS_END = 0.4           # 끝 호루라기를 못 듣는 일은 흔하다(함성에 묻힘·짧게 붊): 서브 둘이 이어져도 조금만 벌점
+EXTRA_END = 1.5          # 서브 호루라기를 못 듣거나 끝 호루라기를 두 번 부는 일은 드물다
+OTHER_WHISTLE = 2.0      # 작전 타임·교체 등 다른 호루라기로 볼 때의 벌점
+LONG_SILENCE = 90.0      # 서브 허락 뒤 이만큼(초) 넘게 호루라기가 없으면 서브가 아니었을 가능성(작전 타임·교체 호루라기)
+
+
+def _whistle_cost(kind: str, dur: float, mu: dict[str, float]) -> float:
+    """호루라기 길이로 본 '서브(S)/끝(E)답지 않음' 벌점(0~2). 이 영상 주심의 서브·끝 호루라기 길이 가운데값 기준."""
+    x = np.log(max(dur, 0.02))
+    raw = {k: (x - m) ** 2 / (2 * WHISTLE_SIGMA ** 2) for k, m in mu.items()}
+    r = raw[kind] - min(raw.values())
+    return float(2.0 * (1 - np.exp(-r / 2)))      # 끝 호루라기도 길게 불 때가 있어 벌점은 2에서 멈춘다
+
+
+def _whistle_step(prev: str, cur: str, gap: float) -> float:
+    if prev == "S" and cur == "E":
+        return 0.0 if gap >= 2.0 else 2.0
+    if prev == "E" and cur == "S":                 # 상대가 어수선하면 끝나자마자 서브 허락도 한다(드묾)
+        return 0.0 if gap >= 4.0 else 1.5
+    if prev == "S" and cur == "S":
+        return MISS_END + (2.5 if gap < CYCLE_MIN else 0.0)
+    return EXTRA_END
+
+
 def fix_serve_whistles(whistles: list[dict]) -> list[dict]:
-    """서브 허락으로 들은 호루라기가 앞 서브 호루라기 뒤 SERVE_CYCLE초 안이면 길게 분 랠리 끝 호루라기다.
-    (한 점은 서브 호루라기 → 서브 → 랠리 → 끝 호루라기 → 쉬기라 서브 범실이어도 10초쯤 걸린다. 끝 호루라기를
-    서브로 들으면 득점 뒤 공 주고받기가 랠리 하나로 더 세어졌다.)"""
-    out, last = [], None
-    for w in sorted(whistles or [], key=lambda w: w["t"]):
-        if w["kind"] == "serve":
-            if last is not None and w["t"] - last < SERVE_CYCLE:
-                w = {**w, "kind": "end", "was": "serve"}
-            else:
-                last = w["t"]
-        out.append(w)
+    """주심은 한 점마다 언제나 '랠리 끝 호루라기 → (득점 판정) → 서브 허락 호루라기'를 분다. 그래서 둘은 번갈아 나온다.
+
+    길이만으로 가르면 길게 분 끝 호루라기를 서브로, 짧게 분 서브 호루라기를 끝으로 듣는다(득점 뒤 공 주고받기가
+    랠리로 세어지거나 진짜 랠리를 통째로 놓침). 길이(이 영상 주심 기준)와 순서·간격을 함께 보고 가장 그럴듯한
+    차례를 고른다(비터비). 끝 호루라기는 자주 못 들으니 서브가 이어지는 것은 조금만 벌점, 한 점이 CYCLE_MIN초보다
+    빨리 끝날 수는 없으니 그보다 가까운 서브 둘은 큰 벌점. 바뀐 호루라기에는 was(원래 종류)를 남긴다."""
+    W = sorted(whistles or [], key=lambda w: w["t"])
+    n = len(W)
+    if n == 0:
+        return []
+    dur = [w.get("dur") or (0.6 if w["kind"] == "serve" else 0.12) for w in W]
+    mu = {}
+    for kind, L, dflt in (("serve", "S", 0.55), ("end", "E", 0.13)):
+        d = [x for w, x in zip(W, dur) if w["kind"] == kind]
+        mu[L] = float(np.log(np.median(d) if len(d) >= 3 else dflt))
+    if mu["S"] - mu["E"] < 0.3:                    # 길이로 거의 안 갈리는 주심: 들은 그대로
+        return W
+    INF = 1e9
+    best = [{L: INF for L in "SE"} for _ in range(n)]
+    back: list[dict] = [{} for _ in range(n)]
+    for i in range(n):
+        for L in "SE":
+            e = _whistle_cost(L, dur[i], mu)
+            if L == "S" and i + 1 < n and W[i + 1]["t"] - W[i]["t"] > LONG_SILENCE:
+                e += 1.0
+            cands = [(e + OTHER_WHISTLE * i, None, None)] if i < 5 else []      # 앞 호루라기들은 다른 것
+            for j in range(max(0, i - 5), i):
+                for P in "SE":
+                    if best[j][P] < INF:
+                        cands.append((best[j][P] + _whistle_step(P, L, W[i]["t"] - W[j]["t"])
+                                      + OTHER_WHISTLE * (i - j - 1) + e, j, P))
+            c, j, P = min(cands, key=lambda x: x[0])
+            best[i][L], back[i][L] = c, (j, P)
+    _, i, L = min((best[i][L] + OTHER_WHISTLE * (n - 1 - i), i, L) for i in range(max(0, n - 5), n) for L in "SE")
+    lab = ["O"] * n
+    while i is not None:
+        lab[i] = L
+        i, L = back[i][L]
+    out = []
+    for w, L in zip(W, lab):
+        kind = {"S": "serve", "E": "end", "O": "other"}[L]
+        out.append(w if kind == w["kind"] else {**w, "kind": kind, "was": w["kind"]})
     return out
 
 
@@ -1417,8 +1473,8 @@ def mark_quiet(rallies: list[dict], whistles: list[dict]) -> dict:
             else:
                 r["quiet"] = True
                 out[str(r["id"])] = "skip"
-        if not r.get("quiet"):                 # '앞 랠리 바로 뒤'는 진짜 랠리 기준(경기 전 공 놀이에 이어 붙지 않게)
-            prev_end = r["end"]
+        if not r.get("quiet") and r["heard"]["serve"]:   # '앞 랠리 바로 뒤'는 서브 호루라기를 들은 랠리 기준
+            prev_end = r["end"]                # (경기 전·쉬는 동안 공 놀이끼리 이어 붙지 않게)
     return out
 
 

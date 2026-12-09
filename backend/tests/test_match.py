@@ -1053,6 +1053,31 @@ def test_end_whistle_heard_as_serve_within_cycle():
     assert [x["kind"] for x in out] == ["serve", "end", "serve", "end", "serve"] and out[1]["was"] == "serve"
 
 
+def test_whistles_alternate_end_then_serve():
+    """끝·서브 호루라기는 번갈아 나온다: 길게 분 끝 호루라기와 짧게 분 서브 호루라기가 서로 바뀌어 들린 경우."""
+    mk = lambda t, kind, dur: {"t": t, "kind": kind, "dur": dur}
+    base = [mk(20.0 * k, "serve", 0.55 + 0.05 * (k % 3)) for k in range(6)]      # 이 주심의 보통 서브(0.55~0.65초)
+    ends = [mk(20.0 * k + 12, "end", 0.12) for k in range(4)]                     # 보통 끝(0.12초)
+    swap = [mk(140.0, "serve", 0.29),     # 랠리 끝인데 서브로 들림
+            mk(156.5, "end", 0.34),       # 서버가 늦게 나와 짧게 분 서브 허락
+            mk(188.8, "end", 0.08),       # 랠리 끝
+            mk(197.9, "serve", 0.72),     # 다음 서브
+            mk(212.2, "serve", 0.32),     # 랠리 끝(서브로 들림): 다음 서브와 8초 차이
+            mk(220.5, "serve", 1.01)]
+    out = match.fix_serve_whistles(base + ends + swap)
+    kinds = {w["t"]: w["kind"] for w in out}
+    assert [kinds[t] for t in (140.0, 156.5, 188.8, 197.9, 212.2, 220.5)] == \
+        ["end", "serve", "end", "serve", "end", "serve"]
+    assert all(kinds[w["t"]] == "serve" for w in base) and all(kinds[w["t"]] == "end" for w in ends)
+    # 끝 호루라기를 못 들어 서브만 이어져도(20초 간격) 서브는 서브로 둔다
+    only = [mk(20.0 * k, "serve", 0.45 + 0.1 * (k % 2)) for k in range(8)] + [mk(200.0, "end", 0.1), mk(230, "end", 0.15),
+                                                                               mk(260, "end", 0.12)]
+    assert all(w["kind"] == "serve" for w in match.fix_serve_whistles(only) if w["t"] < 160)
+    # 끝 호루라기 3초 뒤 긴 호루라기, 그 뒤 2분 동안 호루라기 없음: 서브 허락이 아니라 작전 타임·교체 호루라기
+    pause = base + ends + [mk(112.0, "end", 0.13), mk(115.1, "serve", 0.9), mk(240.0, "serve", 0.53), mk(252.0, "end", 0.1)]
+    assert {w["t"]: w["kind"] for w in match.fix_serve_whistles(pause)}[115.1] == "other"
+
+
 def test_long_pause_with_full_court_is_not_warmup():
     full = [{"on_court": 11} for _ in range(10)]
     few = [{"on_court": 4} for _ in range(5)]

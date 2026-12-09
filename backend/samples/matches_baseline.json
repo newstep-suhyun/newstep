@@ -2,10 +2,9 @@
  "nov-2sets": {
   "auto": {
    "truth": 72,
-   "found": 69,
+   "found": 70,
    "missed": [
     1127.0,
-    1445.0,
     2499.1
    ],
    "skipped_real": [
@@ -17,16 +16,12 @@
     1164.16,
     1234.13,
     1328.56,
-    1427.56,
-    1499.96,
     1507.74
    ],
-   "side_ok": 69,
+   "side_ok": 70,
    "side_bad": [],
    "points": 12,
-   "point_bad": [
-    1088.5
-   ],
+   "point_bad": [],
    "complete": false,
    "flow_ok": null,
    "first_flow_bad": null,
@@ -36,8 +31,8 @@
      21
     ],
     [
-     19,
-     21
+     20,
+     22
     ]
    ],
    "sets_true": [
@@ -53,7 +48,7 @@
    "sets_ok": false,
    "set_rallies": [
     [
-     42,
+     41,
      36
     ],
     [
@@ -88,10 +83,9 @@
   },
   "fit": {
    "truth": 72,
-   "found": 69,
+   "found": 70,
    "missed": [
     1127.0,
-    1445.0,
     2499.1
    ],
    "skipped_real": [
@@ -102,16 +96,12 @@
     1079.61,
     1234.13,
     1328.56,
-    1427.56,
-    1499.96,
     1507.74
    ],
-   "side_ok": 69,
+   "side_ok": 70,
    "side_bad": [],
    "points": 12,
-   "point_bad": [
-    1088.5
-   ],
+   "point_bad": [],
    "complete": false,
    "flow_ok": null,
    "first_flow_bad": null,
@@ -138,11 +128,11 @@
    "sets_ok": true,
    "set_rallies": [
     [
-     41,
+     40,
      36
     ],
     [
-     43,
+     42,
      38
     ]
    ],
@@ -170,8 +160,8 @@
      ]
     }
    ],
-   "changed": 2
+   "changed": 4
   },
-  "seconds": 0.1
+  "seconds": 0.3
  }
 }
