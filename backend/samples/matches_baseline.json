@@ -1,8 +1,8 @@
 {
  "nov-2sets": {
   "auto": {
-   "truth": 75,
-   "found": 70,
+   "truth": 74,
+   "found": 69,
    "missed": [
     1127.0,
     2436.5,
@@ -11,21 +11,38 @@
     2634.0
    ],
    "skipped_real": [],
-   "extra": [],
+   "extra": [
+    1121.79,
+    1234.13,
+    1507.74,
+    2062.66,
+    2432.66,
+    2589.05,
+    2616.48,
+    2629.79,
+    2679.61,
+    2979.18,
+    2993.49,
+    3030.69
+   ],
    "not_rally_counted": [
     1234.13,
     1507.74,
     2062.66,
+    2679.61,
     2979.18,
     2993.49
    ],
-   "side_ok": 70,
+   "side_ok": 69,
    "side_bad": [],
-   "points": 13,
-   "point_bad": [],
-   "complete": false,
-   "flow_ok": null,
-   "first_flow_bad": null,
+   "points": 74,
+   "point_bad": [
+    1212.3,
+    2964.1
+   ],
+   "complete": true,
+   "flow_ok": 37,
+   "first_flow_bad": 1212.3,
    "sets_auto": [
     [
      17,
@@ -94,8 +111,8 @@
    ]
   },
   "fit": {
-   "truth": 75,
-   "found": 70,
+   "truth": 74,
+   "found": 69,
    "missed": [
     1127.0,
     2436.5,
@@ -104,20 +121,38 @@
     2634.0
    ],
    "skipped_real": [],
-   "extra": [],
+   "extra": [
+    1121.79,
+    1234.13,
+    1507.74,
+    2432.66,
+    2589.05,
+    2616.48,
+    2629.79,
+    2679.61,
+    2979.18,
+    2993.49,
+    3030.69
+   ],
    "not_rally_counted": [
     1234.13,
     1507.74,
+    2679.61,
     2979.18,
     2993.49
    ],
-   "side_ok": 70,
+   "side_ok": 69,
    "side_bad": [],
-   "points": 13,
-   "point_bad": [],
-   "complete": false,
-   "flow_ok": null,
-   "first_flow_bad": null,
+   "points": 74,
+   "point_bad": [
+    1212.3,
+    1485.0,
+    1575.34,
+    1840.7
+   ],
+   "complete": true,
+   "flow_ok": 31,
+   "first_flow_bad": 1212.3,
    "sets_auto": [
     [
      15,
@@ -186,6 +221,6 @@
    ],
    "changed": 4
   },
-  "seconds": 0.4
+  "seconds": 0.3
  }
 }
