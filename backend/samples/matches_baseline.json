@@ -1,10 +1,12 @@
 {
  "nov-2sets": {
   "auto": {
-   "truth": 72,
-   "found": 70,
+   "truth": 75,
+   "found": 71,
    "missed": [
     757.2,
+    1127.0,
+    1445.0,
     2499.1
    ],
    "skipped_real": [
@@ -16,12 +18,15 @@
     1079.61,
     1164.16,
     1328.56,
+    1427.56,
     1499.96
    ],
-   "side_ok": 70,
+   "side_ok": 71,
    "side_bad": [],
-   "points": 7,
-   "point_bad": [],
+   "points": 12,
+   "point_bad": [
+    1088.5
+   ],
    "complete": false,
    "flow_ok": null,
    "first_flow_bad": null,
@@ -82,10 +87,12 @@
    ]
   },
   "fit": {
-   "truth": 72,
-   "found": 70,
+   "truth": 75,
+   "found": 71,
    "missed": [
     757.2,
+    1127.0,
+    1445.0,
     2499.1
    ],
    "skipped_real": [
@@ -96,12 +103,15 @@
    "not_rally_counted": [
     1079.61,
     1328.56,
+    1427.56,
     1499.96
    ],
-   "side_ok": 70,
+   "side_ok": 71,
    "side_bad": [],
-   "points": 7,
-   "point_bad": [],
+   "points": 12,
+   "point_bad": [
+    1088.5
+   ],
    "complete": false,
    "flow_ok": null,
    "first_flow_bad": null,
