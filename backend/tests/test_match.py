@@ -1301,6 +1301,73 @@ def test_align_points_skips_fakes_and_sets():
     assert [s["final"] for s in res["sets"]] == want
 
 
+def test_align_points_fills_missed_points():
+    """앱이 못 찾은 랠리가 있어도: 그 득점을 앞뒤 랠리에 붙여 넣어 뒤 점수가 밀리지 않는다."""
+    seq = ["us", "them", "them", "us", "us", "us", "them", "us", "them", "them", "us", "us"] * 2
+    sides = ["near"] + ["near" if p == "us" else "far" for p in seq[:-1]]
+    rallies = _set_of(sides)
+    gone = {5, 6, 17}                              # 이 랠리들은 앱이 못 찾았다(서브 쪽이 바뀌는 곳 포함)
+    kept = [r for k, r in enumerate(rallies) if k not in gone]
+    res = {"settings": {"our_side": "near", "set_no": None}, "rallies": kept, "overrides": {}}
+    old_miss = match.ALIGN_MISS
+    try:
+        match.ALIGN_MISS = 0.5                     # 시험용: 랠리가 아주 적어서 못 찾은 득점으로 두기 쉽게
+        out = match.align_points(res, [seq])
+    finally:
+        match.ALIGN_MISS = old_miss
+    assert out["missing"] == len(gone)
+    res["overrides"] = out["overrides"]
+    res["settings"].update(set_starts=out["set_starts"], sets_total=1, points=[seq], missed=out["missed"])
+    match.score_match(res)
+    assert res["sets"][0]["final"] == [seq.count("us"), seq.count("them")]
+    want, us, them = {}, 0, 0                      # 랠리마다 정답 점수
+    for k, p in enumerate(seq):
+        us, them = us + (p == "us"), them + (p == "them")
+        want[k] = [us, them]
+    got = {r["id"]: r["after"] for r in res["score"]}
+    # 못 찾은 랠리 바로 앞은 어느 득점이 빠졌는지 영상만으로 가릴 수 없을 때가 있다. 그 뒤로는 점수가 밀리지 않는다
+    assert all(got[k] == want[k] for k in range(max(gone) + 1, len(seq)))
+    assert all(got[k] == want[k] for k in range(min(gone) - 1))
+
+
+def test_score_rallies_missed_points_change_server():
+    """못 찾은 득점 뒤 랠리의 서브 팀은 그 득점을 낸 팀."""
+    rallies = _set_of(["near", "near", "far"])
+    sc = match.score_rallies(rallies, "near", {"0": "us", "1": "them", "2": "them"},
+                             missed={"before": {"1": ["us", "them"]}, "after": {"2": ["us"]}})
+    assert [r["after"] for r in sc] == [[1, 0], [2, 2], [3, 3]]
+    assert sc[1]["server"] == "them" and sc[1]["missed_before"] == ["us", "them"] and sc[2]["missed_after"] == ["us"]
+
+
+def test_whistle_rallies_only_between_unseen_whistles():
+    """서브 → 끝 호루라기 사이에 랠리가 없을 때만 후보(공을 못 본 랠리)."""
+    rallies = [{"start": 10.0, "end": 18.0}]
+    ws = [{"t": 8.0, "kind": "serve"}, {"t": 18.5, "kind": "end"},
+          {"t": 40.0, "kind": "serve"}, {"t": 47.0, "kind": "end"},
+          {"t": 60.0, "kind": "serve"}, {"t": 100.0, "kind": "end"}]       # 너무 길면(작전 타임) 아님
+    out = match.whistle_rallies(rallies, ws)
+    assert [(r["start"], r["end"]) for r in out] == [(43.0, 47.0)] and out[0]["whistle_only"]
+
+
+def test_learn_sides_from_people_layout():
+    """서브 쪽에 따라 선수 배치가 다르면: 득점 순서로 안 서브 쪽으로 배워, 공으로 잘못 본 서브 쪽도 바로잡는다."""
+    rng = np.random.default_rng(0)
+    A, labels = [], {}
+    for k in range(40):
+        near = k % 3 != 0
+        big = [[0.6, 0.5, 0.1, 0.35]] if near else [[0.2, 0.6, 0.1, 0.3], [0.5, 0.6, 0.1, 0.3]]   # 배치가 다르다
+        frames = [big + [[float(rng.uniform(0, 0.9)), 0.3, 0.05, 0.1]] for _ in range(3)]
+        wrong = k % 5 == 0                         # 공으로 본 서브 쪽이 틀린 랠리
+        A.append({"id": k, "serve_side": ("far" if near else "near") if wrong else ("near" if near else "far"),
+                  "people": frames})
+        if k % 4:                                  # 득점 순서로 서브 쪽을 아는 랠리(나머지는 모름)
+            labels[k] = "near" if near else "far"
+    p = match.learn_sides(A, labels, {k: 0.5 for k in range(40)})
+    assert p is not None
+    assert all((p[k] > 0.5) == (k % 3 != 0) for k in range(40))
+    assert match.learn_sides([{k: v for k, v in a.items() if k != "people"} for a in A], labels, {}) is None
+
+
 def test_points_endpoint(tmp_path, monkeypatch):
     monkeypatch.setattr(server, "analyze_match", fake_analyze_match)
     monkeypatch.setattr(server, "match_rerender", fake_rerender)
@@ -1320,3 +1387,10 @@ def test_points_endpoint(tmp_path, monkeypatch):
                                               "overrides": b["overrides"]})
     assert r.status_code == 200
     assert wait_done(c, up)["match"]["settings"]["points"] == [["us", "us"]]
+    bad = c.post(f"/api/jobs/{up}/match", json={"settings": {"missed": {"before": {"x": ["us"]}}}, "overrides": {}})
+    assert bad.status_code == 400
+    r = c.post(f"/api/jobs/{up}/match", json={"settings": {"points": [["us", "us"]], "missed": {"before": {"0": ["us"]}},
+                                                           "second_serve": True}, "overrides": b["overrides"]})
+    assert r.status_code == 200
+    st = wait_done(c, up)["match"]["settings"]
+    assert st["missed"] == {"before": {"0": ["us"]}, "after": {}} and st["second_serve"] is True

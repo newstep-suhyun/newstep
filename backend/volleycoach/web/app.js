@@ -1901,7 +1901,7 @@ function planSets(act, nSets) {
   return [...chosen.map((i) => act[i + 1].id), ...(w0 ? [act[w0].id] : [])];
 }
 // fixedStarts: 득점 순서에 맞춘 결과면 세트 시작은 starts로만 정한다(서버 fixed_starts와 같음)
-function scoreRallies(rallies, ourSide, overrides = {}, target = 21, firstSet = null, starts = [], nSets = null, swap = true, fixedStarts = false) {
+function scoreRallies(rallies, ourSide, overrides = {}, target = 21, firstSet = null, starts = [], nSets = null, swap = true, fixedStarts = false, missed = null) {
   const flip = { near: "far", far: "near" };
   const act = rallies.filter((r) => overrides[String(r.id)] !== "skip");
   const autoSplit = !nSets;
@@ -1910,9 +1910,20 @@ function scoreRallies(rallies, ourSide, overrides = {}, target = 21, firstSet = 
   let n = n0, tgt = Number.isInteger(firstSet) ? setTarget(n) : target;
   let side = ourSide, swapped = false, us = 0, them = 0, over = false, fresh = true, seg0 = 0, endedAny = false;
   const out = [];
+  const missB = missed?.before || {}, missA = missed?.after || {};
+  const addMissed = (pts) => {                  // 앱이 못 찾은 득점(득점 순서에 맞춘 결과)을 점수에 넣는다
+    const got = (pts || []).filter((w) => w === "us" || w === "them");
+    for (const w of got) {
+      if (w === "us") us++; else them++;
+      if (tgt === 15 && !swapped && Math.max(us, them) >= SWITCH_AT) { side = flip[side]; swapped = true; }
+    }
+    return got;
+  };
   act.forEach((r, k) => {
+    const pre = over ? [] : addMissed(missB[String(r.id)]);
     const team = (sd) => (sd === side ? "us" : "them");
-    const server = fresh || !out.length ? team(r.serve_side) : (out[out.length - 1].winner || team(r.serve_side));
+    const server = pre.length ? pre[pre.length - 1]
+      : fresh || !out.length ? team(r.serve_side) : (out[out.length - 1].winner || team(r.serve_side));
     fresh = false;
     const nxt = act[k + 1];
     const gap = nxt ? (nxt.start != null && r.end != null ? nxt.start - r.end : 0) : null;
@@ -1951,6 +1962,9 @@ function scoreRallies(rallies, ourSide, overrides = {}, target = 21, firstSet = 
     if (!over && winner && deciding && !swapped && Math.max(us, them) >= SWITCH_AT) { side = flip[side]; swapped = true; }
     const row = { id: r.id, server, winner, auto, fixed: fixed === "us" || fixed === "them", before, after: [us, them],
       after_end: over, set: n, target: tgt };
+    if (pre.length) row.missed_before = pre;
+    const post = over ? [] : addMissed(missA[String(r.id)]);
+    if (post.length) { row.missed_after = post; row.after = [us, them]; }
     out.push(row);
     const ended = setOver(us, them, tgt);
     over = over || ended;
@@ -3005,16 +3019,17 @@ function renderMatch(id, body) {
       e.target.disabled = true;
       try {
         const { res, body: b } = await api(`api/jobs/${id}/points`, { method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ points: pts, settings: { ...settings, fit: null, points: null } }) });
+          body: JSON.stringify({ points: pts, settings: { ...settings, fit: null, points: null, missed: null } }) });
         if (!res.ok) return alert(b.error || b.detail || "득점 순서를 맞추지 못했어요.");
         overrides = b.overrides;
         settings.points = pts;
         settings.set_starts = b.set_starts;
+        settings.missed = b.missed && (Object.keys(b.missed.before || {}).length || Object.keys(b.missed.after || {}).length) ? b.missed : null;
         settings.sets_total = pts.length;
         settings.fit = null;
         const total = pts.reduce((a, x) => a + x.length, 0);
         pointsMsg = `✅ 득점 ${total}개를 랠리에 맞췄어요. 랠리가 아닌 장면 ${b.skipped}개는 뺐어요.`
-          + (b.missing ? ` ⚠️ 앱이 못 찾은 득점이 ${b.missing}개 있어요(그 뒤 점수가 조금 어긋날 수 있어요).` : "")
+          + (b.missing ? ` 앱이 영상에서 못 찾은 득점 ${b.missing}개는 그 자리에 점수만 넣었어요.` : "")
           + " 아래 '저장하기'를 눌러 주세요.";
         paint();
       } finally { e.target.disabled = false; }
@@ -3054,7 +3069,7 @@ function renderMatch(id, body) {
 
   const paint = () => {
     const n = names();
-    const score = scoreRallies(rallies, settings.our_side, overrides, setTarget(settings.set_no), settings.set_no, settings.set_starts, settings.sets_total, settings.swap_sets !== false, !!settings.points?.length);
+    const score = scoreRallies(rallies, settings.our_side, overrides, setTarget(settings.set_no), settings.set_no, settings.set_starts, settings.sets_total, settings.swap_sets !== false, !!settings.points?.length, settings.missed);
     const sets = setsOf(score), multi = sets.length > 1;
     cur.byId = Object.fromEntries(score.map((x) => [x.id, x]));
     const lastSet = sets[sets.length - 1] || { no: settings.set_no || 1, target: setTarget(settings.set_no) };
@@ -3186,7 +3201,10 @@ function renderMatch(id, body) {
             skip && r.unheard_skip ? el("div", { class: "muted small" }, "이 영상은 주심 호루라기가 잘 들리는데 이 장면은 서브 호루라기 없이 시작해서 랠리 아님으로 뺐어요(코트 옆 공 이동·경기 중단일 때가 많아요). 진짜 랠리면 '랠리 아님'을 한 번 더 눌러 주세요.") :
             skip && r.set_trim ? el("div", { class: "muted small" }, "코트 교대 전에 세트 끝 점수가 먼저 나와서, 이 세트에서 가장 랠리 같지 않은 장면(끝 호루라기 없음·앞 랠리 끝나고 너무 빨리 시작 등)부터 랠리 아님으로 뺐어요. 영상을 보고 진짜 랠리면 '랠리 아님'을 한 번 더 눌러 주세요.") :
             skip && r.between ? el("div", { class: "muted small" }, "앞 랠리가 끝난 뒤 공을 주고받는 장면으로 보여 랠리 아님으로 뺐어요. 영상을 보고 진짜 랠리면 '랠리 아님'을 한 번 더 눌러 주세요.") :
-            skip && r.quiet ? el("div", { class: "muted small" }, "서브 호루라기가 안 들려 랠리 아님으로 뺐어요(공 주고받기·심판 합의 중일 때가 많아요). 진짜 랠리면 '랠리 아님'을 한 번 더 눌러 주세요.") : null,
+            skip && r.quiet ? el("div", { class: "muted small" }, "서브 호루라기가 안 들려 랠리 아님으로 뺐어요(공 주고받기·심판 합의 중일 때가 많아요). 진짜 랠리면 '랠리 아님'을 한 번 더 눌러 주세요.") :
+            skip && r.whistle_only ? el("div", { class: "muted small" }, "서브·끝 호루라기는 들렸는데 공을 못 봐서 랠리 아님으로 뒀어요. 진짜 랠리면 '랠리 아님'을 한 번 더 누르거나, 득점 순서를 알려 주면 앱이 알아서 넣어요.") :
+            !skip && (s?.missed_before || s?.missed_after) ? el("div", { class: "muted small" },
+              `📋 앱이 영상에서 못 찾은 득점 ${(s.missed_before || []).length + (s.missed_after || []).length}개를 이 랠리 ${s.missed_before ? "앞" : "뒤"}에 넣었어요(득점 순서대로).`) : null,
             skip ? null : el("div", { class: "muted small" },
               `서브 ${s?.server === "us" ? n.us : n.them}`, s?.winner ? ` → ${s.after[0]}:${s.after[1]}` : " → 득점 팀 모름",
               s?.winner && !s.after_end && pointLabel(s.after, s.target) ? el("b", { class: "pt" }, ` ${pointLabel(s.after, s.target)}`) : null,

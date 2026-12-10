@@ -772,6 +772,24 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
         v = [list(x) for x in v if x]
         return v or None
 
+    def clean_missed(v) -> dict | None:
+        """득점 순서에 맞추다 앱이 못 찾은 득점: {"before"|"after": {랠리 id: ["us"|"them", ...]}}. 비었으면 None."""
+        if not v:
+            return None
+        if not isinstance(v, dict) or set(v) - {"before", "after"}:
+            raise HTTPException(400, "못 찾은 득점 정보가 올바르지 않습니다.")
+        out = {}
+        for k in ("before", "after"):
+            d = v.get(k) or {}
+            if not isinstance(d, dict) or len(d) > 200:
+                raise HTTPException(400, "못 찾은 득점 정보가 올바르지 않습니다.")
+            for rid, pts in d.items():
+                if not str(rid).isdigit() or not isinstance(pts, list) or not 0 < len(pts) <= 40 \
+                        or not all(p in ("us", "them") for p in pts):
+                    raise HTTPException(400, "못 찾은 득점 정보가 올바르지 않습니다.")
+            out[k] = {str(rid): list(pts) for rid, pts in d.items()}
+        return out if any(out.values()) else None
+
     def clean_finals(v) -> list:
         """세트별 실제 점수: [[우리, 상대] 또는 None, ...](최대 5세트, 0~60점)."""
         if not isinstance(v, list) or not 1 <= len(v) <= 5:
@@ -857,6 +875,12 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
             out["board_video"] = v or None
         if "points" in m:                               # 사용자가 적은 세트별 득점 순서(맞춘 뒤 세트 시작은 이것으로만 정한다)
             out["points"] = clean_points(m.get("points"))
+        if "missed" in m:
+            out["missed"] = clean_missed(m.get("missed"))
+        if "second_serve" in m:                         # 대회 규칙 '서브 실패하면 한 번 더'
+            if m["second_serve"] not in (None, True, False):
+                raise HTTPException(400, "서브 규칙 설정이 올바르지 않습니다.")
+            out["second_serve"] = bool(m["second_serve"])
         if "fit" in m:                                  # 실제 점수 맞추기: {finals: [[우리, 상대] | None], changed: {랠리 id: us/them/skip}}
             v = m.get("fit")
             out["fit"] = None
@@ -1408,6 +1432,7 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
             raise HTTPException(400, "득점을 한 개 이상 적어 주세요.")
         st = {**res["settings"], **clean_match_settings(settings)}
         st.pop("points", None)
+        st.pop("missed", None)
         return align_points({**res, "settings": st}, pts)
 
     @app.post("/api/jobs/{job_id}/rallies")

@@ -302,6 +302,52 @@ def find_rallies(flights: list[dict], gap: float = RALLY_GAP, whistles: list[dic
     return keep
 
 
+WHISTLE_PAIR = (2.5, 30.0)   # 서브 호루라기 뒤 이만큼(초) 사이에 끝 호루라기: 공을 못 봤어도 랠리였을 수 있다
+
+
+def whistle_rallies(rallies: list[dict], whistles: list[dict] | None) -> list[dict]:
+    """서브 호루라기 → 끝 호루라기가 이어 들렸는데 그 사이에 랠리가 없는 곳(공이 작거나 가려 못 본 랠리).
+    자동 점수에는 넣지 않고('랠리 아님'으로 둔다) 득점 순서를 맞출 때 쓸 수 있게 후보로만 남긴다."""
+    ws = sorted(whistles or [], key=lambda w: w["t"])
+    out = []
+    for a, b in zip(ws, ws[1:]):
+        if a["kind"] != "serve" or b["kind"] != "end" or not WHISTLE_PAIR[0] <= b["t"] - a["t"] <= WHISTLE_PAIR[1]:
+            continue
+        if any(r["start"] < b["t"] + 0.5 and r["end"] > a["t"] - 0.5 for r in rallies):
+            continue
+        out.append({"start": round(min(a["t"] + 3.0, b["t"] - 0.5), 2), "end": round(b["t"], 2),
+                    "serve": {"x0": None, "y0": None}, "serve_side": "near", "sure": False, "flights": 0,
+                    "seen": 0.0, "heard": {"serve": True, "end": True}, "whistle_only": True})
+    return out
+
+
+def add_whistle_rallies(result: dict, rallies: list[dict], whistles, video_path=None, out_dir=None) -> None:
+    """자동 점수를 다 센 뒤, 공을 못 본 호루라기 쌍을 '랠리 아님'으로 결과에 끼워 둔다(자동 점수는 그대로)."""
+    extra = whistle_rallies(rallies, whistles)
+    if not extra:
+        return
+    if video_path is not None:
+        try:
+            people_boxes(video_path, extra)
+        except Exception:
+            log.exception("people boxes failed")
+    nid = max([r["id"] + 1 for r in result["rallies"]] + [0])
+    for r in extra:
+        row = {k: r[k] for k in ("start", "end", "serve_side", "sure", "flights", "heard")} | \
+              {"id": nid, "serve_x": None, "serve_y": None, "whistle_only": True} | \
+              ({"people": r["people"]} if r.get("people") else {})
+        result["overrides"][str(nid)] = "skip"
+        result["rallies"].append(row)
+        if video_path is not None and out_dir is not None:
+            try:
+                thumb_at(video_path, row, out_dir)
+            except Exception:
+                log.exception("thumb failed")
+        nid += 1
+    result["rallies"].sort(key=lambda r: r["start"])
+    result["next_id"] = nid
+
+
 def serve_sides(rallies: list[dict]) -> None:
     """랠리마다 서브한 쪽(near: 카메라 가까운 쪽, far: 먼 쪽)과 확신도를 붙인다.
 
@@ -541,6 +587,36 @@ def crowd_counts(video_path: str | Path, rallies: list[dict], whistles: list[dic
     finally:
         cap.release()
     return out
+
+
+PEOPLE_TIMES = (-2.0, -1.2, -0.5)   # 서브(첫 공) 이만큼(초) 전 장면들의 사람 위치를 랠리마다 남긴다(득점 순서 맞추기에 씀)
+
+
+def people_boxes(video_path: str | Path, rallies: list[dict]) -> None:
+    """랠리마다 서브 직전 화면 속 사람 상자들(화면 비율 x, y, 폭, 높이)을 r["people"]에 남긴다.
+    서브하는 팀에 따라 선수 배치(리시브 대형 / 네트 앞 블로킹 준비, 서버 위치)가 달라서,
+    사용자가 득점 순서를 알려 주면 이 영상에서 어느 배치가 어느 쪽 서브인지 배워 서브 쪽을 다시 본다."""
+    from .wide import _detector, find_boxes
+
+    det = _detector(0.3)
+    cap = cv2.VideoCapture(str(video_path))
+    try:
+        for r in rallies:
+            frames = []
+            for dt in PEOPLE_TIMES:
+                t = r["start"] + dt
+                if t < 0:
+                    continue
+                cap.set(cv2.CAP_PROP_POS_MSEC, t * 1000)
+                ok, img = cap.read()
+                if not ok:
+                    continue
+                h, w = img.shape[:2]
+                frames.append([[round(x / w, 3), round(y / h, 3), round(bw / w, 3), round(bh / h, 3)]
+                               for x, y, bw, bh, _ in find_boxes(det, img)])
+            r["people"] = frames
+    finally:
+        cap.release()
 
 
 def crowd_sides(rallies: list[dict], crowd: list) -> bool:
@@ -911,7 +987,7 @@ def plan_sets(act: list[dict], n_sets: int, empty=None) -> set[int]:
 
 def score_rallies(rallies: list[dict], our_side: str, overrides: dict | None = None, target: int = TARGET,
                   first_set: int | None = None, starts=None, n_sets: int | None = None, swap: bool = True,
-                  empty=None, fixed_starts: bool = False) -> list[dict]:
+                  empty=None, fixed_starts: bool = False, missed=None) -> list[dict]:
     """랠리별 서브 팀·득점 팀·점수·세트. overrides: {랠리 id(문자열): "us" | "them" | "skip"}.
 
     서브 팀: 세트 첫 랠리는 영상에서 본 쪽, 그 뒤로는 직전 랠리를 이긴 팀(규칙).
@@ -923,7 +999,9 @@ def score_rallies(rallies: list[dict], our_side: str, overrides: dict | None = N
     세트마다 코트를 바꾼다(우리 코트가 반대쪽, swap=False면 그대로). 마지막 세트(15점)는 8점에서 한 번 더 바꾼다.
     our_side·target은 영상 첫 세트 기준. first_set: 영상 첫 세트 번호(모르면 None → 1세트부터 센다).
     empty: 코트가 빈 구간들(court_breaks). 1분 넘게 비었으면 점수와 상관없이 세트 사이(코트 교대)로 본다.
-    fixed_starts: 세트 시작을 starts로만 정한다(득점 순서에 맞춘 결과: 쉬는 시간으로 따로 나누지 않는다)."""
+    fixed_starts: 세트 시작을 starts로만 정한다(득점 순서에 맞춘 결과: 쉬는 시간으로 따로 나누지 않는다).
+    missed: 앱이 영상에서 못 찾은 득점(득점 순서에 맞춘 결과). {"before": {랠리 id: [득점 팀...]}, "after": {...}}
+    이 랠리 바로 앞/뒤에 그 득점들이 있었던 것으로 점수에 넣는다(뒤 점수가 1점씩 밀리지 않게)."""
     overrides = {str(k): v for k, v in (overrides or {}).items()}
     starts = {int(x) for x in (starts or [])}
     act = [r for r in rallies if overrides.get(str(r["id"])) != "skip"]
@@ -936,9 +1014,25 @@ def score_rallies(rallies: list[dict], our_side: str, overrides: dict | None = N
     tgt = target if not isinstance(first_set, int) else target_of(n)
     side, swapped = our_side, False
     out, us, them, over, fresh, seg0, ended_any = [], 0, 0, False, True, 0, False
+    miss_b = {str(k): v for k, v in ((missed or {}).get("before") or {}).items()}
+    miss_a = {str(k): v for k, v in ((missed or {}).get("after") or {}).items()}
+
+    def add_missed(pts):                       # 못 찾은 득점을 점수에 넣는다(마지막 세트 8점 코트 교대 포함)
+        nonlocal us, them, side, swapped
+        for w in pts:
+            if w == "us":
+                us += 1
+            elif w == "them":
+                them += 1
+            if tgt == 15 and not swapped and max(us, them) >= SWITCH_AT:
+                side, swapped = flip[side], True
+        return [w for w in pts if w in ("us", "them")]
+
     for k, r in enumerate(act):
+        pre = add_missed(miss_b.get(str(r["id"])) or []) if not over else []
         team = lambda s, side=side: "us" if s == side else "them"
-        server = team(r["serve_side"]) if fresh or not out else (out[-1]["winner"] or team(r["serve_side"]))
+        server = pre[-1] if pre else \
+            team(r["serve_side"]) if fresh or not out else (out[-1]["winner"] or team(r["serve_side"]))
         fresh = False
         nxt = act[k + 1] if k + 1 < len(act) else None
         gap = (nxt["start"] - r["end"] if "start" in nxt and "end" in r else 0.0) if nxt else None
@@ -995,6 +1089,12 @@ def score_rallies(rallies: list[dict], our_side: str, overrides: dict | None = N
         row = {"id": r["id"], "server": server, "winner": winner, "auto": auto, "fixed": fixed in ("us", "them"),
                "before": list(before), "after": [us, them], "after_end": over, "set": n, "target": tgt,
                "court": court}                 # 이 랠리 때 우리 코트(near/far)
+        if pre:
+            row["missed_before"] = pre
+        post = add_missed(miss_a.get(str(r["id"])) or []) if not over else []
+        if post:
+            row["missed_after"] = post
+            row["after"] = [us, them]
         out.append(row)
         ended = set_over(us, them, tgt)
         over = over or ended
@@ -1183,7 +1283,8 @@ def fit_finals(res: dict, finals: list, overrides: dict | None = None) -> dict:
 
     def run(ov):
         sc = score_rallies(rallies, st["our_side"], ov, set_target(st), st.get("set_no"), st.get("set_starts"), n_sets,
-                           swap=swap, empty=res.get("empty"), fixed_starts=bool(st.get("points")))
+                           swap=swap, empty=res.get("empty"), fixed_starts=bool(st.get("points")),
+                                 missed=st.get("missed"))
         sets = sets_of(sc)
         err = 0
         for k, w in enumerate(want):
@@ -1238,6 +1339,55 @@ def fit_finals(res: dict, finals: list, overrides: dict | None = None) -> dict:
 
 ALIGN_MISS = 3.0         # 득점 순서 맞추기: 앱이 못 찾은 랠리로 두는 벌점(랠리 하나를 빼는 것보다 드물다)
 ALIGN_SIDE = 1.0         # 순서로 본 서브 쪽과 앱이 본 서브 쪽이 다를 때 벌점(앱이 확신할수록 크다)
+RESERVE_LEN = 8.0        # '서브 실패하면 한 번 더' 규칙: 이보다 짧은 랠리 뒤
+RESERVE_GAP = 25.0       # 이만큼(초) 안에 같은 쪽이 다시 서브하면 실패한 첫 서브일 수 있다
+LEARN_GRID = 6           # 선수 배치: 화면을 이만큼 칸으로 나눠 사람 수를 센다(키 작음/보통/큼 따로)
+LEARN_LAM = 10.0         # 배치로 서브 쪽 배우기: 너무 맞추지 않게 누르는 정도
+LEARN_BALL = 3.0         # 배울 때 공으로 본 서브 쪽의 무게
+LEARN_MIN = 20           # 서브 쪽을 아는 짝지은 랠리가 이만큼은 돼야 배운다
+
+
+def people_feature(frames) -> np.ndarray:
+    """서브 직전 사람 상자들 → 칸별 사람 수(키 작음/보통/큼 × 세로 × 가로), 장면들 평균."""
+    G = LEARN_GRID
+    vs = []
+    for fr in frames or []:
+        v = np.zeros((3, G, G))
+        for x, y, w, h in fr:
+            cx = min(G - 1, max(0, int((x + w / 2) * G)))
+            fy = min(G - 1, max(0, int((y + h) * G)))
+            v[0 if h < 0.15 else 1 if h < 0.25 else 2, fy, cx] += 1
+        vs.append(v.ravel())
+    return np.mean(vs, 0) if vs else np.zeros(3 * G * G)
+
+
+def _logistic(X: np.ndarray, y: np.ndarray, lam: float) -> np.ndarray:
+    Z = np.c_[X, np.ones(len(X))]
+    w = np.zeros(Z.shape[1])
+    for _ in range(50):
+        p = 1 / (1 + np.exp(-np.clip(Z @ w, -30, 30)))
+        g = Z.T @ (p - y) + lam * w
+        H = (Z.T * (p * (1 - p))) @ Z + lam * np.eye(len(w))
+        w -= np.linalg.solve(H, g)
+    return w
+
+
+def learn_sides(A: list[dict], labels: dict[int, str], doubt: dict) -> list[float] | None:
+    """짝지은 랠리들의 서브 쪽(득점 순서로 안 것)으로 이 영상의 '선수 배치 → 서브 쪽'을 배워
+    모든 랠리의 '가까운 쪽 서브일 확률'을 낸다. 배치를 남기지 않은 옛 결과거나 짝이 적으면 None."""
+    if len(labels) < LEARN_MIN or sum(1 for a in A if a.get("people")) < 0.7 * len(A):
+        return None
+    X = np.array([people_feature(a.get("people")) for a in A])
+    X = (X - X.mean(0)) / (X.std(0) + 1e-6)
+    ball = np.array([(1 if a.get("serve_side") == "near" else -1) * (1 - doubt.get(a["id"], 0.5)) for a in A])
+    F = np.c_[X, ball * LEARN_BALL]
+    idx = [k for k in range(len(A)) if k in labels]
+    y = np.array([labels[k] == "near" for k in idx], float)
+    if y.min() == y.max():
+        return None
+    w = _logistic(F[idx], y, LEARN_LAM)
+    z = np.c_[F, np.ones(len(A))] @ w
+    return list(1 / (1 + np.exp(-np.clip(z, -30, 30))))
 
 
 def align_points(res: dict, points: list) -> dict:
@@ -1267,9 +1417,14 @@ def align_points(res: dict, points: list) -> dict:
     doubt = _serve_doubt(A)
     n, m = len(A), len(T)
 
-    def match_cost(a, t):
+    pnear: list[float] | None = None          # 선수 배치로 배운 '가까운 쪽 서브일 확률'(두 번째 맞추기부터)
+
+    def match_cost(k, t):
         if t[1] is None:
             return 0.0
+        if pnear is not None:
+            return 2 * ALIGN_SIDE * (1 - pnear[k] if t[1] == "near" else pnear[k])
+        a = A[k]
         return 0.0 if a.get("serve_side") == t[1] else (1 - doubt.get(a["id"], 0.5)) * ALIGN_SIDE
 
     def skip_cost(a):
@@ -1287,40 +1442,84 @@ def align_points(res: dict, points: list) -> dict:
             c += 0.3
         return max(c, 0.1)
 
-    INF = float("inf")
-    D = np.full((n + 1, m + 1), INF)
-    B = np.zeros((n + 1, m + 1), np.int8)
-    D[0, 0] = 0.0
     sc_skip = [skip_cost(a) for a in A]
-    for i in range(n + 1):
-        for j in range(m + 1):
-            d = D[i, j]
-            if d == INF:
-                continue
-            if i < n and j < m and d + match_cost(A[i], T[j]) < D[i + 1, j + 1]:
-                D[i + 1, j + 1], B[i + 1, j + 1] = d + match_cost(A[i], T[j]), 0
-            if i < n and d + sc_skip[i] < D[i + 1, j]:
-                D[i + 1, j], B[i + 1, j] = d + sc_skip[i], 1
-            if j < m and d + ALIGN_MISS < D[i, j + 1]:
-                D[i, j + 1], B[i, j + 1] = d + ALIGN_MISS, 2
+    if st.get("second_serve"):                    # 대회 규칙 '서브 실패하면 한 번 더': 같은 쪽이 곧 다시 서브한 짧은 랠리는
+        for k in range(n - 1):                 # 실패한 첫 서브(점수 없음)일 수 있다
+            a, b = A[k], A[k + 1]
+            if b.get("serve_side") == a.get("serve_side") and a.get("end", 0) - a.get("start", 0) < RESERVE_LEN \
+                    and b.get("start", 0) - a.get("end", 0) < RESERVE_GAP:
+                sc_skip[k] = max(0.1, sc_skip[k] * 0.5)
+    INF = float("inf")
+
+    def solve():
+        D = np.full((n + 1, m + 1), INF)
+        B = np.zeros((n + 1, m + 1), np.int8)
+        D[0, 0] = 0.0
+        for i in range(n + 1):
+            for j in range(m + 1):
+                d = D[i, j]
+                if d == INF:
+                    continue
+                if i < n and j < m:
+                    c = d + match_cost(i, T[j])
+                    if c < D[i + 1, j + 1]:
+                        D[i + 1, j + 1], B[i + 1, j + 1] = c, 0
+                if i < n and d + sc_skip[i] < D[i + 1, j]:
+                    D[i + 1, j], B[i + 1, j] = d + sc_skip[i], 1
+                if j < m and d + ALIGN_MISS < D[i, j + 1]:
+                    D[i, j + 1], B[i, j + 1] = d + ALIGN_MISS, 2
+        return B
+
+    B = solve()
+    # 짝지은 랠리의 서브 쪽(득점 순서로 안 것)으로 이 영상의 선수 배치를 배워 한 번 더 맞춘다
+    labels, i, j = {}, n, m
+    while i > 0 or j > 0:
+        b = B[i, j]
+        if b == 0 and T[j - 1][1] is not None:
+            labels[i - 1] = T[j - 1][1]
+        i, j = (i - 1, j - 1) if b == 0 else (i - 1, j) if b == 1 else (i, j - 1)
+    pnear = learn_sides(A, labels, doubt)
+    if pnear is not None:
+        B = solve()
     i, j = n, m
     ov: dict[str, str] = {}
-    starts, missing = [], 0
+    path = []                                  # 앞에서부터: ("m", 랠리 id, 세트) 짝 / ("x", 득점 팀, 세트) 못 찾은 득점
     while i > 0 or j > 0:
         b = B[i, j]
         if b == 0:
             ov[str(A[i - 1]["id"])] = T[j - 1][2]
-            if j - 1 > 0 and T[j - 1][0] != T[j - 2][0]:
-                starts.append(A[i - 1]["id"])
+            path.append(("m", str(A[i - 1]["id"]), T[j - 1][0]))
             i, j = i - 1, j - 1
         elif b == 1:
             ov[str(A[i - 1]["id"])] = "skip"
             i -= 1
         else:
-            missing += 1
+            path.append(("x", T[j - 1][2], T[j - 1][0]))
             j -= 1
+    path.reverse()
+    starts, before, after = [], {}, {}
+    prev, pend = None, []                      # 앞서 짝지은 랠리(id, 세트), 아직 붙일 랠리가 없는 못 찾은 득점
+    for kind, v, si in path:
+        if kind == "x":
+            pend.append((si, v))
+            continue
+        if prev is not None and prev[1] != si:
+            starts.append(int(v))
+            left = [p for s_, p in pend if s_ == prev[1]]   # 앞 세트 끝의 못 찾은 득점: 앞 세트 마지막 랠리 뒤
+            if left:
+                after.setdefault(prev[0], []).extend(left)
+        here = [p for s_, p in pend if s_ == si]
+        if here:
+            before[v] = here
+        pend, prev = [], (v, si)
+    if prev is not None:
+        left = [p for s_, p in pend if s_ == prev[1]]
+        if left:
+            after.setdefault(prev[0], []).extend(left)
+    missing = sum(1 for x in path if x[0] == "x")
     return {"overrides": ov, "set_starts": sorted(starts), "missing": missing,
-            "skipped": sum(1 for v in ov.values() if v == "skip")}
+            "skipped": sum(1 for v in ov.values() if v == "skip"),
+            "missed": {"before": before, "after": after}}
 
 
 def score_match(res: dict) -> dict:
@@ -1329,7 +1528,8 @@ def score_match(res: dict) -> dict:
     res["target"] = set_target(st)
     res["score"] = score_rallies(res["rallies"], st["our_side"], res.get("overrides"), res["target"], st.get("set_no"),
                                  st.get("set_starts"), st.get("sets_total"), swap=st.get("swap_sets") is not False,
-                                 empty=res.get("empty"), fixed_starts=bool(st.get("points")))
+                                 empty=res.get("empty"), fixed_starts=bool(st.get("points")),
+                                 missed=st.get("missed"))
     res["sets"] = sets_of(res["score"])
     res["final"] = res["sets"][-1]["final"] if res["sets"] else [0, 0]
     return res
@@ -1853,6 +2053,11 @@ def analyze_match(video_path: str | Path, out_dir: str | Path, settings: dict, o
             crowd_sides(rallies, crowd_counts(video_path, rallies, whistles))
         except Exception:
             log.exception("crowd sides failed")
+    progress("서브 직전 선수 배치 저장 중", 0.715)
+    try:
+        people_boxes(video_path, rallies)
+    except Exception:
+        log.exception("people boxes failed")
     referee = None
     if whistles:
         progress("주심 팔 신호로 서브 팀 확인 중", 0.72)
@@ -1925,6 +2130,7 @@ def analyze_match(video_path: str | Path, out_dir: str | Path, settings: dict, o
         "settings": {"us": settings.get("us") or "우리팀", "them": settings.get("them") or "상대팀",
                      "our_side": settings.get("our_side") or "near", "set_no": settings.get("set_no"),
                      "sets_total": settings.get("sets_total")} | ({"court": court} if court else {})
+                    | ({"second_serve": True} if settings.get("second_serve") else {})
                     | ({"board": settings["board"], "board_sides": settings.get("board_sides")} if settings.get("board") else {})
                     | ({"court2": court2} if court2 else {}),
         "board": board,
@@ -1948,6 +2154,7 @@ def analyze_match(video_path: str | Path, out_dir: str | Path, settings: dict, o
                     | {k: r[k] for k in ("receive_far", "on_court_far") if r.get(k) is not None}
                     | {k: r[k] for k in ("board", "by_board", "board_disagree") if k in r}
                     | ({"no_game": r["no_game"]} if r.get("no_game") is not None else {})
+                    | ({"people": r["people"]} if r.get("people") else {})
                     for r in rallies],
         "overrides": quiet,
         "target": set_target(settings),
@@ -1960,6 +2167,7 @@ def analyze_match(video_path: str | Path, out_dir: str | Path, settings: dict, o
         trim_set_ends(result)                  # 코트 교대 전에 세트가 끝나 버리면 가장 가짜 같은 랠리부터 뺀다
     except Exception:
         log.exception("set end trim failed")
+    add_whistle_rallies(result, rallies, whistles, video_path, out_dir)
     (out_dir / "match.json").write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
     return result
 
