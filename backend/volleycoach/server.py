@@ -33,6 +33,7 @@ from .knowledge import REASONS, Knowledge, catalog
 from .labels import Labels, as_sample
 from .labels import errors as label_errors
 from .match import (
+    align_points,
     analyze_match,
     fit_finals,
     score_match,
@@ -760,6 +761,17 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
                    target=(number.lstrip("0") or "0") if number else None, past=past)
         return {"upload_id": job_id, "chunk_size": 4 * 1024 * 1024}   # Firebase Hosting 경유 시 요청당 60초 제한 → 작은 조각
 
+    def clean_points(v) -> list | None:
+        """세트별 득점 순서: [["us"|"them", ...], ...](최대 5세트, 세트마다 80점까지). 비었으면 None."""
+        if not v:
+            return None
+        if not isinstance(v, list) or len(v) > 5 or not all(isinstance(x, list) and len(x) <= 80 for x in v):
+            raise HTTPException(400, "득점 순서가 올바르지 않습니다.")
+        if not all(p in ("us", "them") for x in v for p in x):
+            raise HTTPException(400, "득점 순서에는 우리(us)·상대(them)만 적을 수 있어요.")
+        v = [list(x) for x in v if x]
+        return v or None
+
     def clean_finals(v) -> list:
         """세트별 실제 점수: [[우리, 상대] 또는 None, ...](최대 5세트, 0~60점)."""
         if not isinstance(v, list) or not 1 <= len(v) <= 5:
@@ -843,6 +855,8 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
                 if not bst or bst.get("kind") != "board" or bst.get("state") not in ("ready", "used"):
                     raise HTTPException(400, "점수판 영상을 찾을 수 없어요. 다시 올려 주세요.")
             out["board_video"] = v or None
+        if "points" in m:                               # 사용자가 적은 세트별 득점 순서(맞춘 뒤 세트 시작은 이것으로만 정한다)
+            out["points"] = clean_points(m.get("points"))
         if "fit" in m:                                  # 실제 점수 맞추기: {finals: [[우리, 상대] | None], changed: {랠리 id: us/them/skip}}
             v = m.get("fit")
             out["fit"] = None
@@ -1380,6 +1394,21 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
             raise HTTPException(404, MATCH_GONE)
         res = {**res, "settings": {**res["settings"], **clean_match_settings(settings)}}
         return fit_finals(res, clean_finals(finals), clean_overrides(overrides))
+
+    @app.post("/api/jobs/{job_id}/points")
+    def match_points(request: Request, job_id: str, points: list = Body(...), settings: dict = Body({})):
+        """세트별 득점 순서에 맞게 랠리마다 득점 팀·랠리 아님·세트 시작을 정해 돌려준다(저장하지 않음)."""
+        gate.check(request)
+        check_id(job_id)
+        res = jobs.load_match(job_id)
+        if res is None:
+            raise HTTPException(404, MATCH_GONE)
+        pts = clean_points(points)
+        if not pts:
+            raise HTTPException(400, "득점을 한 개 이상 적어 주세요.")
+        st = {**res["settings"], **clean_match_settings(settings)}
+        st.pop("points", None)
+        return align_points({**res, "settings": st}, pts)
 
     @app.post("/api/jobs/{job_id}/rallies")
     def match_rallies(request: Request, job_id: str, op: str = Body(...), rally: int = Body(...),

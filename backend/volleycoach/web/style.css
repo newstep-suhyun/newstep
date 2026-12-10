@@ -394,6 +394,10 @@ dialog.rally-player .diag { margin: .3rem .9rem 0; color: #b8c0d0; word-break: b
 .fit-box summary { cursor: pointer; font-weight: 600; }
 .fit-row { display: flex; align-items: center; gap: .4rem; margin: .35rem 0; flex-wrap: wrap; }
 .fit-row > span:first-child { min-width: 3.2em; font-weight: 600; }
+.point-seq { display: flex; flex-wrap: wrap; gap: 2px; }
+.point-seq .pt { font-style: normal; font-size: .72rem; width: 1.35em; height: 1.35em; line-height: 1.35em; text-align: center; border-radius: 4px; }
+.point-seq .pt.us { background: var(--accent, #2f7d32); color: #fff; }
+.point-seq .pt.them { background: #ddd; color: #333; }
 .score-in { width: 3.6em; padding: .35rem; font-size: 1rem; text-align: center; border: 1px solid #ccc; border-radius: 8px; }
 .review-box { margin: .6rem 0; text-align: center; }
 .review-head { margin: .2rem 0; }

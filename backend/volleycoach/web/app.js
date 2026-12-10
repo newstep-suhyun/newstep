@@ -1900,11 +1900,12 @@ function planSets(act, nSets) {
   }
   return [...chosen.map((i) => act[i + 1].id), ...(w0 ? [act[w0].id] : [])];
 }
-function scoreRallies(rallies, ourSide, overrides = {}, target = 21, firstSet = null, starts = [], nSets = null, swap = true) {
+// fixedStarts: 득점 순서에 맞춘 결과면 세트 시작은 starts로만 정한다(서버 fixed_starts와 같음)
+function scoreRallies(rallies, ourSide, overrides = {}, target = 21, firstSet = null, starts = [], nSets = null, swap = true, fixedStarts = false) {
   const flip = { near: "far", far: "near" };
   const act = rallies.filter((r) => overrides[String(r.id)] !== "skip");
   const autoSplit = !nSets;
-  const startSet = new Set([...(starts || []).map(Number), ...(nSets ? planSets(act, nSets) : [])]);
+  const startSet = new Set([...(starts || []).map(Number), ...(nSets && !fixedStarts ? planSets(act, nSets) : [])]);
   const n0 = Number.isInteger(firstSet) ? firstSet : 1;
   let n = n0, tgt = Number.isInteger(firstSet) ? setTarget(n) : target;
   let side = ourSide, swapped = false, us = 0, them = 0, over = false, fresh = true, seg0 = 0, endedAny = false;
@@ -1920,8 +1921,8 @@ function scoreRallies(rallies, ourSide, overrides = {}, target = 21, firstSet = 
     const lead = Math.max(us, them);
     let brk = null;
     if (nxt && !over && n < 5) {
-      if (startSet.has(nxt.id)) brk = !endedAny && lead < tgt - 5 && n === n0 ? "warmup" : "manual";
-      else if (!autoSplit) brk = null;
+      if (startSet.has(nxt.id)) brk = !endedAny && lead < tgt - 5 && n === n0 && !fixedStarts ? "warmup" : "manual";
+      else if (!autoSplit || fixedStarts) brk = null;
       else if (gap >= SET_BREAK && finishing) brk = "end";
       else if (gap >= SET_BREAK_LOOSE && lead >= tgt - 5) brk = "loose";
       else if (gap >= SET_BREAK_LOOSE && !endedAny && n === n0 && lead < 10) brk = "warmup";
@@ -2988,6 +2989,61 @@ function renderMatch(id, body) {
       el("button", { class: "btn small", type: "button", onclick: go }, "이 점수에 맞추기"),
       fitMsg ? el("p", { class: fitMsg.startsWith("⚠️") ? "note-warn small" : "small" }, fitMsg) : null);
   };
+  // 득점 순서 알려 주기: 세트마다 누가 득점했는지 순서대로 누르면, 앱이 찾은 랠리에 맞춰 랠리 아님·세트 나누기까지 정한다
+  let pointsMsg = null;
+  let pDraft = (settings.points || []).map((x) => [...x]);
+  const pointsBox = (n) => {
+    if (!pDraft.length) pDraft = [[]];
+    const last = () => pDraft[pDraft.length - 1];
+    const tally = (seq) => [seq.filter((p) => p === "us").length, seq.filter((p) => p === "them").length];
+    const add = (p) => { last().push(p); repaint(); };
+    const box = el("details", { class: "fit-box points-box", open: !!settings.points || pDraft.some((x) => x.length) || null });
+    const repaint = () => box.replaceChildren(...body());
+    const go = async (e) => {
+      const pts = pDraft.filter((x) => x.length);
+      if (!pts.length) return alert("득점을 하나 이상 눌러 주세요.");
+      e.target.disabled = true;
+      try {
+        const { res, body: b } = await api(`api/jobs/${id}/points`, { method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ points: pts, settings: { ...settings, fit: null, points: null } }) });
+        if (!res.ok) return alert(b.error || b.detail || "득점 순서를 맞추지 못했어요.");
+        overrides = b.overrides;
+        settings.points = pts;
+        settings.set_starts = b.set_starts;
+        settings.sets_total = pts.length;
+        settings.fit = null;
+        const total = pts.reduce((a, x) => a + x.length, 0);
+        pointsMsg = `✅ 득점 ${total}개를 랠리에 맞췄어요. 랠리가 아닌 장면 ${b.skipped}개는 뺐어요.`
+          + (b.missing ? ` ⚠️ 앱이 못 찾은 득점이 ${b.missing}개 있어요(그 뒤 점수가 조금 어긋날 수 있어요).` : "")
+          + " 아래 '저장하기'를 눌러 주세요.";
+        paint();
+      } finally { e.target.disabled = false; }
+    };
+    const body = () => [
+      el("summary", {}, "📋 득점 순서 알려 주기 (가장 정확해요)"),
+      el("p", { class: "muted small" }, "기록지처럼 세트마다 득점한 팀을 순서대로 눌러 주세요. 앱이 찾은 랠리에 맞춰 랠리마다 점수를 정하고, 작전 타임·공 이동처럼 랠리가 아닌 장면은 빼요."),
+      ...pDraft.map((seq, i) => {
+        const [a, b] = tally(seq);
+        return el("div", { class: "fit-row" }, el("span", {}, `${i + 1}세트`),
+          el("b", {}, `${a} : ${b}`),
+          el("span", { class: "point-seq" }, ...seq.map((p) => el("i", { class: `pt ${p}` }, p === "us" ? "우" : "상"))));
+      }),
+      el("div", { class: "fit-row" },
+        el("button", { class: "btn small", type: "button", onclick: () => add("us") }, `+ ${n.us.slice(0, 6)}`),
+        el("button", { class: "btn small ghost", type: "button", onclick: () => add("them") }, `+ ${n.them.slice(0, 6)}`),
+        el("button", { class: "btn small ghost", type: "button", disabled: !last().length || null, onclick: () => { last().pop(); repaint(); } }, "↩ 하나 지우기"),
+        el("button", { class: "btn small ghost", type: "button", disabled: !last().length || pDraft.length >= 5 || null,
+          onclick: () => { pDraft.push([]); repaint(); } }, "다음 세트 ▶")),
+      el("div", { class: "fit-row" },
+        el("button", { class: "btn small", type: "button", onclick: go }, "이 순서로 맞추기"),
+        el("button", { class: "btn small ghost", type: "button", onclick: () => {
+          if (pDraft.some((x) => x.length) && !confirm("적은 득점 순서를 모두 지울까요?")) return;
+          pDraft = [[]]; pointsMsg = null; repaint(); } }, "처음부터")),
+      pointsMsg ? el("p", { class: pointsMsg.includes("⚠️") ? "note-warn small" : "small" }, pointsMsg) : null,
+    ].filter(Boolean);
+    repaint();
+    return box;
+  };
   const reviewBox = () => {
     const q = doubtful();
     if (!q.length) return null;
@@ -2998,7 +3054,7 @@ function renderMatch(id, body) {
 
   const paint = () => {
     const n = names();
-    const score = scoreRallies(rallies, settings.our_side, overrides, setTarget(settings.set_no), settings.set_no, settings.set_starts, settings.sets_total, settings.swap_sets !== false);
+    const score = scoreRallies(rallies, settings.our_side, overrides, setTarget(settings.set_no), settings.set_no, settings.set_starts, settings.sets_total, settings.swap_sets !== false, !!settings.points?.length);
     const sets = setsOf(score), multi = sets.length > 1;
     cur.byId = Object.fromEntries(score.map((x) => [x.id, x]));
     const lastSet = sets[sets.length - 1] || { no: settings.set_no || 1, target: setTarget(settings.set_no) };
@@ -3030,6 +3086,7 @@ function renderMatch(id, body) {
         unknown ? ` · 득점 팀 모름 ${unknown}개` : ""),
       el("p", { class: "muted small" }, "한 영상에 여러 세트를 이어 찍어도 돼요. 쉬는 시간으로 세트를 나누고 세트마다 코트를 바꿔서 세요(3세트는 8점에서도 교대). 세트가 잘못 나뉘었으면 새 세트 첫 랠리에서 '🏁 여기부터 새 세트'를 눌러 주세요(첫 랠리에 누르면 그 앞은 경기 전 몸풀기로 빠져요)."),
       el("p", { class: "muted small" }, "서브하는 쪽으로 득점 팀을 자동으로 알아낸 결과예요. 틀린 랠리는 아래 목록에서 눌러 고쳐 주세요."),
+      pointsBox(n),
       fitBox(sets, n),
       reviewBox(),
       after.length ? el("p", { class: "note-warn small" }, `⚠️ 세트가 끝나는 점수(${after[0].target}점 이상·2점 차)가 됐는데 쉬는 시간 없이 랠리가 ${after.length}개 더 있어요(목록의 '세트 끝난 뒤'). `

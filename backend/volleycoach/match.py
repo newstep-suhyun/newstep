@@ -911,7 +911,7 @@ def plan_sets(act: list[dict], n_sets: int, empty=None) -> set[int]:
 
 def score_rallies(rallies: list[dict], our_side: str, overrides: dict | None = None, target: int = TARGET,
                   first_set: int | None = None, starts=None, n_sets: int | None = None, swap: bool = True,
-                  empty=None) -> list[dict]:
+                  empty=None, fixed_starts: bool = False) -> list[dict]:
     """랠리별 서브 팀·득점 팀·점수·세트. overrides: {랠리 id(문자열): "us" | "them" | "skip"}.
 
     서브 팀: 세트 첫 랠리는 영상에서 본 쪽, 그 뒤로는 직전 랠리를 이긴 팀(규칙).
@@ -922,13 +922,14 @@ def score_rallies(rallies: list[dict], our_side: str, overrides: dict | None = N
     - 첫 세트가 낮은 점수일 때 길게 쉬면 그 앞은 경기 전 몸풀기(warmup)로 뺀다
     세트마다 코트를 바꾼다(우리 코트가 반대쪽, swap=False면 그대로). 마지막 세트(15점)는 8점에서 한 번 더 바꾼다.
     our_side·target은 영상 첫 세트 기준. first_set: 영상 첫 세트 번호(모르면 None → 1세트부터 센다).
-    empty: 코트가 빈 구간들(court_breaks). 1분 넘게 비었으면 점수와 상관없이 세트 사이(코트 교대)로 본다."""
+    empty: 코트가 빈 구간들(court_breaks). 1분 넘게 비었으면 점수와 상관없이 세트 사이(코트 교대)로 본다.
+    fixed_starts: 세트 시작을 starts로만 정한다(득점 순서에 맞춘 결과: 쉬는 시간으로 따로 나누지 않는다)."""
     overrides = {str(k): v for k, v in (overrides or {}).items()}
     starts = {int(x) for x in (starts or [])}
     act = [r for r in rallies if overrides.get(str(r["id"])) != "skip"]
     starts |= {r["id"] for r in act if r.get("board_set")}   # 점수판이 0:0으로 돌아간 뒤 첫 랠리
     auto_split = not n_sets                   # 세트 수를 알면 쉬는 시간 규칙 대신 가장 긴 휴식으로 나눈다
-    if n_sets:
+    if n_sets and not fixed_starts:
         starts = starts | plan_sets(act, n_sets, empty)
     flip = {"near": "far", "far": "near"}
     n = n0 = first_set if isinstance(first_set, int) else 1
@@ -948,8 +949,8 @@ def score_rallies(rallies: list[dict], our_side: str, overrides: dict | None = N
         brk = None                             # 이 랠리 뒤에 세트가 바뀌는지(점수 매기기 전에 아는 것)
         if nxt is not None and not over and n < 5:
             if nxt["id"] in starts:
-                brk = "warmup" if not ended_any and lead < tgt - 5 and n == n0 else "manual"
-            elif not auto_split:
+                brk = "warmup" if not ended_any and lead < tgt - 5 and n == n0 and not fixed_starts else "manual"
+            elif not auto_split or fixed_starts:
                 pass
             elif changed and not ended_any and n == n0 and lead < 10 and looks_warmup(act[seg0:k + 1], act):
                 brk = "warmup"
@@ -1182,7 +1183,7 @@ def fit_finals(res: dict, finals: list, overrides: dict | None = None) -> dict:
 
     def run(ov):
         sc = score_rallies(rallies, st["our_side"], ov, set_target(st), st.get("set_no"), st.get("set_starts"), n_sets,
-                           swap=swap, empty=res.get("empty"))
+                           swap=swap, empty=res.get("empty"), fixed_starts=bool(st.get("points")))
         sets = sets_of(sc)
         err = 0
         for k, w in enumerate(want):
@@ -1235,13 +1236,100 @@ def fit_finals(res: dict, finals: list, overrides: dict | None = None) -> dict:
             "sets": [s["final"] for s in sets], "swap_sets": swap}
 
 
+ALIGN_MISS = 3.0         # 득점 순서 맞추기: 앱이 못 찾은 랠리로 두는 벌점(랠리 하나를 빼는 것보다 드물다)
+ALIGN_SIDE = 1.0         # 순서로 본 서브 쪽과 앱이 본 서브 쪽이 다를 때 벌점(앱이 확신할수록 크다)
+
+
+def align_points(res: dict, points: list) -> dict:
+    """사용자가 적은 세트별 득점 순서(["us", "them", ...] 세트마다)를 앱이 찾은 랠리에 맞춘다.
+
+    득점 순서를 알면 랠리마다 서브 팀도 안다(앞 랠리를 이긴 팀이 서브). 앱이 본 서브 쪽과 가장 잘 맞게
+    랠리를 짝짓고(동적 계획법), 짝이 없는 앱 랠리는 '랠리 아님'(작전 타임·공 이동·몸풀기)으로 뺀다.
+    돌려주는 것: {overrides(모든 랠리의 득점 팀/skip), set_starts, skipped, missing(앱이 못 찾은 득점 수)}."""
+    st = res["settings"]
+    flip = {"near": "far", "far": "near"}
+    swap = st.get("swap_sets") is not False
+    side = st.get("our_side") or "near"
+    T = []                                     # (세트 번호(0부터), 서브 쪽(세트 첫 랠리는 모름), 득점 팀)
+    for si, seq in enumerate(points):
+        if si and swap:
+            side = flip[side]
+        swapped, us, them = False, 0, 0
+        deciding = target_of((st.get("set_no") or 1) + si) == 15     # 3세트는 8점에서 코트를 바꾼다
+        for j, p in enumerate(seq):
+            srv = None if j == 0 else seq[j - 1]
+            T.append((si, None if srv is None else (side if srv == "us" else flip[side]), p))
+            us, them = us + (p == "us"), them + (p == "them")
+            if deciding and not swapped and max(us, them) >= SWITCH_AT:
+                side, swapped = flip[side], True
+    A = res["rallies"]
+    old = {str(k): v for k, v in (res.get("overrides") or {}).items()}
+    doubt = _serve_doubt(A)
+    n, m = len(A), len(T)
+
+    def match_cost(a, t):
+        if t[1] is None:
+            return 0.0
+        return 0.0 if a.get("serve_side") == t[1] else (1 - doubt.get(a["id"], 0.5)) * ALIGN_SIDE
+
+    def skip_cost(a):
+        heard = a.get("heard") or {}
+        c = 1.0
+        if old.get(str(a["id"])) == "skip":
+            c = 0.3                            # 앱도 랠리 아니라고 본 것
+        if not heard.get("serve"):
+            c = min(c, 0.5)
+        if heard.get("serve") and heard.get("end"):
+            c += 0.4
+        if a.get("end", 0) - a.get("start", 0) < 4:
+            c -= 0.2
+        if a.get("flights", 0) >= 12:
+            c += 0.3
+        return max(c, 0.1)
+
+    INF = float("inf")
+    D = np.full((n + 1, m + 1), INF)
+    B = np.zeros((n + 1, m + 1), np.int8)
+    D[0, 0] = 0.0
+    sc_skip = [skip_cost(a) for a in A]
+    for i in range(n + 1):
+        for j in range(m + 1):
+            d = D[i, j]
+            if d == INF:
+                continue
+            if i < n and j < m and d + match_cost(A[i], T[j]) < D[i + 1, j + 1]:
+                D[i + 1, j + 1], B[i + 1, j + 1] = d + match_cost(A[i], T[j]), 0
+            if i < n and d + sc_skip[i] < D[i + 1, j]:
+                D[i + 1, j], B[i + 1, j] = d + sc_skip[i], 1
+            if j < m and d + ALIGN_MISS < D[i, j + 1]:
+                D[i, j + 1], B[i, j + 1] = d + ALIGN_MISS, 2
+    i, j = n, m
+    ov: dict[str, str] = {}
+    starts, missing = [], 0
+    while i > 0 or j > 0:
+        b = B[i, j]
+        if b == 0:
+            ov[str(A[i - 1]["id"])] = T[j - 1][2]
+            if j - 1 > 0 and T[j - 1][0] != T[j - 2][0]:
+                starts.append(A[i - 1]["id"])
+            i, j = i - 1, j - 1
+        elif b == 1:
+            ov[str(A[i - 1]["id"])] = "skip"
+            i -= 1
+        else:
+            missing += 1
+            j -= 1
+    return {"overrides": ov, "set_starts": sorted(starts), "missing": missing,
+            "skipped": sum(1 for v in ov.values() if v == "skip")}
+
+
 def score_match(res: dict) -> dict:
     """결과(res)의 점수·세트·최종 점수를 다시 센다."""
     st = res["settings"]
     res["target"] = set_target(st)
     res["score"] = score_rallies(res["rallies"], st["our_side"], res.get("overrides"), res["target"], st.get("set_no"),
                                  st.get("set_starts"), st.get("sets_total"), swap=st.get("swap_sets") is not False,
-                                 empty=res.get("empty"))
+                                 empty=res.get("empty"), fixed_starts=bool(st.get("points")))
     res["sets"] = sets_of(res["score"])
     res["final"] = res["sets"][-1]["final"] if res["sets"] else [0, 0]
     return res

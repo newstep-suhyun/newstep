@@ -1275,3 +1275,48 @@ def test_early_timeout_with_serve_whistles_is_not_warmup():
     assert not any(s.get("warmup") for s in game)
     warm = M.score_rallies(rallies(False), "near")          # 호루라기 없는 앞부분은 예전처럼 몸풀기
     assert all(s.get("warmup") for s in warm[:8]) and not warm[8].get("warmup")
+
+
+def test_align_points_skips_fakes_and_sets():
+    """득점 순서를 알면: 서브 쪽이 맞는 랠리와 짝짓고, 짝 없는 랠리(작전 타임·공 이동)는 빼고, 세트 시작을 정한다."""
+    seq1 = ["us", "us", "them", "us", "them", "them"] * 3 + ["us"] * 3   # 12:9 같은 순서(점수는 상관없음)
+    seq2 = ["them", "us", "us", "them"] * 4
+    sides = []                                      # 1세트 우리=near, 2세트 우리=far(코트 교대)
+    for si, seq in enumerate((seq1, seq2)):
+        ours = "near" if si == 0 else "far"
+        other = "far" if ours == "near" else "near"
+        sides += [ours] + [ours if p == "us" else other for p in seq[:-1]]
+    rallies = _set_of(sides)
+    fake = {"id": 99, "start": rallies[7]["start"] + 9, "end": rallies[7]["start"] + 11, "serve_side": "far",
+            "flights": 2, "sure": True, "heard": {"serve": False}}
+    rallies = rallies[:8] + [fake] + rallies[8:]
+    res = {"settings": {"our_side": "near", "set_no": None}, "rallies": rallies, "overrides": {}}
+    out = match.align_points(res, [seq1, seq2])
+    assert out["overrides"]["99"] == "skip" and out["missing"] == 0 and out["skipped"] == 1
+    assert out["set_starts"] == [len(seq1)]
+    res["overrides"] = out["overrides"]
+    res["settings"].update(set_starts=out["set_starts"], sets_total=2, points=[seq1, seq2])
+    match.score_match(res)
+    want = [[seq.count("us"), seq.count("them")] for seq in (seq1, seq2)]
+    assert [s["final"] for s in res["sets"]] == want
+
+
+def test_points_endpoint(tmp_path, monkeypatch):
+    monkeypatch.setattr(server, "analyze_match", fake_analyze_match)
+    monkeypatch.setattr(server, "match_rerender", fake_rerender)
+    c = TestClient(server.create_app(data_dir=tmp_path / "d", archive_dir=tmp_path / "a"))
+    up = c.post("/api/uploads", json={"filename": "s.mp4", "size": 0, "stream": True, "kind": "match",
+                                      "match": {"our_side": "near"}}).json()["upload_id"]
+    c.put(f"/api/uploads/{up}?offset=0", content=b"x" * 10)
+    c.post(f"/api/uploads/{up}/complete", json={"size": 10})
+    wait_done(c, up)
+    r = c.post(f"/api/jobs/{up}/points", json={"points": [["us", "us"]]})
+    assert r.status_code == 200
+    b = r.json()
+    assert set(b) >= {"overrides", "set_starts", "missing", "skipped"}
+    assert c.post(f"/api/jobs/{up}/points", json={"points": [["us", "x"]]}).status_code == 400
+    assert c.post(f"/api/jobs/{up}/points", json={"points": []}).status_code == 400
+    r = c.post(f"/api/jobs/{up}/match", json={"settings": {"points": [["us", "us"]], "set_starts": b["set_starts"]},
+                                              "overrides": b["overrides"]})
+    assert r.status_code == 200
+    assert wait_done(c, up)["match"]["settings"]["points"] == [["us", "us"]]
