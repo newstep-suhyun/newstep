@@ -1215,3 +1215,25 @@ def test_drop_unheard_only_when_whistles_are_reliable():
     poor = [rally(i, serve=i % 3 != 0) for i in range(12)] + [rally(20, serve=False, end=False, no_whistle=True)]
     res = {"rallies": poor, "overrides": {}}
     assert match.drop_unheard(res) == [] and res["overrides"] == {}
+
+
+def test_crowd_sides_splits_receive_and_block_formations():
+    from volleycoach.match import crowd_sides
+
+    rallies, crowd = [], []
+    for k in range(12):
+        far = k % 3 == 0                      # 상대 서브: 카메라 앞에 큰 사람(리시브 대형) 여럿
+        big = 5 if far else 2
+        rallies.append({"id": k, "start": 10.0 * k, "heard": {"serve": True}, "serve_side": "near", "sure": False})
+        crowd.append([[0.3] * big + [0.1] * (14 - big)] * 3)
+    assert crowd_sides(rallies, crowd)
+    assert [r["serve_side"] for r in rallies] == ["far" if k % 3 == 0 else "near" for k in range(12)]
+    assert all(r["sure"] for r in rallies)
+
+
+def test_crowd_sides_leaves_sides_when_no_difference():
+    from volleycoach.match import crowd_sides
+
+    rallies = [{"id": k, "start": k, "heard": {"serve": True}, "serve_side": "far", "sure": True} for k in range(10)]
+    assert not crowd_sides(rallies, [[[0.3, 0.3, 0.1, 0.1]] * 3 for _ in range(10)])
+    assert all(r["serve_side"] == "far" for r in rallies)

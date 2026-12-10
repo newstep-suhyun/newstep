@@ -511,6 +511,63 @@ def formation_sides(video_path: str | Path, rallies: list[dict], court, whistles
     return got if got["used"] else None
 
 
+CROWD_TIMES = (-3.0, -2.0, -1.0)   # 코트 모서리가 없을 때: 서브(첫 공) 이만큼(초) 전 장면으로 대형을 본다
+CROWD_BIG = 1.3          # 이 영상 사람들 보통 키의 이 배를 넘으면 '카메라 가까이 있는 사람'
+CROWD_MIN = 8            # 대형을 본 랠리가 이만큼은 돼야 쓴다
+
+
+def crowd_counts(video_path: str | Path, rallies: list[dict], whistles: list[dict] | None = None) -> list | None:
+    """코트 모서리 없이, 서브 직전 화면 속 사람들로 대형을 잰다: 랠리마다 (전체 사람 수, 사람 키들) 또는 None."""
+    from .wide import _detector, find_boxes
+
+    det = _detector(0.3)
+    cap = cv2.VideoCapture(str(video_path))
+    serves = sorted(w["t"] for w in whistles or [] if w["kind"] == "serve")
+    out: list = []
+    try:
+        for r in rallies:
+            times = [r["start"] + dt for dt in CROWD_TIMES]
+            frames = []
+            for t in times:
+                if t < 0:
+                    continue
+                cap.set(cv2.CAP_PROP_POS_MSEC, t * 1000)
+                ok, img = cap.read()
+                if not ok:
+                    continue
+                h = img.shape[0]
+                frames.append([bh / h for _x, _y, _bw, bh, _ in find_boxes(det, img)])
+            out.append(frames or None)
+    finally:
+        cap.release()
+    return out
+
+
+def crowd_sides(rallies: list[dict], crowd: list) -> bool:
+    """코트 모서리 없이 대형으로 서브 쪽을 정한다(카메라가 낮아 코트 선이 안 보이는 영상).
+    상대가 서브하면 카메라 쪽 우리 선수들은 뒤로 내려와 리시브 대형(카메라 가까이 큰 사람 여럿),
+    우리가 서브하면 서버는 밖이고 나머지는 네트 앞에 붙어 블로킹 준비(카메라에서 멀어 작게 보인다).
+    '카메라 가까이 있는 사람 수'를 서브 호루라기를 들은 랠리들로 두 무리로 나눠, 많은 쪽이면 먼 쪽 서브.
+    갈리지 않으면(대형 차이가 안 보이는 카메라) 그대로 두고 False."""
+    ref = [k for k, r in enumerate(rallies) if crowd[k] and r["heard"]["serve"]]
+    allh = [v for k in ref for f in crowd[k] for v in f]
+    if len(ref) < CROWD_MIN or not allh:
+        return False
+    big = CROWD_BIG * float(np.median(allh))
+    near = {k: float(np.mean([sum(v > big for v in f) for f in fr])) for k, fr in enumerate(crowd) if fr}
+    split = split_formations([near[k] for k in ref])
+    if split is None:
+        return False
+    lo, hi = split
+    cut = (lo + hi) / 2
+    for k, v in near.items():
+        r = rallies[k]
+        r["serve_side"] = "far" if v > cut else "near"
+        r["sure"] = bool(abs(v - cut) >= 0.25 * (hi - lo))
+        r["crowd"] = round(v, 2)
+    return True
+
+
 def court_empty(r: dict) -> bool:
     """서브 무렵 코트가 비었나(작전 타임·세트 사이). 두 코트를 다 봤으면 둘 다 비어야."""
     vals = [r.get(k) for k in ("on_court", "on_court_far") if r.get(k) is not None]
@@ -1698,6 +1755,13 @@ def analyze_match(video_path: str | Path, out_dir: str | Path, settings: dict, o
         if court2:
             second_info["formation"] = sum(1 for r in rallies if r.get("receive_far") is not None)
             second_info["views"] = views
+    if not any(r.get("formation") for r in rallies):
+        # 코트 모서리가 없으면(카메라가 낮아 코트 선이 안 보이는 등) 서브 직전 화면 속 선수 크기로 대형을 본다
+        progress("선수 대형으로 서브 쪽 확인 중", 0.71)
+        try:
+            crowd_sides(rallies, crowd_counts(video_path, rallies, whistles))
+        except Exception:
+            log.exception("crowd sides failed")
     referee = None
     if whistles:
         progress("주심 팔 신호로 서브 팀 확인 중", 0.72)
