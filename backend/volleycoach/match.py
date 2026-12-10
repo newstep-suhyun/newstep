@@ -1261,7 +1261,7 @@ def _court_change_sets(score: list[dict], rallies: list[dict], empty) -> dict[in
 
 
 UNHEARD_MIN = 10     # 끝 호루라기를 들은 랠리가 이만큼 넘고
-UNHEARD_RATE = 0.9   # 그중 이만큼 넘게 서브 호루라기도 들었으면 이 영상은 호루라기가 잘 들린다
+UNHEARD_RATE = 0.85  # 그중 이만큼 넘게 서브 호루라기도 들었으면 이 영상은 호루라기가 잘 들린다
 
 
 def drop_unheard(res: dict) -> list[int]:
