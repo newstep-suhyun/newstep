@@ -277,6 +277,27 @@ def test_whistles_found_and_classified():
     assert audio.find_whistles(rng.normal(0, 0.01, sr * 30).astype(np.float32)) == []
 
 
+def test_whistles_loud_off_pitch():
+    import numpy as np
+
+    from volleycoach import audio
+
+    sr = audio.SR
+    rng = np.random.default_rng(1)
+    x = rng.normal(0, 0.01, sr * 70).astype(np.float32)
+
+    def tone(t, dur, f, amp=0.3):
+        n = np.arange(int(dur * sr))
+        x[int(t * sr):int(t * sr) + len(n)] += amp * np.sin(2 * np.pi * f * n / sr)
+    for t in (5, 20, 35, 50):
+        tone(t, 1.0, 3600)            # 우리 주심 서브 호루라기
+    tone(12, 1.0, 4000)               # 세게 불어 음이 올라감(같은 크기) → 받음
+    tone(27, 0.3, 4000, amp=0.1)      # 음도 벗어나고 작음 → 옆 코트로 보고 버림
+    tone(42, 0.3, 2000)               # 신발 끌리는 소리 높이 → 늘 버림
+    multi = [round(e["t"]) for e in audio.find_whistles(x)]
+    assert 12 in multi and 27 not in multi and 42 not in multi
+
+
 def test_whistles_split_and_trim_rallies():
     flights = [fl(10, 11), fl(12, 14), fl(15, 16),        # 랠리 1 … 16초에 끝
                fl(17.5, 18.5), fl(20, 21),                 # 공 줍기·던져 주기(간격이 짧아 같은 랠리로 붙음)
@@ -1237,3 +1258,20 @@ def test_crowd_sides_leaves_sides_when_no_difference():
     rallies = [{"id": k, "start": k, "heard": {"serve": True}, "serve_side": "far", "sure": True} for k in range(10)]
     assert not crowd_sides(rallies, [[[0.3, 0.3, 0.1, 0.1]] * 3 for _ in range(10)])
     assert all(r["serve_side"] == "far" for r in rallies)
+
+
+def test_early_timeout_with_serve_whistles_is_not_warmup():
+    from volleycoach import match as M
+
+    def rallies(heard):
+        out, t = [], 0.0
+        for i in range(30):
+            if i == 8:
+                t += 120                        # 경기 초반 긴 휴식(작전 타임 등)
+            out.append({"id": i, "start": t, "end": t + 8, "serve_side": "near", "heard": {"serve": heard, "end": False}})
+            t += 20
+        return out
+    game = M.score_rallies(rallies(True), "near")           # 사람 수 모름 + 서브 호루라기가 들림 → 경기
+    assert not any(s.get("warmup") for s in game)
+    warm = M.score_rallies(rallies(False), "near")          # 호루라기 없는 앞부분은 예전처럼 몸풀기
+    assert all(s.get("warmup") for s in warm[:8]) and not warm[8].get("warmup")

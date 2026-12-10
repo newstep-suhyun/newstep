@@ -25,6 +25,8 @@ BAND = (1800.0, 5500.0)
 LONG = 0.6            # 이보다 길게 이어지면 서브 허락 호루라기
 PITCH_TOL = 300.0     # 우리 주심 음 높이 ± (휘슬은 소리가 조금씩 떨린다)
 LEVEL_TOL = 14.0      # 우리 주심 서브 호루라기보다 이만큼(dB) 넘게 작으면 옆 코트로 본다
+PITCH_WIDE = 450.0    # 우리 주심 서브 호루라기만큼 크게 들리면 음이 이만큼 벗어나도 받는다(세게 불면 음이 올라간다)
+LOUD_TOL = 4.0        # "만큼 크게" = 우리 주심 서브 호루라기보다 이만큼(dB) 안쪽
 
 
 def read_audio(video_path: str | Path) -> np.ndarray | None:
@@ -113,7 +115,9 @@ def find_whistles(x: np.ndarray | None) -> list[dict]:
         return []
     pitch = float(np.median([s["f"] for s in longs]))
     level = float(np.median([s["level"] for s in longs]))
-    ours = [s for s in segs if abs(s["f"] - pitch) <= PITCH_TOL and s["level"] >= level - LEVEL_TOL]
+    ours = [s for s in segs
+            if (abs(s["f"] - pitch) <= PITCH_TOL and s["level"] >= level - LEVEL_TOL)
+            or (abs(s["f"] - pitch) <= PITCH_WIDE and s["level"] >= level - LOUD_TOL)]
     # 0.4초 안에 이어지는 조각은 한 번 분 것으로 묶는다(짧게 여러 번 부는 랠리 끝 호루라기)
     events: list[dict] = []
     for s in ours:

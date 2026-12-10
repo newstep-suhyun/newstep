@@ -859,19 +859,22 @@ def target_of(set_no) -> int:
 
 
 WARMUP_PEOPLE = 0.6       # 몸풀기: 서브 무렵 코트의 사람 수가 경기 전체 보통의 이 비율 아래
+WARMUP_GAME_WHISTLES = 5  # 사람 수를 모를 때: 서브 호루라기가 들린 랠리가 이만큼 넘고
+WARMUP_GAME_SHARE = 0.6   # 이 비율 넘으면 몸풀기가 아니라 경기(초반 작전 타임으로 쉰 것)
 WARMUP_BREAK = 60.0       # 사람 수로 몸풀기를 가릴 수 있으면 이만큼(초)만 쉬어도 몸풀기 끝(모르면 SET_BREAK_LOOSE)
 
 
 def looks_warmup(seg: list[dict], everything: list[dict]) -> bool:
     """긴 휴식 앞 랠리들이 몸풀기였나. 사람 수(on_court)를 알면: 몸풀기는 코트에 몇 명만 흩어져 있고,
     경기 중에는 두 팀이 다 대형을 갖춘다. 경기 초반 긴 휴식(작전 타임·부상)을 몸풀기로 보고
-    앞 점수를 지우던 것을 막는다. 사람 수를 모르면 예전처럼 몸풀기로 본다."""
+    앞 점수를 지우던 것을 막는다. 사람 수를 모르면 서브 호루라기로 본다(몸풀기 때는 주심이 불지 않는다)."""
     def people(rs):
         v = sorted(r["on_court"] for r in rs if r.get("on_court") is not None)
         return v[len(v) // 2] if len(v) >= 3 else None
     a, b = people(seg), people(everything)
-    if a is None or not b:
-        return True
+    if a is None or not b:                     # 사람 수를 모르면: 몸풀기 때는 주심이 서브 호루라기를 불지 않는다
+        heard = sum(1 for r in seg if (r.get("heard") or {}).get("serve"))
+        return not (heard >= WARMUP_GAME_WHISTLES and heard >= WARMUP_GAME_SHARE * len(seg))
     return a < WARMUP_PEOPLE * b
 
 
