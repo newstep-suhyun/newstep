@@ -30,7 +30,7 @@ SCAN_SIDE = 960          # 공을 찾을 때 줄이는 크기(긴 변). 더 줄�
 PERSON_EVERY = 60.0      # 선수 키를 다시 잴 장면을 이만큼(초)마다 하나씩 남긴다
 PERSON_SPREAD = 40       # 그런 장면은 많아야 이만큼(40분)
 PERSON_JUMP = 1.5        # 앞부분 키가 경기 전체 키의 이 배를 넘으면 경기 전체 키를 쓴다
-PERSON_BOX_TOL = 1.3     # 자세로 잰 키가 사람 상자로 잰 키와 이 배 넘게 다르면 상자 키를 쓴다
+PERSON_BOX_TOL = 1.3     # 자세로 잰 키가 사람 상자로 잰 키의 이 배를 넘으면 상자 키를 쓴다
 PERSON_BOX_PICKS = 12    # 사람 상자로 키를 잴 장면 수
 PERSON_BOX_MIN = 30      # 상자가 이만큼은 모여야 믿는다
 RALLY_GAP = 4.0          # 공이 이보다 오래 안 보이면 랠리가 끝난 것으로 본다(초)
@@ -140,11 +140,13 @@ def scan_flights(video_path: str | Path, on_progress=None) -> dict:
         if person_h > PERSON_JUMP * later:
             person_h = later
         # 자세 인식은 한 장면에 사람을 한두 명만 찾기도 해서(카메라 바로 앞 사람 하나) 키를 몇 배로 잴 수 있다.
-        # 사람 상자는 한 장면에 15~25명을 찾으니, 그 키의 위쪽 25% 값과 많이 다르면 그 값을 쓴다
+        # 사람 상자는 한 장면에 15~25명을 찾으니, 그 키의 위쪽 25% 값보다 많이 크면 그 값을 쓴다.
+        # 작게 잰 쪽은 그대로 둔다: 먼 코트 선수까지 고르게 잰 값이라 공 크기 기준으로 더 잘 맞는다
+        # (NOV: 자세 40, 상자 79 → 40일 때 랠리 69/74, 79일 때 54/74)
         boxed = _box_height(spread)
         if boxed:
             log.info("선수 키: 자세 %.0f, 사람 상자 %.0f", person_h, boxed)
-            if not 1 / PERSON_BOX_TOL < person_h / boxed < PERSON_BOX_TOL:
+            if person_h > PERSON_BOX_TOL * boxed:
                 person_h = boxed
     H = size[1] * min(1.0, SCAN_SIDE / max(size))
     W = size[0] * min(1.0, SCAN_SIDE / max(size))
