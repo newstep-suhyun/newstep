@@ -1923,6 +1923,26 @@ function planSets(act, nSets, empty = null) {
   }
   return [...chosen.map((i) => act[i + 1].id), ...(w0 ? [act[w0].id] : [])];
 }
+// 세트마다 한 장면에 답한 서브 쪽으로 랠리들의 서브 쪽을 정한다(서버 with_layout과 같음)
+function applyLayout(rallies, groups, answers) {
+  if (!groups?.length || !answers || !Object.keys(answers).length) return rallies;
+  const flip = { near: "far", far: "near" };
+  const byId = Object.fromEntries(rallies.map((r) => [r.id, r]));
+  const next = {};
+  for (const g of groups) {
+    const ans = answers[String(g.ask)];
+    if (!flip[ans]) continue;
+    const lay = {};
+    for (const i of g.a) lay[i] = ans;
+    for (const i of g.b) lay[i] = flip[ans];
+    const seen = Object.keys(lay).filter((i) => byId[i]);
+    if (!seen.length) continue;
+    const inverted = seen.filter((i) => byId[i].serve_side === lay[i]).length * 2 < seen.length;
+    for (const i of seen) next[i] = lay[i];
+    for (const i of g.weak) if (byId[i]) next[i] = inverted ? flip[byId[i].serve_side] : byId[i].serve_side;
+  }
+  return rallies.map((r) => (r.id in next ? { ...r, serve_side: next[r.id], sure: true, by_layout: true } : r));
+}
 // fixedStarts: 득점 순서에 맞춘 결과면 세트 시작은 starts로만 정한다(서버 fixed_starts와 같음)
 function scoreRallies(rallies, ourSide, overrides = {}, target = 21, firstSet = null, starts = [], nSets = null, swap = true, fixedStarts = false, missed = null, empty = null) {
   const flip = { near: "far", far: "near" };
@@ -3088,6 +3108,46 @@ function renderMatch(id, body) {
     repaint();
     return box;
   };
+  // 세트마다 한 장면 물어 서브 쪽 정하기: 앱이 선수 배치로 랠리를 두 무리(우리 서브/상대 서브)로 나눠 두었다
+  let layoutOpen = null;
+  const layoutBox = () => {
+    const groups = m.layout || [];
+    if (!groups.length) return null;
+    const ans = () => settings.layout_answers || {};
+    const box = el("details", { class: "fit-box layout-box", open: (layoutOpen ?? Object.keys(ans()).length < groups.length) || null,
+      ontoggle: (e) => { layoutOpen = e.target.open; } });
+    const pick = (g, side) => {
+      const cur = { ...ans() };
+      if (cur[String(g.ask)] === side) delete cur[String(g.ask)];
+      else cur[String(g.ask)] = side;
+      settings.layout_answers = Object.keys(cur).length ? cur : null;
+      layoutOpen = true;
+      paint();
+    };
+    const byId = Object.fromEntries(rallies.map((r) => [r.id, r]));
+    const rows = groups.map((g, k) => {
+      const r = byId[g.ask];
+      if (!r) return null;
+      const a = ans()[String(g.ask)];
+      const btn = (side, label) => el("button", { class: `btn small ${a === side ? "" : "ghost"}`, type: "button",
+        "aria-pressed": a === side ? "true" : "false", onclick: () => pick(g, side) }, (a === side ? "✓ " : "") + label);
+      return el("div", { class: "layout-row" },
+        el("div", {}, el("b", {}, groups.length > 1 ? `${k + 1}세트` : "이 장면"),
+          el("span", { class: "muted small" }, ` · 원본 ${clock(r.start)} · 이 장면으로 랠리 ${g.a.length + g.b.length + g.weak.length}개를 정해요`)),
+        el("button", { type: "button", class: "thumb layout-thumb", "aria-label": `${clock(r.start)} 랠리 영상 보기`, onclick: () => playRally(r.id) },
+          el("img", { src: `api/jobs/${id}/images/rally_${r.id}.jpg`, alt: "", loading: "lazy", width: 240, height: 135,
+            onerror: (e) => { e.target.style.visibility = "hidden"; } }),
+          canPlay(r.id) ? el("span", { class: "play-badge" }, "▶") : null),
+        el("div", { class: "fit-row" }, btn("near", "카메라 가까운 쪽 서브"), btn("far", "먼 쪽 서브")));
+    });
+    box.replaceChildren(...[
+      el("summary", {}, `🎯 서브 쪽 알려 주기 (장면 ${groups.length}개만 보면 돼요)`),
+      el("p", { class: "muted small" }, "앱이 서브 직전 선수 배치로 랠리들을 두 무리(한쪽 서브·다른 쪽 서브)로 나눴어요. 장면에서 어느 쪽이 서브하는지만 골라 주면, 같은 무리 랠리는 같은 쪽, 다른 무리는 반대쪽 서브로 정해요. 장면을 누르면 영상이 나와요."),
+      ...rows,
+      Object.keys(ans()).length ? el("p", { class: "small" }, "✅ 고른 대로 서브 쪽을 바꿔 점수를 다시 셌어요. '저장하기'를 눌러 주세요.") : null,
+    ].filter(Boolean));
+    return box;
+  };
   const reviewBox = () => {
     const q = doubtful();
     if (!q.length) return null;
@@ -3098,7 +3158,7 @@ function renderMatch(id, body) {
 
   const paint = () => {
     const n = names();
-    const score = scoreRallies(rallies, settings.our_side, overrides, setTarget(settings.set_no), settings.set_no, settings.set_starts, settings.sets_total, settings.swap_sets !== false, !!settings.points?.length, settings.missed, m.empty);
+    const score = scoreRallies(applyLayout(rallies, m.layout, settings.layout_answers), settings.our_side, overrides, setTarget(settings.set_no), settings.set_no, settings.set_starts, settings.sets_total, settings.swap_sets !== false, !!settings.points?.length, settings.missed, m.empty);
     const sets = setsOf(score), multi = sets.length > 1;
     cur.byId = Object.fromEntries(score.map((x) => [x.id, x]));
     const lastSet = sets[sets.length - 1] || { no: settings.set_no || 1, target: setTarget(settings.set_no) };
@@ -3130,6 +3190,7 @@ function renderMatch(id, body) {
         unknown ? ` · 득점 팀 모름 ${unknown}개` : ""),
       el("p", { class: "muted small" }, "한 영상에 여러 세트를 이어 찍어도 돼요. 쉬는 시간으로 세트를 나누고 세트마다 코트를 바꿔서 세요(3세트는 8점에서도 교대). 세트가 잘못 나뉘었으면 새 세트 첫 랠리에서 '🏁 여기부터 새 세트'를 눌러 주세요(첫 랠리에 누르면 그 앞은 경기 전 몸풀기로 빠져요)."),
       el("p", { class: "muted small" }, "서브하는 쪽으로 득점 팀을 자동으로 알아낸 결과예요. 틀린 랠리는 아래 목록에서 눌러 고쳐 주세요."),
+      layoutBox(),
       pointsBox(n),
       fitBox(sets, n),
       reviewBox(),

@@ -824,7 +824,7 @@ def test_load_match_falls_back_to_archive(tmp_path):
     (jobs.dir(jid) / "out").mkdir(parents=True)
     (tmp_path / "arc" / jid).mkdir(parents=True)
     (tmp_path / "arc" / jid / "report.json").write_text(_json.dumps({"kind": "match", "rallies": []}), "utf-8")
-    assert jobs.load_match(jid) == {"kind": "match", "rallies": []}
+    assert jobs.load_match(jid) == {"kind": "match", "rallies": [], "layout": []}   # 물을 장면은 읽을 때 정한다
     (jobs.dir(jid) / "out" / "report.json").write_text("{bad", "utf-8")   # 반쯤 쓰인 파일도 건너뛴다
     assert jobs.load_match(jid) is not None
 
@@ -1450,3 +1450,81 @@ def test_points_endpoint(tmp_path, monkeypatch):
     assert r.status_code == 200
     st = wait_done(c, up)["match"]["settings"]
     assert st["missed"] == {"before": {"0": ["us"]}, "after": {}} and st["second_serve"] is True
+
+
+def test_set_segments_split_at_longest_pauses():
+    rallies, t = [], 0.0
+    for k in range(20):
+        if k == 9:
+            t += 150                              # 세트 사이 코트 교대
+        elif k in (4, 15):
+            t += 60                               # 작전 타임
+        rallies.append({"start": t, "end": t + 8})
+        t += 20
+    assert match.set_segments(rallies, 2) == [list(range(9)), list(range(9, 20))]
+    assert match.set_segments(rallies, None) == [list(range(20))]
+    assert match.set_segments(rallies, 1) == [list(range(20))]
+
+
+def _layout_match(n=16, wrong=(3, 7)):
+    """먼 쪽 서브(k%3==0)면 카메라 앞에 큰 사람들이 리시브 대형, 가까운 쪽 서브면 오른쪽에 모여 블로킹 준비."""
+    rallies = []
+    for k in range(n):
+        far = k % 3 == 0
+        if far:
+            people = [[0.1, 0.6, 0.05, 0.3], [0.25, 0.62, 0.05, 0.28], [0.4, 0.6, 0.05, 0.3], [0.5, 0.3, 0.02, 0.1]]
+        else:
+            people = [[0.7, 0.45, 0.04, 0.16], [0.75, 0.46, 0.04, 0.16], [0.8, 0.45, 0.04, 0.17], [0.5, 0.3, 0.02, 0.1]]
+        side = "far" if far else "near"
+        if k in wrong:                            # 앱이 공으로 잘못 본 서브 쪽
+            side = "near" if far else "far"
+        rallies.append({"id": k, "start": 20.0 * k, "end": 20.0 * k + 8, "serve_side": side, "sure": False,
+                        "heard": {"serve": True}, "people": [people] * 3})
+    return {"settings": {"our_side": "near", "sets_total": None}, "rallies": rallies, "overrides": {}}
+
+
+def test_layout_groups_and_answer_fix_sides():
+    res = _layout_match()
+    groups = match.layout_groups(res)
+    assert len(groups) == 1
+    g = groups[0]
+    truth = {k: "far" if k % 3 == 0 else "near" for k in range(16)}
+    ask_side = truth[g["ask"]]
+    assert all(truth[i] == ask_side for i in g["a"]) and all(truth[i] != ask_side for i in g["b"])
+    res["layout"] = groups
+    assert match.with_layout(res) is res          # 답하기 전에는 그대로
+    res["settings"]["layout_answers"] = {str(g["ask"]): ask_side}
+    out = match.with_layout(res)
+    assert [r["serve_side"] for r in out["rallies"]] == [truth[k] for k in range(16)]
+    assert res["rallies"][3]["serve_side"] == "near"          # 원래 결과는 그대로 둔다
+    match.score_match({**res, "target": 21})
+    assert out["rallies"][3]["by_layout"] and out["rallies"][3]["sure"]
+
+
+def test_layout_groups_skip_videos_with_court_corners_and_unclear_sets():
+    res = _layout_match()
+    res["settings"]["court"] = [[0, 0], [1, 0], [1, 1], [0, 1]]
+    assert match.layout_groups(res) == []         # 코트 모서리가 있으면 대형으로 이미 정한다
+    res = _layout_match()
+    rng = np.random.default_rng(1)
+    for r in res["rallies"]:                      # 배치가 고르게 퍼져 두 무리로 안 갈리면 묻지 않는다
+        r["people"] = [[[float(np.clip(rng.normal(0.5, 0.15), 0, 0.95)), 0.3, 0.02, float(rng.uniform(0.08, 0.2))]
+                        for _ in range(4)]] * 3
+    assert match.layout_groups(res) == []
+
+
+def test_layout_answers_setting(tmp_path, monkeypatch):
+    monkeypatch.setattr(server, "analyze_match", fake_analyze_match)
+    monkeypatch.setattr(server, "match_rerender", fake_rerender)
+    c = TestClient(server.create_app(data_dir=tmp_path / "d", archive_dir=tmp_path / "a"))
+    up = c.post("/api/uploads", json={"filename": "s.mp4", "size": 0, "stream": True, "kind": "match",
+                                      "match": {"our_side": "near"}}).json()["upload_id"]
+    c.put(f"/api/uploads/{up}?offset=0", content=b"x" * 10)
+    c.post(f"/api/uploads/{up}/complete", json={"size": 10})
+    wait_done(c, up)
+    for bad in ({"x": "near"}, {"1": "left"}, ["near"]):
+        r = c.post(f"/api/jobs/{up}/match", json={"settings": {"layout_answers": bad}, "overrides": {}})
+        assert r.status_code == 400
+    r = c.post(f"/api/jobs/{up}/match", json={"settings": {"layout_answers": {"3": "far"}}, "overrides": {}})
+    assert r.status_code == 200
+    assert wait_done(c, up)["match"]["settings"]["layout_answers"] == {"3": "far"}

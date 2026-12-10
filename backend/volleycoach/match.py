@@ -721,6 +721,134 @@ def crowd_sides(rallies: list[dict], crowd: list) -> bool:
     return True
 
 
+LAYOUT_GRID = 6          # 선수 배치로 서브 쪽 나누기: 화면을 이만큼 칸으로 나눠 칸마다 사람 키를 더한다
+LAYOUT_BIG = 0.22        # 사람 상자 키가 화면 높이의 이만큼 넘으면 '카메라 가까운 사람'(따로 센다)
+LAYOUT_MIN = 8           # 한 세트에서 서브 호루라기를 들은 랠리 중 배치를 본 것이 이만큼은 돼야 나눈다
+LAYOUT_SHARE = 0.2       # 두 무리 중 작은 쪽이 이 비율은 돼야 서브 쪽 갈림으로 본다(별난 장면 몇 개가 아니라)
+LAYOUT_SEP = 1.8         # 두 무리가 이만큼 또렷이 갈려야 사용자에게 묻는다(평균 차 / 퍼짐 합. 고르게 퍼진 값을 반으로 갈라도 1.3~1.7)
+LAYOUT_SURE = 0.3        # 두 무리 가운데 사이에서 이 비율보다 경계에 가까운 랠리는 배치로 정하지 않고 원래 판단을 둔다
+
+
+def _layout_feature(frames) -> np.ndarray | None:
+    """서브 직전 사람 상자들 → 칸별 사람 키 합(작은 사람 / 카메라 가까운 큰 사람 따로), 장면들 평균."""
+    G = LAYOUT_GRID
+    vs = []
+    for fr in frames or []:
+        v = np.zeros((2, G, G))
+        for x, y, w, h in fr:
+            cx = min(G - 1, max(0, int((x + w / 2) * G)))
+            fy = min(G - 1, max(0, int((y + h) * G)))
+            v[int(h >= LAYOUT_BIG), fy, cx] += h
+        vs.append(v.ravel())
+    return np.mean(vs, 0) if vs else None
+
+
+def _two_groups(v: np.ndarray) -> np.ndarray | None:
+    """1차원 값들을 두 무리로(k-means). 무리 번호(0/1) 또는 갈리지 않으면 None."""
+    c = np.array([v.min(), v.max()], float)
+    if c[1] - c[0] < 1e-9:
+        return None
+    for _ in range(50):
+        lab = (np.abs(v - c[1]) < np.abs(v - c[0])).astype(int)
+        if lab.min() == lab.max():
+            return None
+        c = np.array([v[lab == 0].mean(), v[lab == 1].mean()])
+    return lab
+
+
+def _separation(v: np.ndarray, lab: np.ndarray) -> float:
+    """두 무리가 얼마나 또렷이 갈렸나: 두 무리 평균 차 / 두 무리 퍼짐 합."""
+    a, b = v[lab == 1], v[lab == 0]
+    if len(a) < 2 or len(b) < 2:
+        return 0.0
+    return float(abs(a.mean() - b.mean()) / (a.std() + b.std() + 1e-9))
+
+
+def set_segments(rallies: list[dict], sets_total: int | None) -> list[list[int]]:
+    """영상에 든 세트 수를 알면, 랠리 사이 가장 긴 쉼들(세트 사이 코트 교대)로 랠리들을 세트별로 나눈다.
+    모르면 통째로 한 묶음."""
+    n = len(rallies)
+    if not sets_total or sets_total < 2 or n < 2 * sets_total:
+        return [list(range(n))]
+    gaps = sorted(range(n - 1), key=lambda k: rallies[k + 1]["start"] - rallies[k]["end"], reverse=True)
+    out, a = [], 0
+    for c in sorted(gaps[:sets_total - 1]):
+        out.append(list(range(a, c + 1)))
+        a = c + 1
+    out.append(list(range(a, n)))
+    return out
+
+
+def layout_groups(res: dict) -> list[dict]:
+    """코트 모서리 없이 찍은 영상: 세트마다 서브 직전 선수 배치로 랠리들을 두 무리로 나눈다.
+    한 무리는 우리 서브(우리 선수들이 블로킹 준비), 다른 무리는 상대 서브(리시브 대형)다. 어느 무리가
+    어느 쪽인지는 화면만으로 자주 틀려서(스카이전 2세트), 무리마다 한 장면(ask)을 사용자에게 물어 정한다.
+    돌려주는 것: 세트마다 {ask, a(ask와 같은 무리), b(다른 무리), weak(경계에 가까워 원래 판단을 두는 랠리), sep}."""
+    if (res.get("settings") or {}).get("court"):
+        return []
+    ov = {str(k): v for k, v in (res.get("overrides") or {}).items()}
+    live = sorted((r for r in res.get("rallies") or [] if ov.get(str(r["id"])) != "skip"), key=lambda r: r["start"])
+    out = []
+    for seg in set_segments(live, (res.get("settings") or {}).get("sets_total")):
+        rs = [live[k] for k in seg]
+        feats = [(r, _layout_feature(r.get("people"))) for r in rs]
+        feats = [(r, f) for r, f in feats if f is not None]
+        ref = [j for j, (r, _f) in enumerate(feats) if (r.get("heard") or {}).get("serve")]
+        if len(ref) < LAYOUT_MIN:
+            continue
+        X = np.array([f for _r, f in feats])
+        mu = X[ref].mean(0)                    # 서브 호루라기를 들은 랠리로만 나눈다(몸풀기·작전 타임 장면 빼고)
+        _u, _s, vt = np.linalg.svd(X[ref] - mu, full_matrices=False)
+        p = (X - mu) @ vt[0]
+        lab_ref = _two_groups(p[ref])
+        if lab_ref is None or min(lab_ref.mean(), 1 - lab_ref.mean()) < LAYOUT_SHARE:
+            continue
+        sep = _separation(p[ref], lab_ref)
+        if sep < LAYOUT_SEP:
+            continue
+        c0, c1 = p[ref][lab_ref == 0].mean(), p[ref][lab_ref == 1].mean()
+        lab = (np.abs(p - c1) < np.abs(p - c0)).astype(int)
+        conf = np.abs(np.abs(p - c0) - np.abs(p - c1)) / abs(c1 - c0)
+        ask = min((abs(p[j] - c1), feats[j][0]["id"]) for j in ref if lab[j] == 1)[1]
+        g = {"ask": ask, "a": [], "b": [], "weak": [], "sep": round(sep, 2)}
+        for (r, _f), l, c in zip(feats, lab, conf):
+            g["weak" if c < LAYOUT_SURE and r["id"] != ask else ("a" if l == 1 else "b")].append(r["id"])
+        out.append(g)
+    return out
+
+
+def with_layout(res: dict) -> dict:
+    """사용자가 세트마다 한 장면에 답한 서브 쪽(settings.layout_answers: {ask 랠리 id: near/far})으로 랠리들의
+    서브 쪽을 정한 결과(원래 res는 그대로). ask와 같은 무리는 답한 쪽, 다른 무리는 반대쪽. 경계에 가까운 랠리는
+    원래 판단을 두되, 그 세트에서 원래 판단이 무리와 거꾸로 맞물려 있으면(대부분 반대) 같이 뒤집는다."""
+    answers = (res.get("settings") or {}).get("layout_answers") or {}
+    groups = res.get("layout") or []
+    if not answers or not groups:
+        return res
+    flip = {"near": "far", "far": "near"}
+    by_id = {r["id"]: r for r in res.get("rallies") or []}
+    new = {}
+    for g in groups:
+        ans = answers.get(str(g["ask"]))
+        if ans not in flip:
+            continue
+        lay = {i: ans for i in g["a"]} | {i: flip[ans] for i in g["b"]}
+        seen = [i for i in lay if i in by_id]
+        if not seen:
+            continue
+        inverted = sum(by_id[i]["serve_side"] == lay[i] for i in seen) * 2 < len(seen)
+        for i in seen:
+            new[i] = lay[i]
+        for i in g["weak"]:
+            if i in by_id:
+                new[i] = flip[by_id[i]["serve_side"]] if inverted else by_id[i]["serve_side"]
+    if not new:
+        return res
+    rallies = [r | {"serve_side": new[r["id"]], "sure": True, "by_layout": True} if r["id"] in new else r
+               for r in res["rallies"]]
+    return {**res, "rallies": rallies}
+
+
 def court_empty(r: dict) -> bool:
     """서브 무렵 코트가 비었나(작전 타임·세트 사이). 두 코트를 다 봤으면 둘 다 비어야."""
     vals = [r.get(k) for k in ("on_court", "on_court_far") if r.get(k) is not None]
@@ -1606,7 +1734,7 @@ def score_match(res: dict) -> dict:
     """결과(res)의 점수·세트·최종 점수를 다시 센다."""
     st = res["settings"]
     res["target"] = set_target(st)
-    res["score"] = score_rallies(res["rallies"], st["our_side"], res.get("overrides"), res["target"], st.get("set_no"),
+    res["score"] = score_rallies(with_layout(res)["rallies"], st["our_side"], res.get("overrides"), res["target"], st.get("set_no"),
                                  st.get("set_starts"), st.get("sets_total"), swap=st.get("swap_sets") is not False,
                                  empty=res.get("empty"), fixed_starts=bool(st.get("points")),
                                  missed=st.get("missed"))
@@ -2249,6 +2377,10 @@ def analyze_match(video_path: str | Path, out_dir: str | Path, settings: dict, o
     except Exception:
         log.exception("set end trim failed")
     add_whistle_rallies(result, rallies, whistles, video_path, out_dir)
+    try:
+        result["layout"] = layout_groups(result)   # 세트마다 한 장면 물어 서브 쪽 정하기(코트 모서리 없을 때)
+    except Exception:
+        log.exception("layout groups failed")
     (out_dir / "match.json").write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
     return result
 

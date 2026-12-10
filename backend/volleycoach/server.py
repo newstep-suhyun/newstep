@@ -36,10 +36,12 @@ from .match import (
     align_points,
     analyze_match,
     fit_finals,
+    layout_groups,
     score_match,
     shrink_source,
     split_rally,
     thumb_at,
+    with_layout,
 )
 from .match import rerender as match_rerender
 from .match_eval import as_match_sample, auto_snapshot, label_summary, truth_from_result
@@ -298,6 +300,11 @@ class Jobs:
                 log.warning("bad report.json: job=%s path=%s", job_id, path)
                 continue
             if res.get("kind") == "match":
+                if "layout" not in res:            # 이 기능 전에 분석한 경기: 세트마다 물을 장면을 지금 정한다
+                    try:
+                        res["layout"] = layout_groups(res)
+                    except Exception:
+                        log.exception("layout groups failed: job=%s", job_id)
                 return res
         return None
 
@@ -888,6 +895,12 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
                 finals = clean_finals((v or {}).get("finals") if isinstance(v, dict) else None)
                 changed = clean_overrides((v or {}).get("changed") or {})
                 out["fit"] = {"finals": finals, "changed": changed}
+        if "layout_answers" in m:                       # 세트마다 한 장면에 답한 서브 쪽: {물은 랠리 id: near/far}
+            v = m.get("layout_answers") or {}
+            if not isinstance(v, dict) or len(v) > 10 or not all(
+                    str(k).isdigit() and int(k) < 10000 and x in ("near", "far") for k, x in v.items()):
+                raise HTTPException(400, "서브 쪽 답이 올바르지 않습니다.")
+            out["layout_answers"] = {str(int(k)): x for k, x in v.items()} or None
         if "trim" in m:                                 # 올릴 구간(원본 영상 초). 정보 표시·서버에서 자르기용
             t = m.get("trim")
             try:
@@ -1417,7 +1430,7 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
         if res is None:
             raise HTTPException(404, MATCH_GONE)
         res = {**res, "settings": {**res["settings"], **clean_match_settings(settings)}}
-        return fit_finals(res, clean_finals(finals), clean_overrides(overrides))
+        return fit_finals(with_layout(res), clean_finals(finals), clean_overrides(overrides))
 
     @app.post("/api/jobs/{job_id}/points")
     def match_points(request: Request, job_id: str, points: list = Body(...), settings: dict = Body({})):
@@ -1433,7 +1446,7 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
         st = {**res["settings"], **clean_match_settings(settings)}
         st.pop("points", None)
         st.pop("missed", None)
-        return align_points({**res, "settings": st}, pts)
+        return align_points(with_layout({**res, "settings": st}), pts)
 
     @app.post("/api/jobs/{job_id}/rallies")
     def match_rallies(request: Request, job_id: str, op: str = Body(...), rally: int = Body(...),
