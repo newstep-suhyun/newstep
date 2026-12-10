@@ -617,6 +617,53 @@ def crowd_counts(video_path: str | Path, rallies: list[dict], whistles: list[dic
 PEOPLE_TIMES = (-2.0, -1.2, -0.5)   # 서브(첫 공) 이만큼(초) 전 장면들의 사람 위치를 랠리마다 남긴다(득점 순서 맞추기에 씀)
 
 
+KIT_NEAR = 5        # 유니폼 색: 화면에서 가장 큰(카메라 가까운) 사람 이만큼
+KIT_MIN = 3         # 이만큼은 모여야 그 랠리의 색으로 쓴다
+KIT_WIN = 4         # 코트 교대 앞뒤 랠리 이만큼의 색을 비교한다
+KIT_GAP = 30.0      # 랠리 사이가 이만큼(초) 넘는 곳만 코트 교대 후보
+KIT_DIFF = 60.0     # 앞뒤 색 차이(Lab)가 이만큼 넘고
+KIT_RATIO = 4.0     # 다른 곳 보통 차이의 이 배를 넘으면 코트 교대(카메라 쪽 팀이 바뀜)
+
+
+def kit_colors(img: np.ndarray, boxes: list) -> list[list[float]]:
+    """카메라 가까운 사람들 몸통(상자 가운데 위쪽) 색 Lab."""
+    lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)
+    out = []
+    for x, y, bw, bh, *_ in sorted(boxes, key=lambda b: -b[3])[:KIT_NEAR]:
+        x0, x1 = int(x + 0.3 * bw), int(x + 0.7 * bw)
+        y0, y1 = int(y + 0.25 * bh), int(y + 0.5 * bh)
+        if x1 - x0 >= 2 and y1 - y0 >= 2:
+            out.append(np.median(lab[y0:y1, x0:x1].reshape(-1, 3), axis=0).tolist())
+    return out
+
+
+def kit_swaps(rallies: list[dict], skip: dict | None = None) -> list[list]:
+    """카메라 쪽 팀 유니폼 색이 확 바뀐 곳 = 코트 교대(세트 사이, 마지막 세트 8점). [앞 랠리 끝, 뒤 랠리 시작, "kit"]들.
+    두 팀 유니폼이 비슷하면(둘 다 검정 등) 차이가 작아 아무것도 찾지 않는다."""
+    skip = {str(k) for k, v in (skip or {}).items() if v == "skip"}
+    act = [r for r in rallies if str(r["id"]) not in skip and r.get("kit") and "start" in r]
+    if len(act) < 2 * KIT_WIN:
+        return []
+    K = np.array([r["kit"] for r in act], float)
+    diffs = []
+    for i in range(KIT_WIN - 1, len(act) - KIT_WIN):
+        a = np.median(K[i - KIT_WIN + 1:i + 1], axis=0)
+        b = np.median(K[i + 1:i + 1 + KIT_WIN], axis=0)
+        diffs.append((float(np.linalg.norm(a - b)), i))
+    if not diffs:
+        return []
+    usual = float(np.median([d for d, _ in diffs])) or 1.0
+    out, used = [], []
+    for d, i in sorted(diffs, reverse=True):
+        if d < KIT_DIFF or d < KIT_RATIO * usual:
+            break
+        if act[i + 1]["start"] - act[i]["end"] < KIT_GAP or any(abs(i - j) < KIT_WIN for j in used):
+            continue
+        used.append(i)
+        out.append([round(act[i]["end"], 1), round(act[i + 1]["start"], 1), "kit"])
+    return sorted(out)
+
+
 def people_boxes(video_path: str | Path, rallies: list[dict]) -> None:
     """랠리마다 서브 직전 화면 속 사람 상자들(화면 비율 x, y, 폭, 높이)을 r["people"]에 남긴다.
     서브하는 팀에 따라 선수 배치(리시브 대형 / 네트 앞 블로킹 준비, 서버 위치)가 달라서,
@@ -627,7 +674,7 @@ def people_boxes(video_path: str | Path, rallies: list[dict]) -> None:
     cap = cv2.VideoCapture(str(video_path))
     try:
         for r in rallies:
-            frames = []
+            frames, kits = [], []
             for dt in PEOPLE_TIMES:
                 t = r["start"] + dt
                 if t < 0:
@@ -637,9 +684,12 @@ def people_boxes(video_path: str | Path, rallies: list[dict]) -> None:
                 if not ok:
                     continue
                 h, w = img.shape[:2]
+                boxes = find_boxes(det, img)
                 frames.append([[round(x / w, 3), round(y / h, 3), round(bw / w, 3), round(bh / h, 3)]
-                               for x, y, bw, bh, _ in find_boxes(det, img)])
+                               for x, y, bw, bh, _ in boxes])
+                kits += kit_colors(img, boxes)
             r["people"] = frames
+            r["kit"] = [int(v) for v in np.median(kits, axis=0)] if len(kits) >= KIT_MIN else None
     finally:
         cap.release()
 
@@ -729,7 +779,7 @@ def court_breaks(video_path: str | Path, rallies: list[dict], court, skip: dict 
 
 def empty_between(empty, a: float, b: float, need: float = SET_EMPTY) -> bool:
     """a~b 사이에 코트가 need초 넘게 빈 구간이 있었나(세트 사이 코트 교대)."""
-    return any(e1 - e0 >= need and a - 1 <= e0 and e1 <= b + 1 for e0, e1 in empty or [])
+    return any((len(e) > 2 or e[1] - e[0] >= need) and a - 1 <= e[0] and e[1] <= b + 1 for e in empty or [])
 
 
 BOARD_USE = 0.5          # 점수판 판단 확신이 이만큼 넘으면, 애매한 서브 쪽 대신 점수판을 따른다
@@ -1065,6 +1115,9 @@ def score_rallies(rallies: list[dict], our_side: str, overrides: dict | None = N
         deciding = tgt == 15
         lead = max(us, them)
         changed = nxt is not None and "start" in nxt and empty_between(empty, r["end"], nxt["start"])
+        if changed and deciding and not swapped and lead + 1 >= SWITCH_AT \
+                and not empty_between([e for e in empty or [] if len(e) == 2], r["end"], nxt["start"]):
+            changed = False                    # 마지막 세트 8점 코트 교대: 유니폼이 바뀌어도 세트는 그대로
         brk = None                             # 이 랠리 뒤에 세트가 바뀌는지(점수 매기기 전에 아는 것)
         if nxt is not None and not over and n < 5:
             if nxt["id"] in starts:
@@ -2134,6 +2187,7 @@ def analyze_match(video_path: str | Path, out_dir: str | Path, settings: dict, o
                                  lambda r: progress("코트 교대(세트 사이) 찾는 중", 0.765 + 0.004 * r))
         except Exception:
             log.exception("court break scan failed")
+    empty = empty + kit_swaps(rallies, quiet)    # 카메라 쪽 팀 유니폼이 바뀐 곳(코트 교대)
     board = board_info = None
     if settings.get("board") and board_video and settings.get("board_second", True):
         progress("점수판 영상 읽는 중", 0.77)

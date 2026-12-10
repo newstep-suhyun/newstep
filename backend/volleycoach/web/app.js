@@ -1885,15 +1885,38 @@ function pointLabel([a, b], target = 21) {
 
 // 서버 score_rallies와 같은 규칙. 여러 세트 영상: 쉬는 시간으로 세트를 나누고(세트 끝 점수 뒤 75초 / 끝 가까운 점수에서 100초,
 // 사용자가 고른 '여기부터 새 세트'), 세트마다 코트 교대, 마지막 세트(15점)는 8점에서 교대. 첫 세트 전 몸풀기는 뺀다
-const SET_BREAK = 75, SET_BREAK_LOOSE = 100, SWITCH_AT = 8, SWITCH_PAUSE = 40, MIN_SET_RALLIES = 15;
+const SET_BREAK = 75, SET_BREAK_LOOSE = 100, SWITCH_AT = 8, SWITCH_PAUSE = 40, MIN_SET_RALLIES = 15, SET_EMPTY = 60;
+const WARMUP_PEOPLE = 0.6, WARMUP_GAME_WHISTLES = 5, WARMUP_GAME_SHARE = 0.6, WARMUP_BREAK = 60;
+// 코트 교대: a~b 사이에 코트가 need초 넘게 비었거나 카메라 쪽 팀 유니폼이 바뀌었나(서버 empty_between과 같음)
+function emptyBetween(empty, a, b, need = SET_EMPTY) {
+  return (empty || []).some((e) => (e.length > 2 || e[1] - e[0] >= need) && a - 1 <= e[0] && e[1] <= b + 1);
+}
+// 긴 휴식 앞 랠리들이 몸풀기였나(서버 looks_warmup과 같음)
+function looksWarmup(seg, everything) {
+  const people = (rs) => {
+    const v = rs.filter((r) => r.on_court != null).map((r) => r.on_court).sort((x, y) => x - y);
+    return v.length >= 3 ? v[Math.floor(v.length / 2)] : null;
+  };
+  const a = people(seg), b = people(everything);
+  if (a == null || !b) {
+    const heard = seg.filter((r) => r.heard?.serve).length;
+    return !(heard >= WARMUP_GAME_WHISTLES && heard >= WARMUP_GAME_SHARE * seg.length);
+  }
+  return a < WARMUP_PEOPLE * b;
+}
+const peopleKnown = (seg) => seg.filter((r) => r.on_court != null).length >= 3;
 // 세트 수를 알면: 몸풀기 뒤 랠리 사이가 가장 긴 곳들을 세트 사이로(서버 plan_sets와 같음)
-function planSets(act, nSets) {
+function planSets(act, nSets, empty = null) {
   if (act.length < 2 || act[0].start == null) return [];
   const gaps = act.slice(0, -1).map((r, i) => [act[i + 1].start - r.end, i]);
   let w0 = 0;
-  for (const [g, i] of gaps) { if (i + 1 > MIN_SET_RALLIES) break; if (g >= 60) w0 = i + 1; }
+  for (const [g, i] of gaps) {
+    if (i + 1 > MIN_SET_RALLIES) break;
+    if (g >= 60) { if (!looksWarmup(act.slice(w0, i + 1), act)) break; w0 = i + 1; }
+  }
   const chosen = [];
-  for (const [g, i] of gaps.filter(([g, i]) => i >= w0 && g >= 40).sort((a, b) => b[0] - a[0] || b[1] - a[1])) {
+  const cand = gaps.filter(([g, i]) => i >= w0 && g >= 40).map(([g, i]) => [emptyBetween(empty, act[i].end, act[i + 1].start) ? 1 : 0, g, i]);
+  for (const [, g, i] of cand.sort((a, b) => b[0] - a[0] || b[1] - a[1] || b[2] - a[2])) {
     if (chosen.length >= nSets - 1) break;
     const bounds = [w0 - 1, ...[...chosen, i].sort((a, b) => a - b), act.length - 1];
     if (bounds.slice(1).every((b, k) => b - bounds[k] >= MIN_SET_RALLIES)) chosen.push(i);
@@ -1901,11 +1924,11 @@ function planSets(act, nSets) {
   return [...chosen.map((i) => act[i + 1].id), ...(w0 ? [act[w0].id] : [])];
 }
 // fixedStarts: 득점 순서에 맞춘 결과면 세트 시작은 starts로만 정한다(서버 fixed_starts와 같음)
-function scoreRallies(rallies, ourSide, overrides = {}, target = 21, firstSet = null, starts = [], nSets = null, swap = true, fixedStarts = false, missed = null) {
+function scoreRallies(rallies, ourSide, overrides = {}, target = 21, firstSet = null, starts = [], nSets = null, swap = true, fixedStarts = false, missed = null, empty = null) {
   const flip = { near: "far", far: "near" };
   const act = rallies.filter((r) => overrides[String(r.id)] !== "skip");
   const autoSplit = !nSets;
-  const startSet = new Set([...(starts || []).map(Number), ...(nSets && !fixedStarts ? planSets(act, nSets) : [])]);
+  const startSet = new Set([...(starts || []).map(Number), ...(nSets && !fixedStarts ? planSets(act, nSets, empty) : [])]);
   const n0 = Number.isInteger(firstSet) ? firstSet : 1;
   let n = n0, tgt = Number.isInteger(firstSet) ? setTarget(n) : target;
   let side = ourSide, swapped = false, us = 0, them = 0, over = false, fresh = true, seg0 = 0, endedAny = false;
@@ -1930,13 +1953,19 @@ function scoreRallies(rallies, ourSide, overrides = {}, target = 21, firstSet = 
     const finishing = setOver(us + 1, them, tgt) ? "us" : setOver(us, them + 1, tgt) ? "them" : null;
     const deciding = tgt === 15;
     const lead = Math.max(us, them);
+    let changed = !!nxt && nxt.start != null && emptyBetween(empty, r.end, nxt.start);
+    if (changed && deciding && !swapped && lead + 1 >= SWITCH_AT
+        && !emptyBetween((empty || []).filter((e) => e.length === 2), r.end, nxt.start)) changed = false;   // 마지막 세트 8점 코트 교대
     let brk = null;
     if (nxt && !over && n < 5) {
       if (startSet.has(nxt.id)) brk = !endedAny && lead < tgt - 5 && n === n0 && !fixedStarts ? "warmup" : "manual";
       else if (!autoSplit || fixedStarts) brk = null;
+      else if (changed && !endedAny && n === n0 && lead < 10 && looksWarmup(act.slice(seg0, k + 1), act)) brk = "warmup";
+      else if (changed) brk = finishing ? "end" : "loose";
       else if (gap >= SET_BREAK && finishing) brk = "end";
       else if (gap >= SET_BREAK_LOOSE && lead >= tgt - 5) brk = "loose";
-      else if (gap >= SET_BREAK_LOOSE && !endedAny && n === n0 && lead < 10) brk = "warmup";
+      else if (gap >= (peopleKnown(act.slice(seg0, k + 1)) ? WARMUP_BREAK : SET_BREAK_LOOSE)
+               && !endedAny && n === n0 && lead < 10 && looksWarmup(act.slice(seg0, k + 1), act)) brk = "warmup";
     }
     const nextSide = (w) => {
       const [a, b] = w === "us" ? [us + 1, them] : [us, them + 1];
@@ -1968,7 +1997,7 @@ function scoreRallies(rallies, ourSide, overrides = {}, target = 21, firstSet = 
     out.push(row);
     const ended = setOver(us, them, tgt);
     over = over || ended;
-    if (!brk && nxt && n < 5 && (startSet.has(nxt.id) || (autoSplit && over && gap >= SET_BREAK))) brk = "end";
+    if (!brk && nxt && n < 5 && (startSet.has(nxt.id) || (autoSplit && over && (gap >= SET_BREAK || changed)))) brk = "end";
     if (brk === "warmup") {
       for (const x of out.slice(seg0)) Object.assign(x, { warmup: true, after_end: true, winner: null, after: [0, 0], before: [0, 0] });
       us = them = 0; over = false; fresh = true; seg0 = out.length; side = ourSide; swapped = false;
@@ -3069,7 +3098,7 @@ function renderMatch(id, body) {
 
   const paint = () => {
     const n = names();
-    const score = scoreRallies(rallies, settings.our_side, overrides, setTarget(settings.set_no), settings.set_no, settings.set_starts, settings.sets_total, settings.swap_sets !== false, !!settings.points?.length, settings.missed);
+    const score = scoreRallies(rallies, settings.our_side, overrides, setTarget(settings.set_no), settings.set_no, settings.set_starts, settings.sets_total, settings.swap_sets !== false, !!settings.points?.length, settings.missed, m.empty);
     const sets = setsOf(score), multi = sets.length > 1;
     cur.byId = Object.fromEntries(score.map((x) => [x.id, x]));
     const lastSet = sets[sets.length - 1] || { no: settings.set_no || 1, target: setTarget(settings.set_no) };

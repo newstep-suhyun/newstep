@@ -1152,6 +1152,62 @@ def test_empty_court_for_a_minute_ends_the_set_even_if_score_is_off():
     assert {x["set"] for x in match.score_rallies(rallies, "near")} == {1}     # 코트가 빈 걸 모르면 안 나뉨
 
 
+def _kit_rallies(kits, gaps):
+    """kits: 랠리마다 카메라 쪽 유니폼 색, gaps: 랠리 뒤 쉬는 시간(초)."""
+    out, t = [], 0.0
+    for i, (k, g) in enumerate(zip(kits, gaps)):
+        out.append({"id": i, "start": t, "end": t + 8, "serve_side": "near", "kit": k})
+        t += 8 + g
+    return out
+
+
+def test_kit_swaps_finds_court_change_by_uniform_colour():
+    """카메라 쪽 팀 유니폼(흰색 ↔ 남색)이 바뀐 곳이 코트 교대. 한 랠리만 색이 튀어도(사람이 가림) 교대가 아니다."""
+    dark, white = [60, 128, 125], [222, 127, 130]
+    kits = [dark] * 12 + [white] * 12
+    kits[5] = white                                    # 카메라 앞을 흰 옷 심판이 지나감
+    gaps = [15.0] * 24
+    gaps[11] = 70.0
+    sw = match.kit_swaps(_kit_rallies(kits, gaps))
+    assert len(sw) == 1 and sw[0][2] == "kit" and sw[0][0] == 11 * 23 + 8
+    # 두 팀 다 검은 옷: 아무것도 찾지 않는다
+    near_same = [[55 + (i % 3) * 4, 128, 126] for i in range(24)]
+    assert match.kit_swaps(_kit_rallies(near_same, gaps)) == []
+    # 바로 이어진 랠리 사이(쉬는 시간 없음)는 교대가 아니다
+    gaps2 = [15.0] * 24
+    assert match.kit_swaps(_kit_rallies([dark] * 12 + [white] * 12, gaps2)) == []
+
+
+def test_uniform_swap_splits_set_even_if_pause_is_short():
+    """유니폼이 바뀌면 쉬는 시간이 1분이 안 돼도 세트 사이. 마지막 세트 8점 코트 교대는 세트를 나누지 않는다."""
+    rallies, t = [], 0.0
+
+    def add(side, n, gap=20.0):
+        nonlocal t
+        for _ in range(n):
+            rallies.append({"id": len(rallies), "start": t, "end": t + 8, "serve_side": side})
+            t += 8 + gap
+
+    add("near", 19)                        # 1세트: 랠리 두 개를 놓쳐 19:0에서 끝난 것처럼 보임
+    b0 = t
+    t += 25
+    add("far", 10)
+    sw = [[b0 - 20 + 8, b0 + 25, "kit"]]
+    sc = match.score_rallies(rallies, "near", empty=sw)
+    sets = match.sets_of(sc)
+    assert [x["no"] for x in sets] == [1, 2] and sets[0]["forced"] and sc[19]["before"] == [0, 0]
+    assert {x["set"] for x in match.score_rallies(rallies, "near")} == {1}
+    # 마지막 세트(15점) 7:0에서 유니폼이 바뀜 = 8점 코트 교대: 세트는 그대로
+    rallies, t = [], 0.0
+    add("near", 8)
+    b0 = t
+    t += 25
+    add("near", 4)
+    sc = match.score_rallies(rallies, "near", target=15, first_set=3, empty=[[b0 - 20, b0 + 25, "kit"]])
+    assert {x["set"] for x in sc} == {3}
+    assert match.empty_between([[10, 30, "kit"]], 9, 31) and not match.empty_between([[10, 30]], 9, 31)
+
+
 def test_known_set_count_prefers_court_change_over_longer_pause():
     rallies, t = [], 0.0
 
