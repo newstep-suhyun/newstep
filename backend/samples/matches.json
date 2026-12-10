@@ -971,18 +971,35 @@
    "file": "gks.mp4",
    "desc": "2024 금강송배 예선 vs 스카이. 코트 모서리 쪽 낮은 카메라(1080p 원본을 앱처럼 1280px로 줄임). 기록석 점수판은 잘 안 보임",
    "settings": {
-    "us": "우리팀",
+    "us": "우리팀(연두색 번호)",
     "them": "스카이",
-    "our_side": "near"
+    "our_side": "near",
+    "sets_total": 2
    },
    "checked_by": "",
    "truth": {
     "complete": false,
     "not_rallies": [],
-    "sets": [],
+    "sets": [
+     {
+      "no": 1,
+      "final": [
+       21,
+       18
+      ]
+     },
+     {
+      "no": 2,
+      "final": [
+       21,
+       10
+      ]
+     }
+    ],
     "rallies": [],
     "checks": []
-   }
+   },
+   "note": "사용자: 경기 전체 영상, 우리 팀(연두색 번호)이 21:18, 21:10으로 이김"
   }
  ]
 }
