@@ -30,6 +30,9 @@ SCAN_SIDE = 960          # 공을 찾을 때 줄이는 크기(긴 변). 더 줄�
 PERSON_EVERY = 60.0      # 선수 키를 다시 잴 장면을 이만큼(초)마다 하나씩 남긴다
 PERSON_SPREAD = 40       # 그런 장면은 많아야 이만큼(40분)
 PERSON_JUMP = 1.5        # 앞부분 키가 경기 전체 키의 이 배를 넘으면 경기 전체 키를 쓴다
+PERSON_BOX_TOL = 1.3     # 자세로 잰 키가 사람 상자로 잰 키와 이 배 넘게 다르면 상자 키를 쓴다
+PERSON_BOX_PICKS = 12    # 사람 상자로 키를 잴 장면 수
+PERSON_BOX_MIN = 30      # 상자가 이만큼은 모여야 믿는다
 RALLY_GAP = 4.0          # 공이 이보다 오래 안 보이면 랠리가 끝난 것으로 본다(초)
 PRE_ROLL = 2.5           # 모음 영상에서 서브 전 준비 동작을 보여 줄 시간(초)
 POST_ROLL = 1.5          # 랠리가 끝난 뒤 보여 줄 시간(초)
@@ -53,6 +56,21 @@ def _person_height(frames: list[np.ndarray], fps: float, picks: int = 6) -> floa
     except Exception:
         log.exception("person height estimate failed")
     return 0.18 * h
+
+
+def _box_height(frames: list[np.ndarray], picks: int = PERSON_BOX_PICKS) -> float | None:
+    """사람 상자 키의 위쪽 25% 값(픽셀). 자세 인식으로 잰 키와 맞춰 보면 잘 찍힌 영상에서 6% 안으로 같다."""
+    try:
+        from .wide import _detector, find_boxes
+
+        det = _detector(0.3)
+        pick = [frames[i] for i in np.linspace(0, len(frames) - 1, min(picks, len(frames))).astype(int)]
+        hs = [b[3] for f in pick for b in find_boxes(det, f)]
+        if len(hs) >= PERSON_BOX_MIN:
+            return float(np.percentile(hs, 75))
+    except Exception:
+        log.exception("person box height failed")
+    return None
 
 
 def scan_flights(video_path: str | Path, on_progress=None) -> dict:
@@ -121,6 +139,13 @@ def scan_flights(video_path: str | Path, on_progress=None) -> dict:
         log.info("선수 키: 앞부분 %.0f, 경기 전체 %.0f", person_h, later)
         if person_h > PERSON_JUMP * later:
             person_h = later
+        # 자세 인식은 한 장면에 사람을 한두 명만 찾기도 해서(카메라 바로 앞 사람 하나) 키를 몇 배로 잴 수 있다.
+        # 사람 상자는 한 장면에 15~25명을 찾으니, 그 키의 위쪽 25% 값과 많이 다르면 그 값을 쓴다
+        boxed = _box_height(spread)
+        if boxed:
+            log.info("선수 키: 자세 %.0f, 사람 상자 %.0f", person_h, boxed)
+            if not 1 / PERSON_BOX_TOL < person_h / boxed < PERSON_BOX_TOL:
+                person_h = boxed
     H = size[1] * min(1.0, SCAN_SIDE / max(size))
     W = size[0] * min(1.0, SCAN_SIDE / max(size))
     # 무작위 탐색이라 한 번에 다 못 찾을 수 있어 두 번 찾아 합친다
