@@ -953,18 +953,35 @@
    "file": "wt.mp4",
    "desc": "한산대첩기 예선 vs 월토배구. 코트 모서리 쪽 낮은 카메라(1080p 원본을 앱처럼 1280px로 줄임). 경기 전 몸풀기·악수·모임 포함(경기 시작 5:00쯤). 기록석 점수판은 뒷면이라 안 보임",
    "settings": {
-    "us": "우리팀",
+    "us": "우리팀(연두색 번호)",
     "them": "월토배구",
-    "our_side": "near"
+    "our_side": "near",
+    "sets_total": 2
    },
    "checked_by": "",
    "truth": {
     "complete": false,
     "not_rallies": [],
-    "sets": [],
+    "sets": [
+     {
+      "no": 1,
+      "final": [
+       21,
+       10
+      ]
+     },
+     {
+      "no": 2,
+      "final": [
+       21,
+       14
+      ]
+     }
+    ],
     "rallies": [],
     "checks": []
-   }
+   },
+   "note": "사용자: 1세트 21:10, 2세트 21:14 (우리 팀 연두색 번호가 이긴 것으로 봄)"
   },
   {
    "id": "geumgang",
