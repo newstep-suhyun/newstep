@@ -21,6 +21,9 @@ WIDTH = 1280          # 이 너비로 줄여서 본다
 STEP = 2              # 30fps 기준 2장마다(공 찾기는 매 장)
 BEFORE, AFTER = 1.2, 5.0   # 랠리 시작(서브) 앞뒤로 보는 시간
 NUMBER_SURE = 2.5     # 받는 순간 이만큼 꾸준히 읽힌 번호면 자리보다 번호를 믿는다
+# '확실' 표시: 대형 자리로 정했고(공 옆에서 번호가 세게 읽히면 앞을 가린 다른 선수인 경우가 많았다),
+# 받은 곳이 그 자리에 가깝고(SURE_D 픽셀, 1280 너비 기준) 다음 자리와는 충분히 떨어졌을 때(SURE_M)
+SURE_D, SURE_M = 45.0, 40.0
 
 
 def _frames(cap, t0: float, t1: float, fps: float):
@@ -125,15 +128,17 @@ def _people(img):
 
 def _receiver(people, bx, by):
     """머리·팔꿈치·손목이 공에 가장 가까운 사람(키 대비 0.6 안)."""
-    best = None
+    L = []
     for p in people:
         h = (max(p[15, 1], p[16, 1]) - p[0, 1]) * 1.15
         if h < 30:
             continue
         d = np.min(np.hypot(p[[0, 7, 8, 9, 10], 0] - bx, p[[0, 7, 8, 9, 10], 1] - by)) / h
-        if best is None or d < best[0]:
-            best = (d, p, h)
-    return best if best and best[0] < 0.6 else None
+        L.append((d, p, h))
+    L.sort(key=lambda x: x[0])
+    if not L or L[0][0] >= 0.6:
+        return None
+    return (*L[0], L[1][0] if len(L) > 1 else 9.0)        # 두 번째로 가까운 사람(헷갈림 정도)
 
 
 def _anchor(b):
@@ -189,7 +194,8 @@ def pick_receivers(video, rallies: list[dict], on_progress=None) -> dict:
         rc = _receiver(_people(fr[f]), c[1], c[2])
         if rc is not None:
             from . import jersey
-            _, p, h = rc
+            d1, p, h, d2 = rc
+            item["near"], item["near2"] = round(float(d1), 3), round(float(d2), 3)
             hip = p[[11, 12], :2].mean(0)
             item["at"] = [round(float(hip[0]) / W, 4), round(float(hip[1]) / H, 4)]
             item["_px"] = hip
@@ -224,13 +230,16 @@ def pick_receivers(video, rallies: list[dict], on_progress=None) -> dict:
         v = {int(k): s for k, s in (it.get("votes") or {}).items()}
         if v and max(v.values()) >= NUMBER_SURE:
             it["pick"], it["how"] = max(v, key=v.get), it["how"] + "+number"
-            continue
         S = spots.get(by_our[rid]) or {}
         if not S:
             continue
         x, y = it["_px"]
-        n = min(S, key=lambda q: abs(S[q][0] - x) + 0.5 * abs(S[q][1] - y))
-        it["pick"], it["how"] = n, it["how"] + "+spot"
+        D = sorted((abs(S[q][0] - x) + 0.5 * abs(S[q][1] - y), q) for q in S)
+        it["spot"], it["spot_d"] = D[0][1], round(float(D[0][0]), 1)
+        it["spot_m"] = round(float(D[1][0] - D[0][0]), 1) if len(D) > 1 else 999.0
+        if it["pick"] is None:
+            it["pick"], it["how"] = D[0][1], it["how"] + "+spot"
+            it["sure"] = bool(it["spot_d"] < SURE_D and it["spot_m"] > SURE_M)
     for it in seen.values():
         it.pop("_px", None)
     return {"picks": {str(k): v for k, v in seen.items()},

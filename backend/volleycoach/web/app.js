@@ -3229,14 +3229,15 @@ function renderMatch(id, body) {
       const ap = autoPick(s.id), sug = ap ? ap.pick ?? null : no == null ? suggestReceiver(c, s.our, known) : null;
       const chip = (v, label) => el("button", { type: "button",
         class: `chip${no === v ? " on" : ""}${sug === v ? " suggest" : ""}`, "aria-pressed": no === v ? "true" : "false",
-        onclick: () => pick(s.id, v) }, (no === v ? "✓ " : "") + label + (sug === v ? " · 앱 픽" : ""));
+        onclick: () => pick(s.id, v) }, (no === v ? "✓ " : "") + label + (sug === v ? (ap?.sure ? " · 앱 픽(확실)" : " · 앱 픽") : ""));
       const pickName = (v) => v == null ? "모르겠음" : `${v}${(roster.find((p) => p.no === v) || {}).name ? ` ${roster.find((p) => p.no === v).name}` : ""}`
         + (roster.length && !roster.some((p) => p.no === v) ? " (명단에 없는 번호)" : "");
       const res = s.winner ? (s.winner === "us" ? `${n.us} 득점` : `${n.them} 득점`) : "득점 모름";
       return el("div", { class: "rcv-row" },
         el("div", { class: "small" }, el("b", {}, `${s.set || 1}세트 ${s.before[0]}:${s.before[1]}`),
           el("span", { class: "muted" }, ` · 원본 ${clock(c.t)} · ${res}`),
-          ap ? el("div", { class: "muted" }, `🤖 앱의 픽: ${pickName(ap.pick)}`, no != null && ap.pick != null
+          ap ? el("div", { class: "muted" }, `🤖 앱의 픽: ${pickName(ap.pick)}`,
+            ap.sure ? el("b", { class: "sure-badge" }, " 확실") : null, no != null && ap.pick != null
             ? (ap.pick === no ? " ✅ 맞음" : " ❌ 다름") : "") : null),
         el("button", { type: "button", class: "thumb rcv-thumb", "aria-label": `${clock(c.t)} 받는 장면 보기`,
           onclick: () => playAround(c.t, `${s.set || 1}세트 ${s.before[0]}:${s.before[1]} · 상대 서브를 처음 받은 선수를 골라 주세요`) },
@@ -3248,8 +3249,11 @@ function renderMatch(id, body) {
     const stats = receiveStats(known);
     const judged = known.filter((k) => k.no != null && autoPick(k.s.id));
     const right = judged.filter((k) => (autoPick(k.s.id).pick ?? null) === k.no).length;
+    const sureJ = judged.filter((k) => autoPick(k.s.id).sure);
+    const sureR = sureJ.filter((k) => autoPick(k.s.id).pick === k.no).length;
     const picksNote = m.receive_picks
       ? el("p", { class: "small" }, judged.length ? `🤖 앱의 픽 정확도: 고른 ${judged.length}개 중 ${right}개 맞음 (${Math.round((right / judged.length) * 100)}%)`
+          + (sureJ.length ? ` · '확실' 표시 ${sureJ.length}개 중 ${sureR}개 맞음` : "")
         : "🤖 장면마다 앱이 짐작한 선수(앱의 픽)를 함께 보여 드려요. 직접 고르면 맞았는지 세어 드려요.")
       : m.receive_picks_pending ? el("p", { class: "muted small" }, "🤖 앱의 픽을 만들고 있어요(몇 분 걸려요). 잠시 뒤 새로고침해 주세요.")
       : body.can_rerender ? el("button", { type: "button", class: "btn ghost small", onclick: async (e) => {

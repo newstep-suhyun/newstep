@@ -425,3 +425,4 @@ dialog.rally-player .diag { margin: .3rem .9rem 0; color: #b8c0d0; word-break: b
 .chip.suggest { outline: 2px dashed currentColor; outline-offset: 1px; }
 .rcv-stats { width: 100%; border-collapse: collapse; margin: .5rem 0; font-size: .9rem; }
 .rcv-stats th, .rcv-stats td { text-align: left; padding: .2rem .4rem; border-bottom: 1px solid var(--line, #e3e3e3); }
+.sure-badge { color: #0a7a3d; }

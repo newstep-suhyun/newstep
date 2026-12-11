@@ -1501,7 +1501,9 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
                 return False
             label_id = f"match-{job_id}"
             labels.save(label_id, {"kind": "match", "auto": res["auto"], "truth": truth_from_result(res),
-                                   "settings": res.get("settings") or {}, "keep_video": bool(keep_video)})
+                                   "settings": res.get("settings") or {}, "keep_video": bool(keep_video),
+                                   # 리시브: 코치가 고른 답(settings.receives)과 앱의 픽을 함께 남겨 앱의 픽을 고치는 데 쓴다
+                                   "receive_picks": res.get("receive_picks")})
             video = next(jobs.dir(job_id).glob("input.*"), None)
             if keep_video and video is not None and not (labels.get(label_id) or {}).get("video"):
                 threading.Thread(target=labels.keep_video, args=(label_id, video), daemon=True).start()
@@ -1518,7 +1520,7 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
         gate.check(request)
         check_id(job_id)
         out = jobs.update_match(job_id, clean_match_settings(settings), clean_overrides(overrides))
-        if overrides and not out.get("pending"):
+        if (overrides or (settings or {}).get("receives")) and not out.get("pending"):
             out["video_kept"] = save_match_label(job_id, keep_video)
         return out
 

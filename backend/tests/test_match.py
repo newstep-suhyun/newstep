@@ -1771,3 +1771,26 @@ def test_pick_receivers_skips_unreadable_video(tmp_path):
     bad.write_bytes(b"x" * 10)
     assert receivepick.pick_receivers(bad, [{"id": 1, "start": 1, "end": 5, "our": "near"}]) == {"picks": {}, "spots": {}}
     assert receivepick.pick_receivers(bad, []) == {"picks": {}, "spots": {}}
+
+
+def test_receive_answers_saved_as_label_with_app_picks(tmp_path, monkeypatch):
+    """리시브만 고쳐 저장해도 코치 답과 앱의 픽을 정답 데이터로 남긴다(앱의 픽을 고치는 데 쓴다)."""
+    monkeypatch.setattr(server, "analyze_match", fake_analyze_match)
+    monkeypatch.setattr(server, "match_rerender", fake_rerender)
+    monkeypatch.setattr(server, "pick_receivers", lambda video, rallies: {
+        "picks": {str(r["id"]): {"t": r["start"] + 1, "pos": None, "pick": 7, "how": "kink+spot", "sure": True} for r in rallies},
+        "spots": {}})
+    saved = {}
+    app = server.create_app(data_dir=tmp_path / "d", archive_dir=tmp_path / "a")
+    monkeypatch.setattr(app.state.labels, "save", lambda k, v: saved.__setitem__(k, v))
+    c = TestClient(app)
+    up = c.post("/api/uploads", json={"filename": "s.mp4", "size": 0, "stream": True, "kind": "match",
+                                      "match": {"our_side": "near"}}).json()["upload_id"]
+    c.put(f"/api/uploads/{up}?offset=0", content=b"x" * 10)
+    c.post(f"/api/uploads/{up}/complete", json={"size": 10})
+    m = wait_done(c, up)["match"]
+    rid = next(iter(m["receive_picks"]["picks"]))
+    r = c.post(f"/api/jobs/{up}/match", json={"settings": {**m["settings"], "receives": {rid: 7}}, "overrides": {}})
+    assert r.status_code == 200
+    lab = saved[f"match-{up}"]
+    assert lab["settings"]["receives"] == {rid: 7} and lab["receive_picks"]["picks"][rid]["sure"]
