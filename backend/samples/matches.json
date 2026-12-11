@@ -3247,7 +3247,152 @@
      "1": "독존 앞쪽(흰색)",
      "2": "독존 먼 쪽"
     },
-    "notes": "서버가 공을 들고 걸어 나가 서브해 앱 랠리 시작이 실제 서브보다 몇 초 이를 때가 많아 채점 허용 6초. 2세트 첫 랠리 20:39(코트 교대 뒤)"
+    "notes": "서버가 공을 들고 걸어 나가 서브해 앱 랠리 시작이 실제 서브보다 몇 초 이를 때가 많아 채점 허용 6초. 2세트 첫 랠리 20:39(코트 교대 뒤)",
+    "roster": {
+     "1": "박수현",
+     "2": "박준홍",
+     "3": "이상국",
+     "5": "강재창",
+     "7": "김효경",
+     "8": "김욱",
+     "9": "이명규",
+     "11": "진장수",
+     "13": "하창덕",
+     "15": "예비",
+     "17": "김재환",
+     "18": "남국현",
+     "28": "이정우",
+     "33": "신동석",
+     "42": "김영호",
+     "81": "이충헌",
+     "85": "이병호",
+     "97": "백성식"
+    },
+    "receives": [
+     {
+      "t": 167.6,
+      "set": 1,
+      "player": 85,
+      "name": "이병호",
+      "point": "us",
+      "confidence": "medium",
+      "note": "언더 리시브 뒤 7번이 토스"
+     },
+     {
+      "t": 345.1,
+      "set": 1,
+      "player": 2,
+      "name": "박준홍",
+      "point": "us",
+      "confidence": "high"
+     },
+     {
+      "t": 397.7,
+      "set": 1,
+      "player": 7,
+      "name": "김효경",
+      "point": "them",
+      "confidence": "high",
+      "note": "받은 뒤 2초 만에 상대 득점"
+     },
+     {
+      "t": 415.1,
+      "set": 1,
+      "player": 85,
+      "name": "이병호",
+      "point": "them",
+      "confidence": "high",
+      "note": "오버핸드로 받음"
+     },
+     {
+      "t": 432.7,
+      "set": 1,
+      "player": 28,
+      "name": "이정우",
+      "point": "them",
+      "confidence": "medium",
+      "note": "33번 옆에서 몸 날려 받음"
+     },
+     {
+      "t": 448.2,
+      "set": 1,
+      "player": 7,
+      "name": "김효경",
+      "point": "us",
+      "confidence": "medium",
+      "note": "네트 앞에서 오버핸드로 바로 받음"
+     },
+     {
+      "t": 518.4,
+      "set": 1,
+      "player": 2,
+      "name": "박준홍",
+      "point": "us",
+      "confidence": "high",
+      "note": "오른쪽 뒤 깊은 서브"
+     },
+     {
+      "t": 566.6,
+      "set": 1,
+      "player": 7,
+      "name": "김효경",
+      "point": "us",
+      "confidence": "medium",
+      "note": "네트 앞에서 오버핸드로 바로 받음"
+     },
+     {
+      "t": 624.1,
+      "set": 1,
+      "player": 18,
+      "name": "남국현",
+      "point": "us",
+      "confidence": "high"
+     },
+     {
+      "t": 725.4,
+      "set": 1,
+      "player": 2,
+      "name": "박준홍",
+      "point": "us",
+      "confidence": "high"
+     },
+     {
+      "t": 791.3,
+      "set": 1,
+      "player": 9,
+      "name": "이명규",
+      "point": "us",
+      "confidence": "high"
+     },
+     {
+      "t": 941.7,
+      "set": 1,
+      "player": null,
+      "name": null,
+      "point": "us",
+      "confidence": "high",
+      "note": "아무도 안 건드림(18번이 피함). 서브 범실로 독존 득점"
+     },
+     {
+      "t": 989.4,
+      "set": 1,
+      "player": 7,
+      "name": "김효경",
+      "point": "us",
+      "confidence": "medium",
+      "note": "네트 앞에서 뛰어 오버핸드로 받음"
+     },
+     {
+      "t": 1040.0,
+      "set": 1,
+      "player": 7,
+      "name": "김효경",
+      "point": "us",
+      "confidence": "low",
+      "note": "33번 뒤에서 받음. 등번호가 가려 7번으로 추정(28번일 수도)"
+     }
+    ],
+    "receives_note": "리시브 정답 초안: 4강 1세트 에이퀵 서브 14개. 화면으로 첫 터치 선수를 봄(Claude). confidence low/medium은 사용자 확인 필요"
    }
   },
   {
