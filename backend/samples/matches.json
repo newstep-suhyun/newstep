@@ -2607,7 +2607,1185 @@
      "1": "독존 먼 쪽(흰색)",
      "2": "독존 앞쪽(흰색)"
     },
-    "notes": "득점 순서는 사용자 득점표. 서브 팀 = 앞 랠리 득점 팀. 서브 시각은 두 영상(본·반대쪽) 랠리 시작 중 늦은 쪽, 엇갈린 39곳은 화면에서 서브 순간 확인(먼 쪽 서브는 반대쪽 영상으로). not_rallies: 0:36 몸풀기"
+    "notes": "득점 순서는 사용자 득점표. 서브 팀 = 앞 랠리 득점 팀. 서브 시각은 두 영상(본·반대쪽) 랠리 시작 중 늦은 쪽, 엇갈린 39곳은 화면에서 서브 순간 확인(먼 쪽 서브는 반대쪽 영상으로). not_rallies: 0:36 몸풀기",
+    "tol": 6
+   }
+  },
+  {
+   "id": "namhae-sf",
+   "file": "nh_aq.mp4",
+   "desc": "2026 남해보물섬기 4강 독존 vs 에이퀵. 독존 쪽 코트 옆 낮은 카메라(1280px). 반대쪽 영상 nh_aq2.mp4(본 영상 = 반대쪽 - 31.0초). 경기 전 몸풀기 포함(첫 서브 2:47쯤)",
+   "settings": {
+    "us": "독존",
+    "them": "에이퀵",
+    "our_side": "near",
+    "sets_total": 2
+   },
+   "second": {
+    "file": "nh_aq2.mp4",
+    "lag": -31.0
+   },
+   "checked_by": "사용자(득점표 전체) + claude(두 영상에 맞춤, 첫 서브 화면 확인)",
+   "note": "사용자 득점표: 독존 21:13, 21:19(득점표엔 19:21로 적힘, 에이퀵:독존 순). 작전 타임 1세트 4:0·15:10, 2세트 12:9·19:16·20:19. 두 세트 모두 에이퀵이 먼저 서브(화면 확인)",
+   "truth": {
+    "complete": true,
+    "tol": 6,
+    "not_rallies": [],
+    "sets": [
+     {
+      "no": 1,
+      "final": [
+       21,
+       13
+      ]
+     },
+     {
+      "no": 2,
+      "final": [
+       21,
+       19
+      ]
+     }
+    ],
+    "rallies": [
+     {
+      "t": 167.6,
+      "side": "far",
+      "set": 1,
+      "serve": "them",
+      "point": "us",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 189.0,
+      "side": "near",
+      "set": 1,
+      "serve": "us",
+      "point": "us",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 211.4,
+      "side": "near",
+      "set": 1,
+      "serve": "us",
+      "point": "us",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 242.9,
+      "side": "near",
+      "set": 1,
+      "serve": "us",
+      "point": "us",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 319.8,
+      "side": "near",
+      "set": 1,
+      "serve": "us",
+      "point": "them",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 345.1,
+      "side": "far",
+      "set": 1,
+      "serve": "them",
+      "point": "us",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 380.8,
+      "side": "near",
+      "set": 1,
+      "serve": "us",
+      "point": "them",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 397.7,
+      "side": "far",
+      "set": 1,
+      "serve": "them",
+      "point": "them",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 415.1,
+      "side": "far",
+      "set": 1,
+      "serve": "them",
+      "point": "them",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 432.7,
+      "side": "far",
+      "set": 1,
+      "serve": "them",
+      "point": "them",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 448.2,
+      "side": "far",
+      "set": 1,
+      "serve": "them",
+      "point": "us",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 468.8,
+      "side": "near",
+      "set": 1,
+      "serve": "us",
+      "point": "us",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 486.6,
+      "side": "near",
+      "set": 1,
+      "serve": "us",
+      "point": "them",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 518.4,
+      "side": "far",
+      "set": 1,
+      "serve": "them",
+      "point": "us",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 537.6,
+      "side": "near",
+      "set": 1,
+      "serve": "us",
+      "point": "them",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 566.6,
+      "side": "far",
+      "set": 1,
+      "serve": "them",
+      "point": "us",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 583.8,
+      "side": "near",
+      "set": 1,
+      "serve": "us",
+      "point": "them",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 624.1,
+      "side": "far",
+      "set": 1,
+      "serve": "them",
+      "point": "us",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 663.9,
+      "side": "near",
+      "set": 1,
+      "serve": "us",
+      "point": "us",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 688.6,
+      "side": "near",
+      "set": 1,
+      "serve": "us",
+      "point": "them",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 725.4,
+      "side": "far",
+      "set": 1,
+      "serve": "them",
+      "point": "us",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 745.9,
+      "side": "near",
+      "set": 1,
+      "serve": "us",
+      "point": "us",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 764.9,
+      "side": "near",
+      "set": 1,
+      "serve": "us",
+      "point": "them",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 791.3,
+      "side": "far",
+      "set": 1,
+      "serve": "them",
+      "point": "us",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 822.0,
+      "side": "near",
+      "set": 1,
+      "serve": "us",
+      "point": "us",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 886.8,
+      "side": "near",
+      "set": 1,
+      "serve": "us",
+      "point": "us",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 919.5,
+      "side": "near",
+      "set": 1,
+      "serve": "us",
+      "point": "them",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 941.7,
+      "side": "far",
+      "set": 1,
+      "serve": "them",
+      "point": "us",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 962.5,
+      "side": "near",
+      "set": 1,
+      "serve": "us",
+      "point": "them",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 989.4,
+      "side": "far",
+      "set": 1,
+      "serve": "them",
+      "point": "us",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 1018.4,
+      "side": "near",
+      "set": 1,
+      "serve": "us",
+      "point": "them",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 1040.0,
+      "side": "far",
+      "set": 1,
+      "serve": "them",
+      "point": "us",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 1078.5,
+      "side": "near",
+      "set": 1,
+      "serve": "us",
+      "point": "us",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 1100.5,
+      "side": "near",
+      "set": 1,
+      "serve": "us",
+      "point": "us",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 1239.0,
+      "side": "near",
+      "set": 2,
+      "serve": "them",
+      "point": "us",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 1257.0,
+      "side": "far",
+      "set": 2,
+      "serve": "us",
+      "point": "us",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 1280.0,
+      "side": "far",
+      "set": 2,
+      "serve": "us",
+      "point": "us",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 1317.7,
+      "side": "far",
+      "set": 2,
+      "serve": "us",
+      "point": "them",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 1340.3,
+      "side": "near",
+      "set": 2,
+      "serve": "them",
+      "point": "them",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 1359.3,
+      "side": "near",
+      "set": 2,
+      "serve": "them",
+      "point": "us",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 1378.8,
+      "side": "far",
+      "set": 2,
+      "serve": "us",
+      "point": "them",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 1403.8,
+      "side": "near",
+      "set": 2,
+      "serve": "them",
+      "point": "them",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 1427.1,
+      "side": "near",
+      "set": 2,
+      "serve": "them",
+      "point": "us",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 1445.9,
+      "side": "far",
+      "set": 2,
+      "serve": "us",
+      "point": "them",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 1463.6,
+      "side": "near",
+      "set": 2,
+      "serve": "them",
+      "point": "them",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 1486.0,
+      "side": "near",
+      "set": 2,
+      "serve": "them",
+      "point": "us",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 1504.2,
+      "side": "far",
+      "set": 2,
+      "serve": "us",
+      "point": "them",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 1528.9,
+      "side": "near",
+      "set": 2,
+      "serve": "them",
+      "point": "us",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 1555.6,
+      "side": "far",
+      "set": 2,
+      "serve": "us",
+      "point": "us",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 1577.2,
+      "side": "far",
+      "set": 2,
+      "serve": "us",
+      "point": "them",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 1609.6,
+      "side": "near",
+      "set": 2,
+      "serve": "them",
+      "point": "us",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 1626.9,
+      "side": "far",
+      "set": 2,
+      "serve": "us",
+      "point": "us",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 1642.6,
+      "side": "far",
+      "set": 2,
+      "serve": "us",
+      "point": "them",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 1668.0,
+      "side": "near",
+      "set": 2,
+      "serve": "them",
+      "point": "us",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 1722.5,
+      "side": "far",
+      "set": 2,
+      "serve": "us",
+      "point": "us",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 1814.0,
+      "side": "far",
+      "set": 2,
+      "serve": "us",
+      "point": "them",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 1848.7,
+      "side": "near",
+      "set": 2,
+      "serve": "them",
+      "point": "them",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 1900.3,
+      "side": "near",
+      "set": 2,
+      "serve": "them",
+      "point": "us",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 1922.8,
+      "side": "far",
+      "set": 2,
+      "serve": "us",
+      "point": "them",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 1951.1,
+      "side": "near",
+      "set": 2,
+      "serve": "them",
+      "point": "them",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 1962.1,
+      "side": "near",
+      "set": 2,
+      "serve": "them",
+      "point": "us",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 1998.6,
+      "side": "far",
+      "set": 2,
+      "serve": "us",
+      "point": "them",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 2025.2,
+      "side": "near",
+      "set": 2,
+      "serve": "them",
+      "point": "them",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 2048.7,
+      "side": "near",
+      "set": 2,
+      "serve": "them",
+      "point": "us",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 2067.6,
+      "side": "far",
+      "set": 2,
+      "serve": "us",
+      "point": "us",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 2083.5,
+      "side": "far",
+      "set": 2,
+      "serve": "us",
+      "point": "them",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 2108.2,
+      "side": "near",
+      "set": 2,
+      "serve": "them",
+      "point": "us",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 2132.5,
+      "side": "far",
+      "set": 2,
+      "serve": "us",
+      "point": "us",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 2170.0,
+      "side": "far",
+      "set": 2,
+      "serve": "us",
+      "point": "us",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 2247.7,
+      "side": "far",
+      "set": 2,
+      "serve": "us",
+      "point": "them",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 2278.8,
+      "side": "near",
+      "set": 2,
+      "serve": "them",
+      "point": "us",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 2301.2,
+      "side": "far",
+      "set": 2,
+      "serve": "us",
+      "point": "them",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 2317.6,
+      "side": "near",
+      "set": 2,
+      "serve": "them",
+      "point": "them",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     },
+     {
+      "t": 2390.0,
+      "side": "near",
+      "set": 2,
+      "serve": "them",
+      "point": "us",
+      "note": "두 영상 랠리 시작 중 늦은 쪽(득점표를 두 영상에 맞춤)"
+     }
+    ],
+    "checks": [],
+    "first_serve": 167.6,
+    "sides_by_set": {
+     "1": "독존 앞쪽(흰색)",
+     "2": "독존 먼 쪽"
+    },
+    "notes": "서버가 공을 들고 걸어 나가 서브해 앱 랠리 시작이 실제 서브보다 몇 초 이를 때가 많아 채점 허용 6초. 2세트 첫 랠리 20:39(코트 교대 뒤)"
+   }
+  },
+  {
+   "id": "namhae-final",
+   "file": "nh_sc.mp4",
+   "desc": "2026 남해보물섬기 결승 독존 vs 순천EST. 독존 쪽 코트 옆 낮은 카메라(1280px). 반대쪽 영상 nh_sc2.mp4(본 영상 = 반대쪽 - 53.94초). 경기 전 몸풀기 포함(첫 서브 2:10쯤)",
+   "settings": {
+    "us": "독존",
+    "them": "순천EST",
+    "our_side": "far",
+    "sets_total": 2
+   },
+   "second": {
+    "file": "nh_sc2.mp4",
+    "lag": -53.94
+   },
+   "checked_by": "사용자(득점표 전체) + claude(서브 호루라기에 맞춤)",
+   "note": "사용자 득점표: 독존 21:3, 21:16. 작전 타임 1세트 9:2, 2세트 0:3·7:12·13:15·16:15. 두 세트 모두 순천이 먼저 서브",
+   "truth": {
+    "complete": true,
+    "tol": 6,
+    "not_rallies": [
+     772.0,
+     852.5
+    ],
+    "sets": [
+     {
+      "no": 1,
+      "final": [
+       21,
+       3
+      ]
+     },
+     {
+      "no": 2,
+      "final": [
+       21,
+       16
+      ]
+     }
+    ],
+    "rallies": [
+     {
+      "t": 133.2,
+      "side": "near",
+      "set": 1,
+      "serve": "them",
+      "point": "us",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     },
+     {
+      "t": 166.1,
+      "side": "far",
+      "set": 1,
+      "serve": "us",
+      "point": "us",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     },
+     {
+      "t": 187.3,
+      "side": "far",
+      "set": 1,
+      "serve": "us",
+      "point": "us",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     },
+     {
+      "t": 204.5,
+      "side": "far",
+      "set": 1,
+      "serve": "us",
+      "point": "us",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     },
+     {
+      "t": 243.9,
+      "side": "far",
+      "set": 1,
+      "serve": "us",
+      "point": "us",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     },
+     {
+      "t": 262.0,
+      "side": "far",
+      "set": 1,
+      "serve": "us",
+      "point": "us",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     },
+     {
+      "t": 289.3,
+      "side": "far",
+      "set": 1,
+      "serve": "us",
+      "point": "them",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     },
+     {
+      "t": 307.5,
+      "side": "near",
+      "set": 1,
+      "serve": "them",
+      "point": "them",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     },
+     {
+      "t": 328.2,
+      "side": "near",
+      "set": 1,
+      "serve": "them",
+      "point": "us",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     },
+     {
+      "t": 352.3,
+      "side": "far",
+      "set": 1,
+      "serve": "us",
+      "point": "us",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     },
+     {
+      "t": 380.4,
+      "side": "far",
+      "set": 1,
+      "serve": "us",
+      "point": "us",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     },
+     {
+      "t": 434.1,
+      "side": "far",
+      "set": 1,
+      "serve": "us",
+      "point": "us",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     },
+     {
+      "t": 456.0,
+      "side": "far",
+      "set": 1,
+      "serve": "us",
+      "point": "us",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     },
+     {
+      "t": 484.5,
+      "side": "far",
+      "set": 1,
+      "serve": "us",
+      "point": "us",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     },
+     {
+      "t": 511.4,
+      "side": "far",
+      "set": 1,
+      "serve": "us",
+      "point": "us",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     },
+     {
+      "t": 539.7,
+      "side": "far",
+      "set": 1,
+      "serve": "us",
+      "point": "us",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     },
+     {
+      "t": 598.7,
+      "side": "far",
+      "set": 1,
+      "serve": "us",
+      "point": "us",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     },
+     {
+      "t": 612.4,
+      "side": "far",
+      "set": 1,
+      "serve": "us",
+      "point": "us",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     },
+     {
+      "t": 642.1,
+      "side": "far",
+      "set": 1,
+      "serve": "us",
+      "point": "us",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     },
+     {
+      "t": 667.7,
+      "side": "far",
+      "set": 1,
+      "serve": "us",
+      "point": "them",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     },
+     {
+      "t": 700.1,
+      "side": "near",
+      "set": 1,
+      "serve": "them",
+      "point": "us",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     },
+     {
+      "t": 722.3,
+      "side": "far",
+      "set": 1,
+      "serve": "us",
+      "point": "us",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     },
+     {
+      "t": 753.6,
+      "side": "far",
+      "set": 1,
+      "serve": "us",
+      "point": "us",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     },
+     {
+      "t": 772.0,
+      "side": "far",
+      "set": 1,
+      "serve": "us",
+      "point": "us",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     },
+     {
+      "t": 885.6,
+      "side": "far",
+      "set": 2,
+      "serve": "them",
+      "point": "them",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     },
+     {
+      "t": 914.2,
+      "side": "far",
+      "set": 2,
+      "serve": "them",
+      "point": "them",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     },
+     {
+      "t": 947.6,
+      "side": "far",
+      "set": 2,
+      "serve": "them",
+      "point": "them",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     },
+     {
+      "t": 1020.2,
+      "side": "far",
+      "set": 2,
+      "serve": "them",
+      "point": "us",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     },
+     {
+      "t": 1040.4,
+      "side": "near",
+      "set": 2,
+      "serve": "us",
+      "point": "us",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     },
+     {
+      "t": 1065.7,
+      "side": "near",
+      "set": 2,
+      "serve": "us",
+      "point": "us",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     },
+     {
+      "t": 1096.3,
+      "side": "near",
+      "set": 2,
+      "serve": "us",
+      "point": "them",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     },
+     {
+      "t": 1119.3,
+      "side": "far",
+      "set": 2,
+      "serve": "them",
+      "point": "them",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     },
+     {
+      "t": 1147.1,
+      "side": "far",
+      "set": 2,
+      "serve": "them",
+      "point": "us",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     },
+     {
+      "t": 1169.6,
+      "side": "near",
+      "set": 2,
+      "serve": "us",
+      "point": "us",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     },
+     {
+      "t": 1186.2,
+      "side": "near",
+      "set": 2,
+      "serve": "us",
+      "point": "us",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     },
+     {
+      "t": 1215.2,
+      "side": "near",
+      "set": 2,
+      "serve": "us",
+      "point": "them",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     },
+     {
+      "t": 1236.0,
+      "side": "far",
+      "set": 2,
+      "serve": "them",
+      "point": "us",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     },
+     {
+      "t": 1262.4,
+      "side": "near",
+      "set": 2,
+      "serve": "us",
+      "point": "them",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     },
+     {
+      "t": 1286.8,
+      "side": "far",
+      "set": 2,
+      "serve": "them",
+      "point": "them",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     },
+     {
+      "t": 1309.4,
+      "side": "far",
+      "set": 2,
+      "serve": "them",
+      "point": "them",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     },
+     {
+      "t": 1342.8,
+      "side": "far",
+      "set": 2,
+      "serve": "them",
+      "point": "them",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     },
+     {
+      "t": 1359.1,
+      "side": "far",
+      "set": 2,
+      "serve": "them",
+      "point": "them",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     },
+     {
+      "t": 1385.9,
+      "side": "far",
+      "set": 2,
+      "serve": "them",
+      "point": "them",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     },
+     {
+      "t": 1453.5,
+      "side": "far",
+      "set": 2,
+      "serve": "them",
+      "point": "us",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     },
+     {
+      "t": 1476.1,
+      "side": "near",
+      "set": 2,
+      "serve": "us",
+      "point": "them",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     },
+     {
+      "t": 1494.5,
+      "side": "far",
+      "set": 2,
+      "serve": "them",
+      "point": "us",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     },
+     {
+      "t": 1515.8,
+      "side": "near",
+      "set": 2,
+      "serve": "us",
+      "point": "us",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     },
+     {
+      "t": 1568.3,
+      "side": "near",
+      "set": 2,
+      "serve": "us",
+      "point": "them",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     },
+     {
+      "t": 1605.1,
+      "side": "far",
+      "set": 2,
+      "serve": "them",
+      "point": "them",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     },
+     {
+      "t": 1632.4,
+      "side": "far",
+      "set": 2,
+      "serve": "them",
+      "point": "us",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     },
+     {
+      "t": 1640.6,
+      "side": "near",
+      "set": 2,
+      "serve": "us",
+      "point": "us",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     },
+     {
+      "t": 1675.7,
+      "side": "near",
+      "set": 2,
+      "serve": "us",
+      "point": "us",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     },
+     {
+      "t": 1761.3,
+      "side": "near",
+      "set": 2,
+      "serve": "us",
+      "point": "us",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     },
+     {
+      "t": 1776.6,
+      "side": "near",
+      "set": 2,
+      "serve": "us",
+      "point": "us",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     },
+     {
+      "t": 1833.9,
+      "side": "near",
+      "set": 2,
+      "serve": "us",
+      "point": "us",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     },
+     {
+      "t": 1929.2,
+      "side": "near",
+      "set": 2,
+      "serve": "us",
+      "point": "us",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     },
+     {
+      "t": 1951.6,
+      "side": "near",
+      "set": 2,
+      "serve": "us",
+      "point": "them",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     },
+     {
+      "t": 1992.6,
+      "side": "far",
+      "set": 2,
+      "serve": "them",
+      "point": "us",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     },
+     {
+      "t": 2028.1,
+      "side": "near",
+      "set": 2,
+      "serve": "us",
+      "point": "us",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     },
+     {
+      "t": 2054.6,
+      "side": "near",
+      "set": 2,
+      "serve": "us",
+      "point": "us",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     },
+     {
+      "t": 2080.5,
+      "side": "near",
+      "set": 2,
+      "serve": "us",
+      "point": "us",
+      "note": "서브 호루라기 뒤 두 영상 랠리 시작 중 늦은 쪽"
+     }
+    ],
+    "checks": [],
+    "first_serve": 133.2,
+    "sides_by_set": {
+     "1": "독존 먼 쪽(흰색)",
+     "2": "독존 앞쪽"
+    },
+    "notes": "랠리 = 주심 서브 호루라기(9:33 호루라기 뒤 서브 없음, 9:46 다시 붊). 12:52는 세트 끝난 뒤 공 줍기, 14:09는 코트 교대 뒤 몸풀기. 35:00·35:12는 경기 끝난 뒤"
    }
   }
  ]

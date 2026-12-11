@@ -51,6 +51,7 @@ def truth_flow(truth: dict) -> list[tuple[int, int]]:
 def evaluate(res: dict, truth: dict, tol: float = MATCH_TOL) -> dict:
     """res: 점수까지 센 자동 결과(score_match 뒤). truth: 위 형식의 정답."""
     from .match import with_layout              # 세트마다 답한 서브 쪽을 넣은 랠리로 채점한다
+    tol = truth.get("tol") or tol              # 서브 시각을 대략만 아는 정답은 허용 폭을 따로 적어 둔다
     overrides = {str(k): v for k, v in (res.get("overrides") or {}).items()}
     rallies = with_layout(res)["rallies"]
     rows = {s["id"]: s for s in res.get("score") or []}
