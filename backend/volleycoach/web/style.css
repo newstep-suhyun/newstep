@@ -415,3 +415,13 @@ dialog.rally-player .diag { margin: .3rem .9rem 0; color: #b8c0d0; word-break: b
 .chip.ghost { color: var(--muted); }
 .moment-edit .keep { display: flex; gap: .4rem; align-items: flex-start; margin: .7rem 0; color: var(--muted); }
 .badge.fixed { background: #eef4ff; margin-left: .25rem; padding: 0 .3rem; }
+
+/* 리시브 기록 */
+.receive-card input[type=text] { width: 100%; margin: .25rem 0 .5rem; }
+.rcv-row { border-top: 1px solid var(--line, #e3e3e3); padding-top: .5rem; margin-top: .5rem; }
+.rcv-row .rcv-thumb { display: block; position: relative; padding: 0; border: 0; background: none; cursor: pointer; border-radius: 8px; overflow: hidden; margin: .35rem 0; width: 320px; max-width: 100%; }
+.rcv-row .rcv-thumb img { width: 100%; height: auto; display: block; }
+.rcv-row .chips button.chip { cursor: pointer; }
+.chip.suggest { outline: 2px dashed currentColor; outline-offset: 1px; }
+.rcv-stats { width: 100%; border-collapse: collapse; margin: .5rem 0; font-size: .9rem; }
+.rcv-stats th, .rcv-stats td { text-align: left; padding: .2rem .4rem; border-bottom: 1px solid var(--line, #e3e3e3); }

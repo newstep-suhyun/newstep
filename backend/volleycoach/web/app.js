@@ -2005,12 +2005,12 @@ function scoreRallies(rallies, ourSide, overrides = {}, target = 21, firstSet = 
     }
     const fixed = overrides[String(r.id)];
     const winner = fixed === "us" || fixed === "them" ? fixed : auto;
-    const before = [us, them];
+    const before = [us, them], our = side;
     if (!over && winner === "us") us++;
     else if (!over && winner === "them") them++;
     if (!over && winner && deciding && !swapped && Math.max(us, them) >= SWITCH_AT) { side = flip[side]; swapped = true; }
     const row = { id: r.id, server, winner, auto, fixed: fixed === "us" || fixed === "them", before, after: [us, them],
-      after_end: over, set: n, target: tgt };
+      after_end: over, set: n, target: tgt, our };
     if (pre.length) row.missed_before = pre;
     const post = over ? [] : addMissed(missA[String(r.id)]);
     if (post.length) { row.missed_after = post; row.after = [us, them]; }
@@ -2042,6 +2042,51 @@ function setsOf(score) {
     d.forced = d.forced || !!s.set_forced;
   }
   return [...sets.values()];
+}
+
+// 리시브 장면 시각: 서브 공(랠리의 첫 비행) 바로 뒤에 시작하는 비행이 있으면 그게 리시브, 없으면 서브 공이 끝난 순간
+function receiveContact(r, flights) {
+  const fl = flights.filter((f) => f[0] >= r.start - 0.5 && f[0] <= r.end).sort((a, b) => a[0] - b[0]);
+  if (!fl.length) return { t: r.start + 1.5, pos: null };
+  const sv = fl[0];
+  const nx = fl.find((f) => f !== sv && f[0] >= sv[1] - 0.1 && f[0] <= sv[1] + 0.8);
+  return nx ? { t: nx[0], pos: [nx[2], nx[3]] } : { t: sv[1], pos: null };
+}
+
+// 추천 번호: 같은 코트 쪽에서 이미 고른 리시브 중 받은 자리가 가장 가까운 선수(9인제는 자리가 고정)
+function suggestReceiver(c, our, known, far = 0.18) {
+  if (!c?.pos) return null;
+  let best = null, bd = far;
+  for (const k of known) {
+    if (k.no == null || k.no < 0 || !k.c?.pos || k.s.our !== our) continue;
+    const d = Math.hypot(k.c.pos[0] - c.pos[0], k.c.pos[1] - c.pos[1]);
+    if (d < bd) { bd = d; best = k.no; }
+  }
+  return best;
+}
+
+// 선수별 리시브 수와 그 랠리를 우리가 이긴 수(서브권 되찾기)
+function receiveStats(known) {
+  const by = {};
+  for (const k of known) {
+    if (k.no == null) continue;
+    const x = by[k.no] || (by[k.no] = { no: k.no, n: 0, won: 0 });
+    x.n++; if (k.s.winner === "us") x.won++;
+  }
+  return Object.values(by).sort((a, b) => (a.no === -1) - (b.no === -1) || b.n - a.n || a.no - b.no);
+}
+
+// "7 김효경, 2 박준홍" → [{no: 7, name: "김효경"}, ...]
+function parseRoster(text) {
+  const out = [], seen = new Set();
+  for (const part of String(text).split(/[,，\n]+/)) {
+    const mm = part.trim().match(/^#?(\d{1,2})\s*(?:번)?\s*(.*)$/);
+    if (!mm) continue;
+    const no = Number(mm[1]);
+    if (seen.has(no)) continue;
+    seen.add(no); out.push({ no, name: mm[2].trim().slice(0, 12) });
+  }
+  return out.slice(0, 30);
 }
 
 function matchStats(rallies, score) {
@@ -2760,11 +2805,12 @@ function renderMatch(id, body) {
   const videoCard = el("section", { class: "card" });
   const statsCard = el("section", { class: "card" });
   const listCard = el("section", { class: "card rally-card" });
+  const receiveCard = el("section", { class: "card receive-card" });
   const editCard = el("section", { class: "card" });
   const saveBar = el("div", { class: "save-bar", hidden: true });
   // 고친 랠리·점수는 경기 분석 정확도를 재는 정답으로도 모은다. 영상 보관은 사용자가 고를 때만
   const keepMatch = el("input", { type: "checkbox" });
-  app.replaceChildren(head, saveBar, videoCard, statsCard, listCard, editCard,
+  app.replaceChildren(head, saveBar, videoCard, statsCard, receiveCard, listCard, editCard,
     el("p", { class: "center" }, el("a", { href: "#/match", class: "btn ghost" }, "← 경기 분석 처음으로")));
 
   const dirty = () => JSON.stringify(settings) !== saved.settings || JSON.stringify(overrides) !== saved.overrides;
@@ -3148,6 +3194,68 @@ function renderMatch(id, body) {
     ].filter(Boolean));
     return box;
   };
+  // 리시브 기록: 상대 서브마다 처음 받은 선수를 코치가 고른다. 앱은 받는 순간 장면과 추천 번호를 보여 준다
+  let rcvShowAll = false;
+  const contacts = {};
+  const contactOf = (r) => contacts[r.id] || (contacts[r.id] = receiveContact(r, m.flights_all || []));
+  const playAround = (t, caption) => {
+    if (!srcUrl) return openViewer(`api/jobs/${id}/frame?t=${t.toFixed(1)}`, caption);
+    const v = el("video", { src: `${srcUrl}#t=${Math.max(0, t - 2.5).toFixed(1)},${(t + 3).toFixed(1)}`, controls: true, autoplay: true, playsinline: true });
+    const d = el("dialog", { class: "rally-player" },
+      el("form", { method: "dialog" }, el("button", { class: "close", "aria-label": "닫기" }, "✕")), v, el("p", { class: "small" }, caption));
+    d.addEventListener("close", () => { v.pause(); d.remove(); });
+    app.append(d); d.showModal();
+  };
+  const paintReceives = (score, n) => {
+    const roster = settings.roster || [];
+    const ans = settings.receives || {};
+    const rows = score.filter((s) => s.server === "them" && !s.after_end && !s.warmup && overrides[String(s.id)] !== "skip" && byRally[s.id]);
+    if (!rows.length) { receiveCard.replaceChildren(); receiveCard.hidden = true; return; }
+    receiveCard.hidden = false;
+    const pick = (rid, no) => {
+      const cur = { ...(settings.receives || {}) };
+      if (cur[String(rid)] === no) delete cur[String(rid)]; else cur[String(rid)] = no;
+      settings.receives = Object.keys(cur).length ? cur : null;
+      paint();
+    };
+    const done = rows.filter((s) => ans[String(s.id)] != null).length;
+    const known = rows.map((s) => ({ s, c: contactOf(byRally[s.id]), no: ans[String(s.id)] }));
+    const input = el("input", { type: "text", value: roster.map((p) => `${p.no} ${p.name}`.trim()).join(", "),
+      placeholder: "예: 7 김효경, 2 박준홍, 85 이병호", "aria-label": "우리 팀 명단(등번호 이름)" });
+    input.addEventListener("change", () => { settings.roster = parseRoster(input.value); paint(); });
+    const items = known.filter((k) => rcvShowAll || k.no == null).map(({ s, c, no }) => {
+      const sug = no == null ? suggestReceiver(c, s.our, known) : null;
+      const chip = (v, label) => el("button", { type: "button",
+        class: `chip${no === v ? " on" : ""}${sug === v ? " suggest" : ""}`, "aria-pressed": no === v ? "true" : "false",
+        onclick: () => pick(s.id, v) }, (no === v ? "✓ " : sug === v ? "추천 " : "") + label);
+      const res = s.winner ? (s.winner === "us" ? `${n.us} 득점` : `${n.them} 득점`) : "득점 모름";
+      return el("div", { class: "rcv-row" },
+        el("div", { class: "small" }, el("b", {}, `${s.set || 1}세트 ${s.before[0]}:${s.before[1]}`),
+          el("span", { class: "muted" }, ` · 원본 ${clock(c.t)} · ${res}`)),
+        el("button", { type: "button", class: "thumb rcv-thumb", "aria-label": `${clock(c.t)} 받는 장면 보기`,
+          onclick: () => playAround(c.t, `${s.set || 1}세트 ${s.before[0]}:${s.before[1]} · 상대 서브를 처음 받은 선수를 골라 주세요`) },
+          el("img", { src: `api/jobs/${id}/frame?t=${c.t.toFixed(1)}`, alt: "", loading: "lazy", width: 320, height: 180,
+            onerror: (e) => { e.target.closest(".rcv-thumb").hidden = true; } }),
+          srcUrl ? el("span", { class: "play-badge" }, "▶") : null),
+        el("div", { class: "chips" }, ...roster.map((p) => chip(p.no, `${p.no}${p.name ? ` ${p.name}` : ""}`)), chip(-1, "안 건드림")));
+    });
+    const stats = receiveStats(known);
+    receiveCard.replaceChildren(...[
+      el("h2", {}, "🙋 리시브 기록"),
+      el("p", { class: "muted small" }, `${n.them} 서브 ${rows.length}개 중 ${done}개를 골랐어요. 장면을 누르면 받는 순간 앞뒤 영상이 나와요. '추천'은 앞에서 고른 선수 자리를 보고 앱이 짐작한 번호예요.`),
+      el("label", { class: "small" }, "우리 팀 명단 (등번호 이름, 쉼표로 구분)"), input,
+      roster.length ? null : el("p", { class: "note-warn small" }, "명단을 먼저 넣으면 장면마다 번호를 눌러 고를 수 있어요."),
+      stats.length ? el("table", { class: "rcv-stats" },
+        el("thead", {}, el("tr", {}, el("th", {}, "선수"), el("th", {}, "받은 수"), el("th", {}, `받은 뒤 ${n.us} 득점`))),
+        el("tbody", {}, ...stats.map((x) => el("tr", {},
+          el("td", {}, x.no === -1 ? "안 건드림" : `${x.no} ${(roster.find((p) => p.no === x.no) || {}).name || ""}`),
+          el("td", {}, String(x.n)), el("td", {}, `${x.won}/${x.n} (${Math.round((x.won / x.n) * 100)}%)`))))) : null,
+      roster.length ? el("div", {}, ...items) : null,
+      roster.length && done ? el("button", { type: "button", class: "btn ghost small", onclick: () => { rcvShowAll = !rcvShowAll; paint(); } },
+        rcvShowAll ? "고른 장면 숨기기" : `고른 장면도 보기 (${done}개)`) : null,
+      roster.length && !items.length ? el("p", { class: "small" }, "✅ 모두 골랐어요. '리시브 기록 저장'을 눌러 주세요.") : null,
+    ].filter(Boolean));
+  };
   const reviewBox = () => {
     const q = doubtful();
     if (!q.length) return null;
@@ -3217,6 +3325,8 @@ function renderMatch(id, body) {
         scoreFlow(score.filter((s) => (s.set || 1) === x.no), n) || el("p", { class: "muted small" }, "랠리가 적어 그리지 않았어요.")])
         : [scoreFlow(score, n) || el("p", { class: "muted small" }, "랠리가 적어 점수 흐름을 그리지 않았어요.")]),
       el("p", { class: "muted small" }, `${n.us} 서브 때 득점률이 높으면 서브·수비가 좋았고, ${n.them} 서브 때 득점률이 높으면 리시브·공격으로 서브권을 잘 되찾은 거예요.`));
+
+    paintReceives(score, n);
 
     // 랠리 목록
     const byId = Object.fromEntries(score.map((s) => [s.id, s]));
@@ -3313,13 +3423,20 @@ function renderMatch(id, body) {
 
     // 저장 막대
     saveBar.hidden = !dirty();
+    const notesOnly = JSON.stringify(overrides) === saved.overrides && (() => {
+      const old = JSON.parse(saved.settings || "{}");
+      return [...new Set([...Object.keys(old), ...Object.keys(settings)])]
+        .every((k) => k === "roster" || k === "receives" || JSON.stringify(old[k] ?? null) === JSON.stringify(settings[k] ?? null));
+    })();
     saveBar.replaceChildren(...[
-      el("span", {}, "고친 내용이 있어요."),
-      body.can_rerender
+      el("span", {}, notesOnly ? "리시브 기록을 고쳤어요." : "고친 내용이 있어요."),
+      notesOnly
+        ? el("button", { class: "btn small", type: "button", onclick: (e) => saveMatch(id, settings, overrides, e.target, keepMatch.checked) }, "리시브 기록 저장")
+        : body.can_rerender
         ? el("button", { class: "btn small", type: "button", onclick: (e) => saveMatch(id, settings, overrides, e.target, keepMatch.checked) }, "저장하고 영상 다시 만들기")
         : el("button", { class: "btn small", type: "button", onclick: (e) => saveMatch(id, settings, overrides, e.target, keepMatch.checked) }, "점수 저장"),
-      body.can_rerender ? null : el("span", { class: "muted small" }, "원본 영상이 서버에서 지워져 영상은 다시 만들 수 없어요."),
-      body.can_rerender ? el("label", { class: "small keep" }, keepMatch,
+      body.can_rerender || notesOnly ? null : el("span", { class: "muted small" }, "원본 영상이 서버에서 지워져 영상은 다시 만들 수 없어요."),
+      body.can_rerender && !notesOnly ? el("label", { class: "small keep" }, keepMatch,
         " 이 경기 영상을 랠리·점수 분석 정확도를 높이는 데 쓰도록 보관해도 좋아요 (선택, 다른 곳에 공개하지 않아요)") : null,
     ].filter(Boolean));
     rememberMatch(id, { us: n.us, them: n.them, set_no: multi ? null : settings.set_no, final: multi ? won : fin, sets: multi ? sets.length : undefined });

@@ -41,6 +41,7 @@ from .match import (
     shrink_source,
     split_rally,
     thumb_at,
+    frame_at,
     with_layout,
 )
 from .match import rerender as match_rerender
@@ -361,8 +362,15 @@ class Jobs:
         if res is None:
             raise HTTPException(404, MATCH_GONE)
         ids = {str(r["id"]) for r in res["rallies"]}
+        ovr = {k: v for k, v in overrides.items() if k in ids}
+        # 리시브 기록·명단만 바뀌었으면 점수·모음 영상은 그대로: 저장만 한다
+        notes_only = ovr == (res.get("overrides") or {}) and all(
+            k in ("roster", "receives") or res["settings"].get(k) == v for k, v in settings.items())
         res["settings"] = {**res["settings"], **settings}
-        res["overrides"] = {k: v for k, v in overrides.items() if k in ids}
+        res["overrides"] = ovr
+        if notes_only and not res.get("highlight_pending"):
+            self.save_match(job_id, res)
+            return {"rerender": False, "notes_only": True}
         score_match(res)
         video = next(self.dir(job_id).glob("input.*"), None)
         if video is None:                # 원본이 지워졌으면 점수만 저장(영상 속 점수판은 그대로)
@@ -908,6 +916,27 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
             except (TypeError, KeyError, ValueError):
                 a = b = None
             out["trim"] = {"start": round(a, 2), "end": round(b, 2)} if a is not None and 0 <= a < b < 86400 else None
+        if "roster" in m:                               # 우리 팀 명단 [{no: 등번호, name: 이름}] (리시브 기록용)
+            v = m.get("roster") or []
+            if not isinstance(v, list) or len(v) > 30:
+                raise HTTPException(400, "명단은 30명까지예요.")
+            seen, roster = set(), []
+            for p in v:
+                no = p.get("no") if isinstance(p, dict) else None
+                if not isinstance(no, int) or not 0 <= no <= 99:
+                    raise HTTPException(400, "등번호는 0~99 숫자예요.")
+                if no in seen:
+                    continue
+                seen.add(no)
+                name = re.sub(r"[\x00-\x1f]", "", str(p.get("name") or "")).strip()[:12]
+                roster.append({"no": no, "name": name})
+            out["roster"] = roster or None
+        if "receives" in m:                             # 상대 서브를 처음 받은 선수 {랠리 id: 등번호, -1: 아무도 안 건드림}
+            v = m.get("receives") or {}
+            if not isinstance(v, dict) or len(v) > 400 or not all(
+                    re.fullmatch(r"\d{1,5}", str(k)) and isinstance(x, int) and -1 <= x <= 99 for k, x in v.items()):
+                raise HTTPException(400, "리시브 기록이 올바르지 않습니다.")
+            out["receives"] = {str(k): x for k, x in v.items()} or None
         return out
 
     def site_origin(request: Request) -> str | None:
@@ -1325,6 +1354,22 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
         # 모음 영상은 점수를 고칠 때마다 같은 이름으로 다시 만든다 → 주소에 v가 없으면 매번 새로 확인
         cache = "private, max-age=86400" if v else "private, no-cache"
         return FileResponse(path, media_type="video/mp4", headers={"Cache-Control": cache})
+
+    @app.get("/api/jobs/{job_id}/frame")
+    def match_frame(request: Request, job_id: str, t: float):
+        """경기 원본의 t초 장면 사진(리시브 확인용). 한 번 만든 사진은 저장해 두고 다시 쓴다."""
+        gate.check(request)
+        check_id(job_id)
+        if not 0 <= t < 86400:
+            raise HTTPException(400, "시각이 올바르지 않습니다.")
+        out = jobs.result_dir(job_id) / f"frame_{int(round(t * 10))}.jpg"
+        if not out.exists():
+            video = next(jobs.dir(job_id).glob("input.*"), None)
+            if video is None:
+                raise HTTPException(404, "원본 영상이 서버에 남아 있지 않아요.")
+            if not frame_at(video, t, out):
+                raise HTTPException(404, "그 시각의 장면을 읽지 못했어요.")
+        return FileResponse(out, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
 
     @app.get("/api/jobs/{job_id}/images/{name}")
     def image(request: Request, job_id: str, name: str):

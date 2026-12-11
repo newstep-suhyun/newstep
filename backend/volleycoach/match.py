@@ -1944,6 +1944,22 @@ def thumb_at(video_path: str | Path, rally: dict, out_dir: Path) -> None:
     cv2.imwrite(str(out_dir / f"rally_{rally['id']}.jpg"), frame, [cv2.IMWRITE_JPEG_QUALITY, 80])
 
 
+def frame_at(video_path: str | Path, t: float, out: Path, side: int = 720) -> bool:
+    """원본의 t초 장면을 긴 변 side 픽셀 사진으로(리시브 확인 화면). 읽으면 True."""
+    cap = cv2.VideoCapture(str(video_path))
+    cap.set(cv2.CAP_PROP_POS_MSEC, max(0.0, t) * 1000)
+    ok, frame = cap.read()
+    cap.release()
+    if not ok:
+        return False
+    h, w = frame.shape[:2]
+    sc = min(1.0, side / max(h, w))
+    if sc < 1:
+        frame = cv2.resize(frame, (int(w * sc), int(h * sc)), interpolation=cv2.INTER_AREA)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    return bool(cv2.imwrite(str(out), frame, [cv2.IMWRITE_JPEG_QUALITY, 82]))
+
+
 def save_thumbs(video_path: str | Path, rallies: list[dict], out_dir: Path) -> None:
     """랠리마다 서브 순간 작은 사진(rally_N.jpg). 랠리 목록에서 고칠 때 보는 용도."""
     cap = cv2.VideoCapture(str(video_path))

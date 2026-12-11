@@ -1631,3 +1631,107 @@ def test_guess_sets_only_when_much_better():
     assert match.guess_sets(res) == 2
     res["settings"]["sets_total"] = 2
     assert [x["final"] for x in match.score_match(res)["sets"]] == [[21, 0], [21, 0]]
+
+
+def test_receive_record_saves_without_rerender(tmp_path, monkeypatch):
+    """명단·리시브 기록만 바꾸면 점수와 모음 영상은 그대로 두고 저장만 한다."""
+    calls = []
+    monkeypatch.setattr(server, "analyze_match", fake_analyze_match)
+    monkeypatch.setattr(server, "match_rerender", lambda *a, **k: calls.append(1) or fake_rerender(*a, **k))
+    c = TestClient(server.create_app(data_dir=tmp_path / "d", archive_dir=tmp_path / "a"))
+    up = c.post("/api/uploads", json={"filename": "s.mp4", "size": 0, "stream": True, "kind": "match",
+                                      "match": {"our_side": "near"}}).json()["upload_id"]
+    c.put(f"/api/uploads/{up}?offset=0", content=b"x" * 10)
+    c.post(f"/api/uploads/{up}/complete", json={"size": 10})
+    first = wait_done(c, up)["match"]
+    n0 = len(calls)
+    for bad in ({"roster": [{"no": 120}]}, {"roster": [{"no": "7"}]}, {"receives": {"x": 7}},
+                {"receives": {"1": 100}}, {"receives": [7]}):
+        assert c.post(f"/api/jobs/{up}/match", json={"settings": bad, "overrides": {}}).status_code == 400
+    body = {"settings": {**first["settings"], "roster": [{"no": 7, "name": "김효경"}, {"no": 7, "name": "중복"}, {"no": 2}],
+                         "receives": {"1": 7, "2": -1}}, "overrides": first.get("overrides") or {}}
+    r = c.post(f"/api/jobs/{up}/match", json=body)
+    assert r.status_code == 200 and r.json().get("notes_only") and not r.json()["rerender"]
+    got = wait_done(c, up)["match"]
+    assert len(calls) == n0                        # 모음 영상은 다시 만들지 않았다
+    assert got["settings"]["roster"] == [{"no": 7, "name": "김효경"}, {"no": 2, "name": ""}]
+    assert got["settings"]["receives"] == {"1": 7, "2": -1}
+    assert got["score"] == first["score"]
+    # 점수를 바꾸면 예전처럼 다시 만든다
+    r = c.post(f"/api/jobs/{up}/match", json={**body, "overrides": {"1": "us"}})
+    assert r.json()["rerender"]
+    wait_done(c, up)
+    assert len(calls) == n0 + 1
+
+
+def test_frame_at_and_endpoint(tmp_path, monkeypatch):
+    import shutil
+    import subprocess
+
+    import pytest
+    if not shutil.which("ffmpeg"):
+        pytest.skip("ffmpeg 없음")
+    src = tmp_path / "src.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=1280x720:rate=30:duration=4",
+                    "-c:v", "libx264", str(src)], check=True)
+    out = tmp_path / "f.jpg"
+    assert match.frame_at(src, 2.0, out)
+    import cv2
+    assert cv2.imread(str(out)).shape[1] == 720            # 긴 변 720
+    assert not match.frame_at(src, 99.0, tmp_path / "no.jpg")
+    monkeypatch.setattr(server, "analyze_match", fake_analyze_match)
+    monkeypatch.setattr(server, "match_rerender", fake_rerender)
+    c = TestClient(server.create_app(data_dir=tmp_path / "d", archive_dir=tmp_path / "a"))
+    data = src.read_bytes()
+    up = c.post("/api/uploads", json={"filename": "s.mp4", "size": 0, "stream": True, "kind": "match",
+                                      "match": {"our_side": "near"}}).json()["upload_id"]
+    c.put(f"/api/uploads/{up}?offset=0", content=data)
+    c.post(f"/api/uploads/{up}/complete", json={"size": len(data)})
+    wait_done(c, up)
+    r = c.get(f"/api/jobs/{up}/frame?t=1.5")
+    assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg" and r.content[:2] == b"\xff\xd8"
+    assert c.get(f"/api/jobs/{up}/frame?t=-1").status_code == 400
+    assert c.get(f"/api/jobs/{up}/frame?t=50").status_code == 404
+
+
+def _js_funcs(*names):
+    """app.js에서 이름난 최상위 함수 소스만 꺼낸다(node로 따로 시험)."""
+    import re
+    src = (Path(server.__file__).parent / "web" / "app.js").read_text("utf-8")
+    out = []
+    for n in names:
+        i = re.search(rf"^function {n}\(", src, re.M).start()
+        depth, j = 0, src.index("{", i)
+        while True:
+            depth += {"{": 1, "}": -1}.get(src[j], 0)
+            j += 1
+            if depth == 0:
+                break
+        out.append(src[i:j])
+    return "\n".join(out)
+
+
+def test_receive_helpers_js():
+    import shutil
+    import subprocess
+
+    import pytest
+    if not shutil.which("node"):
+        pytest.skip("node 없음")
+    code = _js_funcs("receiveContact", "suggestReceiver", "receiveStats", "parseRoster") + r"""
+const eq = (a, b, m) => { if (JSON.stringify(a) !== JSON.stringify(b)) { console.error(m, JSON.stringify(a), JSON.stringify(b)); process.exit(1); } };
+eq(parseRoster("7 김효경, 2번 박준홍，#85 이병호, 7 중복, 이름만"), [{no:7,name:"김효경"},{no:2,name:"박준홍"},{no:85,name:"이병호"}], "roster");
+const fl = [[10.0, 10.9, .5, .2, 30], [11.0, 11.6, .3, .7, 40], [20, 21, .1, .1, 9]];
+eq(receiveContact({start: 9.5, end: 15}, fl), {t: 11.0, pos: [.3, .7]}, "contact");
+eq(receiveContact({start: 9.5, end: 10.95}, fl.slice(0, 1)), {t: 10.9, pos: null}, "serve only");
+eq(receiveContact({start: 30, end: 35}, fl), {t: 31.5, pos: null}, "no flight");
+const known = [{s:{our:"near",winner:"us"}, c:{pos:[.3,.7]}, no:7}, {s:{our:"far",winner:"them"}, c:{pos:[.31,.7]}, no:9},
+  {s:{our:"near",winner:"them"}, c:{pos:[.8,.7]}, no:2}, {s:{our:"near",winner:"them"}, c:{pos:null}, no:-1}];
+eq(suggestReceiver({pos:[.32,.69]}, "near", known), 7, "near spot");
+eq(suggestReceiver({pos:[.32,.69]}, "far", known), 9, "other side uses its own answers");
+eq(suggestReceiver({pos:[.55,.2]}, "near", known), null, "too far");
+eq(receiveStats(known), [{no:2,n:1,won:0},{no:7,n:1,won:1},{no:9,n:1,won:0},{no:-1,n:1,won:0}], "stats");
+console.log("ok");
+"""
+    r = subprocess.run(["node", "-e", code], capture_output=True, text=True)
+    assert r.returncode == 0 and r.stdout.strip() == "ok", r.stderr
