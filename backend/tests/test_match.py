@@ -1294,6 +1294,30 @@ def test_drop_unheard_only_when_whistles_are_reliable():
     assert match.drop_unheard(res) == [] and res["overrides"] == {}
 
 
+def test_drop_pre_match_scenes_before_serve_rhythm():
+    def rally(i, t, dur=8.0, serve=True, end=True):
+        return {"id": i, "start": t, "end": t + dur, "serve_side": "near", "sure": True, "flights": 8,
+                "heard": {"serve": serve, "end": end}}
+    match_rallies = [rally(10 + k, 180.0 + 25 * k) for k in range(20)]
+    # 몸풀기: 띄엄띄엄, 끝 호루라기 없음 → 경기 시작(3:00) 50초 넘게 앞이라 뺀다
+    pre = [rally(1, 16.0, dur=48.0, end=False), rally(2, 103.0, end=False), rally(3, 111.0, end=False)]
+    res = {"rallies": pre + match_rallies, "overrides": {}}
+    assert match.drop_pre_match(res) == [1, 2, 3]
+    assert res["overrides"]["1"] == "skip" and pre[0]["pre_match"]
+    assert match.drop_pre_match(res) == []          # 두 번 해도 그대로
+    # 앞 장면에 서브·끝 호루라기가 다 들렸으면 경기 첫 점일 수 있다(첫 점 뒤 작전 타임·놓친 랠리): 그대로 둔다
+    pre = [rally(1, 120.0)]
+    res = {"rallies": pre + match_rallies, "overrides": {}}
+    assert match.drop_pre_match(res) == [] and res["overrides"] == {}
+    # 경기 중에 찍기 시작한 영상: 처음부터 흐름이 이어지면 뺄 것이 없다
+    res = {"rallies": [rally(k, 25.0 * k, end=False) for k in range(10)], "overrides": {}}
+    assert match.drop_pre_match(res) == []
+    # 경기 시작 앞에 충분히 쉬지 않았으면(경기 중 잠깐 끊긴 것) 그대로 둔다
+    pre = [rally(1, 150.0, end=False)]
+    res = {"rallies": pre + match_rallies, "overrides": {}}
+    assert match.drop_pre_match(res) == []
+
+
 def test_crowd_sides_splits_receive_and_block_formations():
     from volleycoach.match import crowd_sides
 

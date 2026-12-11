@@ -1414,6 +1414,39 @@ def drop_unheard(res: dict) -> list[int]:
     return out
 
 
+PRE_RHYTHM_GAP = 45.0   # 경기가 시작되면 서브가 이만큼(초) 안 간격으로 이어진다
+PRE_RHYTHM_N = 3        # 이만큼의 간격이 연달아 짧으면(랠리 N+1개) 경기 중으로 본다
+PRE_PAUSE = 30.0        # 경기 시작 앞에는 이만큼 넘게 쉰다(정렬·인사·모여서 파이팅)
+PRE_MAX = 8             # 경기 시작 전 장면으로 뺄 수 있는 최대 개수(그보다 많으면 이미 경기 중이었다)
+
+
+def drop_pre_match(res: dict) -> list[int]:
+    """경기 시작 전 몸풀기·정렬 때 공이 오간 장면을 뺀다.
+
+    경기가 시작되면 랠리가 20~30초 간격으로 이어진다. 그런 흐름이 처음 시작되는 랠리 앞에 30초 넘게 쉬었고,
+    그 앞 장면이 몇 개 안 되며 어느 것도 서브·끝 호루라기를 다 듣지 못했으면 경기 전 장면이다
+    (몸풀기 때는 주심이 랠리마다 호루라기를 불지 않는다). 뺀 랠리 id들을 돌려준다(pre_match 표시)."""
+    ov = res.setdefault("overrides", {})
+    act = sorted((r for r in res.get("rallies") or [] if ov.get(str(r["id"])) != "skip"), key=lambda r: r["start"])
+    for i in range(len(act) - PRE_RHYTHM_N):
+        if all(act[j + 1]["start"] - act[j]["start"] <= PRE_RHYTHM_GAP for j in range(i, i + PRE_RHYTHM_N)):
+            break
+    else:
+        return []
+    pre = act[:i]
+    if not pre or len(pre) > PRE_MAX or act[i]["start"] - pre[-1]["end"] < PRE_PAUSE:
+        return []
+    if any((r.get("heard") or {}).get("serve") and (r.get("heard") or {}).get("end") for r in pre):
+        return []                              # 호루라기가 다 들린 장면이 있으면 경기의 첫 점일 수 있다
+    out = []
+    for r in pre:
+        if str(r["id"]) not in ov:
+            ov[str(r["id"])] = "skip"
+            r["pre_match"] = True
+            out.append(r["id"])
+    return out
+
+
 def trim_set_ends(res: dict) -> list[int]:
     """코트 교대 직전 랠리가 세트의 마지막 득점이어야 한다. 그보다 앞서 세트 끝 점수가 됐으면 가짜 랠리
     (득점 뒤 코트 옆 공 이동·서브 준비 동작 등)가 섞인 것: 그 세트에서 가장 가짜 같은 랠리부터 하나씩 빼서
@@ -2400,11 +2433,13 @@ def analyze_match(video_path: str | Path, out_dir: str | Path, settings: dict, o
                          round(f["area0"], 6)] for f in scan["flights"]],
     }
     drop_unheard(result)                       # 호루라기가 잘 들리는 영상이면 서브 호루라기 없는 장면은 뺀다
+    drop_pre_match(result)                     # 경기 시작 전 몸풀기·정렬 때 공이 오간 장면은 뺀다
     try:
         trim_set_ends(result)                  # 코트 교대 전에 세트가 끝나 버리면 가장 가짜 같은 랠리부터 뺀다
     except Exception:
         log.exception("set end trim failed")
     add_whistle_rallies(result, rallies, whistles, video_path, out_dir)
+    drop_pre_match(result)                     # 호루라기로 되살린 랠리 중에도 경기 시작 전 것이 있으면 뺀다
     try:
         n_sets = guess_sets(result)            # 세트 수를 모르면 점수가 가장 말이 되는 세트 수를 짐작한다
         if n_sets:

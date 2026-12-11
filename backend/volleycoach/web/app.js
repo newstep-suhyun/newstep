@@ -3291,6 +3291,7 @@ function renderMatch(id, body) {
             !skip && r.board_revived ? el("div", { class: "muted small" }, "🔢 랠리 아님으로 봤지만 점수판이 바뀌어 랠리로 넣었어요.") :
             skip && r.huddle_skip ? el("div", { class: "muted small" }, "선수들이 모여 세레모니하는 중에 공을 주고받은 장면이라 랠리 아님으로 뺐어요. 영상을 보고 진짜 랠리면 '랠리 아님'을 한 번 더 눌러 주세요.") :
             skip && r.unheard_skip ? el("div", { class: "muted small" }, "이 영상은 주심 호루라기가 잘 들리는데 이 장면은 서브 호루라기 없이 시작해서 랠리 아님으로 뺐어요(코트 옆 공 이동·경기 중단일 때가 많아요). 진짜 랠리면 '랠리 아님'을 한 번 더 눌러 주세요.") :
+            skip && r.pre_match ? el("div", { class: "muted small" }, "경기가 시작되기 전(몸풀기·정렬·인사) 장면이라 랠리 아님으로 뺐어요. 경기 랠리가 맞으면 '랠리 아님'을 한 번 더 눌러 주세요.") :
             skip && r.set_trim ? el("div", { class: "muted small" }, "코트 교대 전에 세트 끝 점수가 먼저 나와서, 이 세트에서 가장 랠리 같지 않은 장면(끝 호루라기 없음·앞 랠리 끝나고 너무 빨리 시작 등)부터 랠리 아님으로 뺐어요. 영상을 보고 진짜 랠리면 '랠리 아님'을 한 번 더 눌러 주세요.") :
             skip && r.between ? el("div", { class: "muted small" }, "앞 랠리가 끝난 뒤 공을 주고받는 장면으로 보여 랠리 아님으로 뺐어요. 영상을 보고 진짜 랠리면 '랠리 아님'을 한 번 더 눌러 주세요.") :
             skip && r.quiet ? el("div", { class: "muted small" }, "서브 호루라기가 안 들려 랠리 아님으로 뺐어요(공 주고받기·심판 합의 중일 때가 많아요). 진짜 랠리면 '랠리 아님'을 한 번 더 눌러 주세요.") :
