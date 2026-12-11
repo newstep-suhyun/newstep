@@ -1579,6 +1579,12 @@ def fit_finals(res: dict, finals: list, overrides: dict | None = None) -> dict:
 
 
 ALIGN_MISS = 3.0         # 득점 순서 맞추기: 앱이 못 찾은 랠리로 두는 벌점(랠리 하나를 빼는 것보다 드물다)
+ALIGN_SET = 0.75          # 세트 첫 점을 길게 쉬지 않은 랠리에 붙이는 값
+ALIGN_SET_GAP = 40.0      # 앞 진짜 랠리와 이만큼(초) 넘게 쉬었으면 세트 첫 점으로 자연스럽다
+ALIGN_SET_GLUE = 2.0       # 다음 장면과 이만큼(초) 안으로 붙은 장면을 세트 첫 점으로 잡는 값
+ALIGN_SET_GLUE_GAP = 2.0
+ALIGN_SET_NOEND = 0.5     # 끝 호루라기를 못 들은 장면을 세트 첫 점으로 잡는 값
+ALIGN_SET_UNHEARD = 0.5  # 서브 호루라기를 못 들은 장면을 세트 첫 점으로 잡는 값
 ALIGN_SIDE = 1.0         # 순서로 본 서브 쪽과 앱이 본 서브 쪽이 다를 때 벌점(앱이 확신할수록 크다)
 RESERVE_LEN = 8.0        # '서브 실패하면 한 번 더' 규칙: 이보다 짧은 랠리 뒤
 RESERVE_GAP = 25.0       # 이만큼(초) 안에 같은 쪽이 다시 서브하면 실패한 첫 서브일 수 있다
@@ -1684,6 +1690,25 @@ def align_points(res: dict, points: list) -> dict:
         return max(c, 0.1)
 
     sc_skip = [skip_cost(a) for a in A]
+    # 세트 첫 점: 앞 세트의 마지막 진짜 랠리(서브 호루라기를 들은 랠리)와 길게 쉰(코트 교대·세트 사이) 뒤,
+    # 주심이 서브 호루라기를 분 랠리여야 자연스럽다. 앞 세트 끝 바로 뒤 공 줍기나 세트 사이 몸풀기를
+    # 다음 세트 첫 점으로 잡지 않게 한다.
+    empty = res.get("empty")
+    new_set, last_end = [], None
+    for k, a in enumerate(A):
+        c = 0.0
+        if k and last_end is not None and a.get("start", 0) - last_end < ALIGN_SET_GAP \
+                and not empty_between(empty, last_end, a.get("start", 0)):
+            c += ALIGN_SET
+        if k and not (a.get("heard") or {}).get("serve"):
+            c += ALIGN_SET_UNHEARD
+        if k and not (a.get("heard") or {}).get("end"):
+            c += ALIGN_SET_NOEND
+        if k and k + 1 < n and A[k + 1].get("start", 0) - a.get("end", 0) < ALIGN_SET_GLUE_GAP:
+            c += ALIGN_SET_GLUE     # 바로 다음 장면과 붙어 있으면 서브 전 공 튀기기 조각일 때가 많다
+        new_set.append(c)
+        if (a.get("heard") or {}).get("serve"):
+            last_end = a.get("end", a.get("start", 0))
     if st.get("second_serve"):                    # 대회 규칙 '서브 실패하면 한 번 더': 같은 쪽이 곧 다시 서브한 짧은 랠리는
         for k in range(n - 1):                 # 실패한 첫 서브(점수 없음)일 수 있다
             a, b = A[k], A[k + 1]
@@ -1702,7 +1727,7 @@ def align_points(res: dict, points: list) -> dict:
                 if d == INF:
                     continue
                 if i < n and j < m:
-                    c = d + match_cost(i, T[j])
+                    c = d + match_cost(i, T[j]) + (new_set[i] if j and T[j][0] != T[j - 1][0] else 0.0)
                     if c < D[i + 1, j + 1]:
                         D[i + 1, j + 1], B[i + 1, j + 1] = c, 0
                 if i < n and d + sc_skip[i] < D[i + 1, j]:

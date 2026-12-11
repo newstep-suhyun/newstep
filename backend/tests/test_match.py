@@ -1381,6 +1381,31 @@ def test_align_points_skips_fakes_and_sets():
     assert [s["final"] for s in res["sets"]] == want
 
 
+def test_align_points_set_start_skips_glued_fragment_after_break():
+    """세트 사이 쉰 뒤 바로 다음 장면에 붙은 조각(서브 전 공 튀기기)이 아니라 진짜 첫 랠리를 세트 첫 점으로 잡는다."""
+    seq1 = ["us", "them", "us", "us", "them", "us"] * 2
+    seq2 = ["them", "us", "us", "them", "us", "us"] * 2
+    s1 = ["near"] + ["near" if p == "us" else "far" for p in seq1[:-1]]
+    s2 = ["far"] + ["far" if p == "us" else "near" for p in seq2[:-1]]        # 2세트는 코트 교대로 우리=far
+    r1 = _set_of(s1)
+    t2 = r1[-1]["end"] + 150.0                                                 # 세트 사이 쉰 시간
+    r2 = _set_of(s2, start=t2)
+    for k, r in enumerate(r2):
+        r["id"] = 100 + k
+    for r in r1 + r2:
+        r["heard"] = {"serve": True, "end": True}
+    frag = {"id": 99, "start": t2 - 11.0, "end": t2 - 0.5, "serve_side": s2[0], "flights": 10, "sure": True,
+            "heard": {"serve": True, "end": True}}
+    res = {"settings": {"our_side": "near", "set_no": None}, "rallies": r1 + [frag] + r2, "overrides": {}}
+    assert match.align_points(res, [seq1, seq2])["set_starts"] == [100]
+    old = match.ALIGN_SET_GLUE
+    try:
+        match.ALIGN_SET_GLUE = 0.0                 # 붙은 조각을 따지지 않으면 조각을 세트 첫 점으로 잡는다
+        assert match.align_points(res, [seq1, seq2])["set_starts"] == [99]
+    finally:
+        match.ALIGN_SET_GLUE = old
+
+
 def test_align_points_fills_missed_points():
     """앱이 못 찾은 랠리가 있어도: 그 득점을 앞뒤 랠리에 붙여 넣어 뒤 점수가 밀리지 않는다."""
     seq = ["us", "them", "them", "us", "us", "us", "them", "us", "them", "them", "us", "us"] * 2
