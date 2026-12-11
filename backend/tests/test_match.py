@@ -1406,6 +1406,34 @@ def test_align_points_set_start_skips_glued_fragment_after_break():
         match.ALIGN_SET_GLUE = old
 
 
+def test_drop_timeout_calls_after_end_whistle():
+    """랠리 끝 호루라기 바로 뒤(9초 안)의 호루라기로 시작했고 끝 호루라기 없이 30초 넘게 쉬면 작전 타임 장면으로 뺀다."""
+    rallies = _set_of(["near"] * 6)                        # 0, 20, 40, ... 초에 시작
+    for r in rallies:
+        r["heard"] = {"serve": True, "end": True}
+    W = []
+    for r in rallies:
+        W += [{"t": r["start"] - 1.0, "kind": "serve"}, {"t": r["end"] + 0.5, "kind": "end"}]
+    to = {"id": 50, "start": rallies[2]["end"] + 5.0, "end": rallies[2]["end"] + 11.0, "serve_side": "far",
+          "flights": 6, "sure": True, "heard": {"serve": True, "end": False}}
+    W.append({"t": to["start"] - 0.5, "kind": "serve"})     # 끝 호루라기 4초 뒤 = 작전 타임 신호
+    later = rallies[3:]
+    for r in later:                                          # 작전 타임 30초 넘게 쉼
+        r["start"] += 45.0; r["end"] += 45.0
+    W = [{**w, "t": w["t"] + 45.0} if w["t"] > to["end"] + 1 else w for w in W]
+    res = {"rallies": rallies[:3] + [to] + later, "whistles": sorted(W, key=lambda w: w["t"]), "overrides": {}}
+    assert match.drop_timeout_calls(res) == [50]
+    assert res["overrides"]["50"] == "skip" and to["timeout_call"]
+    assert match.drop_timeout_calls(res) == []               # 다시 해도 그대로
+    res2 = json.loads(json.dumps(res)); res2["overrides"] = {}
+    res2["whistles"].append({"t": res2["rallies"][3]["end"] + 1.0, "kind": "end"})
+    assert match.drop_timeout_calls(res2) == []              # 끝나자마자 끝 호루라기가 울렸으면 진짜 랠리
+    res3 = json.loads(json.dumps(res)); res3["overrides"] = {}
+    for r in res3["rallies"][4:]:
+        r["start"] -= 40.0; r["end"] -= 40.0                 # 쉬지 않고 바로 이어지면 서브 신호였다
+    assert match.drop_timeout_calls(res3) == []
+
+
 def test_align_points_fills_missed_points():
     """앱이 못 찾은 랠리가 있어도: 그 득점을 앞뒤 랠리에 붙여 넣어 뒤 점수가 밀리지 않는다."""
     seq = ["us", "them", "them", "us", "us", "us", "them", "us", "them", "them", "us", "us"] * 2

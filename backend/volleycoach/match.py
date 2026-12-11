@@ -1447,6 +1447,42 @@ def drop_pre_match(res: dict) -> list[int]:
     return out
 
 
+TIMEOUT_CALL_AFTER = 9.0    # 랠리 끝 호루라기 뒤 이만큼(초) 안에 또 분 호루라기는 서브 신호가 아니라 작전 타임·교체 신호일 수 있다
+TIMEOUT_END_GRACE = 3.0
+TIMEOUT_PAUSE = (25.0, 75.0)  # 그 뒤 이만큼(초) 쉬면 작전 타임(30초 안팎)이다. 더 길면 세트 사이라 따지지 않는다
+
+
+def drop_timeout_calls(res: dict) -> list[int]:
+    """랠리 끝 호루라기 바로 뒤의 작전 타임·교체 신호를 서브 신호로 잘못 들어 생긴 장면을 뺀다.
+
+    주심은 랠리 끝 호루라기를 불고 득점 팀을 알린 뒤 서브 호루라기를 분다(보통 9초 넘게 걸린다).
+    끝 호루라기 뒤 9초 안에 또 호루라기가 울렸는데 그 장면에 끝 호루라기가 없고, 그 뒤 25~75초 쉬었으면
+    작전 타임(부심 신호) 장면이다. 뺀 랠리 id들을 돌려준다(timeout_call 표시)."""
+    ov = res.setdefault("overrides", {})
+    W = sorted(res.get("whistles") or [], key=lambda w: w["t"])
+    act = sorted((r for r in res.get("rallies") or [] if ov.get(str(r["id"])) != "skip"), key=lambda r: r["start"])
+    lo, hi = TIMEOUT_PAUSE
+    out = []
+    for i, r in enumerate(act[:-1]):
+        h = r.get("heard") or {}
+        if not h.get("serve") or h.get("end") or str(r["id"]) in ov:
+            continue
+        if not lo < act[i + 1]["start"] - r["end"] < hi:
+            continue
+        sw = [w for w in W if w["kind"] == "serve" and r["start"] - 12 <= w["t"] <= r["start"] + 3]
+        if not sw:
+            continue
+        if any(w["kind"] == "end" and r["start"] <= w["t"] <= r["end"] + TIMEOUT_END_GRACE for w in W):
+            continue                           # 랠리 끝나자마자 끝 호루라기가 울렸으면 진짜 랠리다
+        before = [w for w in W if w["t"] < sw[-1]["t"] - 0.5]
+        if before and before[-1]["kind"] == "end" and sw[-1]["t"] - before[-1]["t"] < TIMEOUT_CALL_AFTER:
+            out.append(r)
+    for r in out:
+        ov[str(r["id"])] = "skip"
+        r["timeout_call"] = True
+    return [r["id"] for r in out]
+
+
 def trim_set_ends(res: dict) -> list[int]:
     """코트 교대 직전 랠리가 세트의 마지막 득점이어야 한다. 그보다 앞서 세트 끝 점수가 됐으면 가짜 랠리
     (득점 뒤 코트 옆 공 이동·서브 준비 동작 등)가 섞인 것: 그 세트에서 가장 가짜 같은 랠리부터 하나씩 빼서
@@ -1677,8 +1713,8 @@ def align_points(res: dict, points: list) -> dict:
     def skip_cost(a):
         heard = a.get("heard") or {}
         c = 1.0
-        if old.get(str(a["id"])) == "skip":
-            c = 0.3                            # 앱도 랠리 아니라고 본 것
+        if old.get(str(a["id"])) == "skip" and not a.get("timeout_call"):
+            c = 0.3                            # 앱도 랠리 아니라고 본 것(작전 타임 신호 판단은 득점 순서가 더 믿을 만하다)
         if not heard.get("serve"):
             c = min(c, 0.5)
         if heard.get("serve") and heard.get("end"):
@@ -2459,12 +2495,14 @@ def analyze_match(video_path: str | Path, out_dir: str | Path, settings: dict, o
     }
     drop_unheard(result)                       # 호루라기가 잘 들리는 영상이면 서브 호루라기 없는 장면은 뺀다
     drop_pre_match(result)                     # 경기 시작 전 몸풀기·정렬 때 공이 오간 장면은 뺀다
+    drop_timeout_calls(result)                 # 랠리 끝 바로 뒤 작전 타임 신호를 서브로 잘못 든 장면은 뺀다
     try:
         trim_set_ends(result)                  # 코트 교대 전에 세트가 끝나 버리면 가장 가짜 같은 랠리부터 뺀다
     except Exception:
         log.exception("set end trim failed")
     add_whistle_rallies(result, rallies, whistles, video_path, out_dir)
     drop_pre_match(result)                     # 호루라기로 되살린 랠리 중에도 경기 시작 전 것이 있으면 뺀다
+    drop_timeout_calls(result)
     try:
         n_sets = guess_sets(result)            # 세트 수를 모르면 점수가 가장 말이 되는 세트 수를 짐작한다
         if n_sets:
