@@ -30,6 +30,7 @@ SCAN_SIDE = 960          # 공을 찾을 때 줄이는 크기(긴 변). 더 줄�
 PERSON_EVERY = 60.0      # 선수 키를 다시 잴 장면을 이만큼(초)마다 하나씩 남긴다
 PERSON_SPREAD = 40       # 그런 장면은 많아야 이만큼(40분)
 PERSON_JUMP = 1.5        # 앞부분 키가 경기 전체 키의 이 배를 넘으면 경기 전체 키를 쓴다
+AREA_RATIO_MIN = 1.6     # 찾은 공 크기 중간값이 공 크기 하한의 이 배도 안 되면 하한을 낮춘다
 PERSON_BOX_TOL = 1.3     # 자세로 잰 키가 사람 상자로 잰 키의 이 배를 넘으면 상자 키를 쓴다
 PERSON_BOX_PICKS = 12    # 사람 상자로 키를 잴 장면 수
 PERSON_BOX_MIN = 30      # 상자가 이만큼은 모여야 믿는다
@@ -78,7 +79,7 @@ def scan_flights(video_path: str | Path, on_progress=None) -> dict:
 
     프레임은 앞뒤 세 장만 들고 있으며 공 후보만 모은다(25분 영상도 메모리를 거의 안 쓴다).
     flights의 각 항목: t0·t1(초), x0·y0·x1·y1(화면 비율), area0(서브 공 크기, 선수 키² 비율), n(점 개수)."""
-    from .ball import CandidateStream
+    from .ball import CandidateStream, LearnedStream
 
     cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
@@ -110,6 +111,7 @@ def scan_flights(video_path: str | Path, on_progress=None) -> dict:
         times.append(t if t > 0 or not times else times[-1] + 1 / fps)
         h, w = frame.shape[:2]
         size = size or (w, h)
+        full = frame
         sc = SCAN_SIDE / max(h, w)
         if sc < 1:
             frame = cv2.resize(frame, (int(w * sc), int(h * sc)), interpolation=cv2.INTER_AREA)
@@ -120,11 +122,19 @@ def scan_flights(video_path: str | Path, on_progress=None) -> dict:
                 sample.append(frame)
             if len(sample) == 6 or len(times) > 20 * fps:
                 person_h = _person_height(sample or [frame], fps)
-                stream = CandidateStream(max_area=int(0.05 * person_h ** 2) + 50)
+                if _learned_ball():
+                    # 판별기는 1280 너비 화면으로 배웠다: 원본을 그 크기로 맞춰 찾고 좌표만 이 화면 크기로 돌린다
+                    stream = LearnedStream(max_area=int(0.05 * person_h ** 2) + 50, fps=fps,
+                                           scale=min(1.0, SCAN_SIDE / max(h, w)) * w / 1280, person_h=person_h)
+                else:
+                    stream = CandidateStream(max_area=int(0.05 * person_h ** 2) + 50)
                 sample = []
             else:
                 continue
-        stream.add(len(times) - 1, frame)
+        if isinstance(stream, LearnedStream):
+            stream.add(len(times) - 1, frame, full)
+        else:
+            stream.add(len(times) - 1, frame)
         if on_progress and total and i % int(30 * src_fps) < step:
             on_progress(min(i / total, 1.0))
     cap.release()
@@ -148,10 +158,26 @@ def scan_flights(video_path: str | Path, on_progress=None) -> dict:
             log.info("선수 키: 자세 %.0f, 사람 상자 %.0f", person_h, boxed)
             if person_h > PERSON_BOX_TOL * boxed:
                 person_h = boxed
+    return flights_from_candidates(stream.out, times, size, fps, person_h)
+
+
+def flights_from_candidates(cands: dict, times: list[float], size, fps: float, person_h: float) -> dict:
+    """공 후보(프레임 -> [[x, y, 색, 넓이, (판별기 점수)], ...])에서 공 비행 구간들. scan_flights의 뒷부분."""
     H = size[1] * min(1.0, SCAN_SIDE / max(size))
     W = size[0] * min(1.0, SCAN_SIDE / max(size))
     # 무작위 탐색이라 한 번에 다 못 찾을 수 있어 두 번 찾아 합친다
-    found = _dedupe([f for seed in (0, 1) for f in ball_flights(stream.out, fps, person_h, seed, iters=1000)])
+    found = _dedupe([f for seed in (0, 1) for f in ball_flights(cands, fps, person_h, seed, iters=1000)])
+    # 공 크기 하한(선수 키² 의 비율)이 이 영상의 공에 비해 너무 크면 진짜 공 비행까지 버린다(스카이전: 하한 20,
+    # 찾은 비행의 공 크기 중간값 25 → 랠리 45/70). 찾은 공 크기 중간값이 하한의 AREA_RATIO_MIN 배도 안 되면
+    # 하한을 그 중간값의 절반으로 낮춰 다시 찾는다(스카이 45 → 58/70, 다른 정답 경기는 해당 없음)
+    if found:
+        from .ball import FLIGHT_AREA
+        limit = FLIGHT_AREA * person_h ** 2
+        typical = float(np.median([np.median(s[:min(3, len(s)), 4]) for s in found]))
+        if typical < AREA_RATIO_MIN * limit:
+            log.info("공 크기 하한 %.1f → %.1f (찾은 공 크기 중간값 %.1f)", limit, typical / 2, typical)
+            found = _dedupe([f for seed in (0, 1)
+                             for f in ball_flights(cands, fps, person_h, seed, iters=1000, min_area=typical / 2)])
     flights = []
     for s in found:
         k = min(3, len(s))
@@ -165,10 +191,20 @@ def scan_flights(video_path: str | Path, on_progress=None) -> dict:
             "area0": round(float(np.median(s[:k, 4])) / person_h ** 2, 5),
             "n": len(s),
             "ay": round(ay, 2),
+            **({"ball": round(float(np.mean(s[:, 5])), 3)} if s.shape[1] > 5 else {}),
         })
     flights.sort(key=lambda f: f["t0"])
     return {"fps": fps, "duration": round(times[-1], 2), "size": size, "person_h": person_h, "flights": flights}
 
+
+
+def _learned_ball() -> bool:
+    """공 후보마다 학습한 공 판별기 점수를 붙일지(VC_BALL=learned 일 때만). 공 찾기가 1.5배 느려지고,
+    낮은 카메라 정답 경기에서는 점수로 비행·랠리를 거르면 오히려 나빠져(후쿠오카 세트 점수가 틀어짐, 스카이전 공은
+    판별기가 알아보지 못함) 아직 기본으로 쓰지 않는다. 높은 카메라(엔드라인 뒤) 영상에서 노란 신발·바닥 공을 거르는 데 쓸 예정."""
+    import os
+    from . import balldet
+    return os.environ.get("VC_BALL", "") == "learned" and balldet.available()
 
 # ---------------------------------------------------------------- 2) 랠리 나누기
 

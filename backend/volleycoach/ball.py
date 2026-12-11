@@ -13,6 +13,7 @@ import numpy as np
 
 YELLOW = ((19, 38), 130, 90)        # 색상 범위, 최소 채도, 최소 밝기
 BLUE = ((100, 130), 100)
+FLIGHT_AREA = 0.0025     # 비행 구간 공 넓이(중간값)의 하한: 선수 키² 의 이 배(더 작으면 팔다리 끝 등)
 
 
 def _color(hsv_pixels: np.ndarray) -> float:
@@ -69,6 +70,76 @@ class CandidateStream:
             self.win.pop(0)
 
 
+class LearnedStream:
+    """CandidateStream과 같은 후보(예전 색·움직임 규칙)를 그대로 모으고, 후보마다 학습한 공 판별기 점수(balldet.py)를
+    마지막 칸에 붙인다: [[x, y, 색점수, 넓이, 판별기 점수], ...].
+    판별기는 1280 너비 화면으로 배웠으니 원본(full)을 그 크기로 맞춰 따로 후보를 찾고 점수를 매긴 뒤, 같은 프레임에서
+    가까운(선수 키의 15% 안) 판별기 후보의 가장 높은 점수를 규칙 후보에 붙인다. 근처에 없으면 0.
+    (판별기 후보만으로 공을 따라가면 비행 중간 점이 빠져 랠리가 잘게 쪼개졌다: 스카이전 랠리 62/70 → 20/70)"""
+
+    BATCH = 64
+
+    def __init__(self, max_area: int, fps: float, scale: float, person_h: float):
+        self.rule = CandidateStream(max_area)
+        self.scale = scale
+        self.reach = max(6.0, 0.15 * person_h)
+        self.gap = max(1, round(2 * fps / 30))
+        self.win: list[tuple[int, np.ndarray, np.ndarray]] = []
+        self.last = None
+        self.pend: list[tuple[int, list, np.ndarray]] = []
+        self.learned: dict[int, np.ndarray] = {}       # 프레임 -> [[x, y, 점수], ...] (공 찾기 화면 좌표)
+        self._out = None
+
+    def add(self, i: int, frame: np.ndarray, full: np.ndarray):
+        from . import balldet
+        self.rule.add(i, frame)
+        h, w = full.shape[:2]
+        if w != balldet.WIDTH:
+            full = cv2.resize(full, (balldet.WIDTH, int(round(h * balldet.WIDTH / w))),
+                              interpolation=cv2.INTER_AREA if w > balldet.WIDTH else cv2.INTER_LINEAR)
+        g = _gray(full)
+        if self.last is not None and float(np.mean(cv2.absdiff(g, self.last))) < 0.3:
+            self.last = g
+            return
+        self.last = g
+        self.win.append((i, g, full))
+        if len(self.win) == 2 * self.gap + 1:
+            k, gk, fk = self.win[self.gap]
+            dd = np.minimum(cv2.absdiff(gk, self.win[0][1]), cv2.absdiff(gk, self.win[-1][1]))
+            C, X = balldet.candidates(fk, dd)
+            if C:
+                self.pend.append((k, C, X))
+            self.win.pop(0)
+            if len(self.pend) >= self.BATCH:
+                self._score()
+
+    def _score(self):
+        from . import balldet
+        if not self.pend:
+            return
+        p = balldet.score(np.concatenate([X for _, _, X in self.pend]))
+        j = 0
+        for k, C, _ in self.pend:
+            self.learned[k] = np.array([(x * self.scale, y * self.scale, q) for (x, y, _), q in zip(C, p[j:j + len(C)])])
+            j += len(C)
+        self.pend = []
+
+    @property
+    def out(self) -> dict[int, np.ndarray]:
+        if self._out is None:
+            self._score()
+            res = {}
+            for k, c in self.rule.out.items():
+                L = self.learned.get(k)
+                sc = np.zeros(len(c))
+                if L is not None:
+                    d = np.hypot(c[:, None, 0] - L[None, :, 0], c[:, None, 1] - L[None, :, 1])
+                    sc = np.where(d < self.reach, L[None, :, 2], 0.0).max(1)
+                res[k] = np.column_stack([c, sc])
+            self._out = res
+        return self._out
+
+
 def ball_candidates(frames: list[np.ndarray], max_area: int) -> dict[int, np.ndarray]:
     """프레임별 공 후보 [[x, y, 색점수, 넓이], ...]. 화면 녹화처럼 같은 프레임이 반복되면 그 프레임은 건너뛴다."""
     cs = CandidateStream(max_area)
@@ -114,8 +185,12 @@ def _on_body(seg: np.ndarray, torsos: dict[int, list]) -> float:
 
 
 def ball_flights(cands: dict[int, np.ndarray], fps: float, person_h: float, seed: int = 0,
-                 iters: int = 300, torsos: dict[int, list] | None = None) -> list[np.ndarray]:
-    """포물선으로 이어지는 공 비행 구간들. 각 구간은 [[frame, x, y, 색, 넓이], ...] (시간순)."""
+                 iters: int = 300, torsos: dict[int, list] | None = None,
+                 min_area: float | None = None) -> list[np.ndarray]:
+    """포물선으로 이어지는 공 비행 구간들. 각 구간은 [[frame, x, y, 색, 넓이], ...] (시간순).
+    min_area: 비행 구간 공 넓이(중간값)의 하한(픽셀²). 없으면 FLIGHT_AREA × 선수 키²."""
+    if min_area is None:
+        min_area = FLIGHT_AREA * person_h ** 2
     rng = np.random.default_rng(seed)
     rows = [(f, *c) for f in sorted(cands) for c in cands[f]]
     if len(rows) < 6:
@@ -171,7 +246,7 @@ def ball_flights(cands: dict[int, np.ndarray], fps: float, person_h: float, seed
             step = np.hypot(np.diff(seg[:, 1]), np.diff(seg[:, 2])) / np.maximum(np.diff(seg[:, 0]), 1)
             if (np.ptp(seg[:, 1]) + np.ptp(seg[:, 2]) < 0.3 * person_h      # 거의 안 움직임
                     or np.mean(seg[:, 3]) < 0.12                              # 공 색이 아님
-                    or np.median(seg[:, 4]) < 0.0025 * person_h ** 2          # 공치고 너무 작음(팔다리 끝 등)
+                    or np.median(seg[:, 4]) < min_area          # 공치고 너무 작음(팔다리 끝 등)
                     or np.median(step) * fps < 1.2 * person_h                 # 너무 느림(사람과 함께 움직이는 무늬 등)
                     or (torsos and _on_body(seg, torsos) > 0.5)):             # 사람 몸통에 붙어 움직임(유니폼)
                 continue
