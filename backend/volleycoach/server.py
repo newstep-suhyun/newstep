@@ -45,6 +45,7 @@ from .match import (
     with_layout,
 )
 from .match import rerender as match_rerender
+from .receivepick import pick_receivers
 from .match_eval import as_match_sample, auto_snapshot, label_summary, truth_from_result
 from .pose import cut_clip
 from .referee import find_no_games
@@ -102,6 +103,7 @@ class Jobs:
         self.lock = threading.Lock()
         self.pool = ThreadPoolExecutor(max_workers=1)   # 자세 인식은 무거우니 한 번에 하나씩
         self.match_pool = ThreadPoolExecutor(max_workers=1)   # 세트 영상은 오래 걸려 따로 줄 세운다
+        self.pick_pool = ThreadPoolExecutor(max_workers=1)    # 이미 분석한 경기에 앱의 픽 만들기
 
     def dir(self, job_id: str) -> Path:
         return self.root / job_id
@@ -257,7 +259,15 @@ class Jobs:
                 ng = ThreadPoolExecutor(max_workers=1)
                 ng_rallies = [dict(r) for r in res["rallies"]]
                 ng_job = ng.submit(find_no_games, video, ng_rallies, pos)
+            # 상대 서브를 받은 우리 선수 짐작(앱의 픽)도 모음 영상을 만드는 동안 함께 한다
+            rp = ThreadPoolExecutor(max_workers=1)
+            rp_job = rp.submit(self._receive_picks, video, pre)
             res = match_rerender(video, out, res, lambda r: prog("랠리 모음 영상 만드는 중", lo + span * (0.7 + 0.29 * r)))
+            self.write(job_id, stage="리시브 선수 짐작 중")
+            picks = rp_job.result()
+            rp.shutdown()
+            if picks is not None:
+                res["receive_picks"] = picks
             if ng is not None:
                 self.write(job_id, stage="노게임 신호 확인 중")
                 found = ng_job.result()
@@ -346,6 +356,46 @@ class Jobs:
         else:
             raise HTTPException(400, "알 수 없는 작업입니다.")
         return self.update_match(job_id, settings, ov, res=res) | {"op": op}
+
+    @staticmethod
+    def receive_targets(res: dict) -> list[dict]:
+        """상대가 서브한 랠리(앱의 픽을 만들 랠리)와 그때 우리 코트."""
+        skip = {k for k, v in (res.get("overrides") or {}).items() if v == "skip"}
+        by = {r["id"]: r for r in res.get("rallies") or []}
+        return [{"id": x["id"], "start": by[x["id"]]["start"], "end": by[x["id"]]["end"], "our": x.get("court") or "near"}
+                for x in res.get("score") or [] if x.get("server") == "them" and not x.get("after_end")
+                and not x.get("warmup") and str(x["id"]) not in skip and x["id"] in by]
+
+    def _receive_picks(self, video, res: dict) -> dict | None:
+        """실패해도 점수·영상에는 영향 없게(앱의 픽만 빠진다)."""
+        try:
+            return pick_receivers(video, self.receive_targets(res))
+        except Exception:                                    # noqa: BLE001
+            traceback.print_exc()
+            return None
+
+    def make_receive_picks(self, job_id: str) -> dict:
+        """이미 분석한 경기에 앱의 픽 만들기(원본이 서버에 남아 있을 때). 다 되면 결과에 붙여 저장."""
+        res = self.load_match(job_id)
+        if res is None:
+            raise HTTPException(404, MATCH_GONE)
+        video = next(self.dir(job_id).glob("input.*"), None)
+        if video is None:
+            raise HTTPException(409, "원본 영상이 서버에 남아 있지 않아 앱의 픽을 만들 수 없어요.")
+        if time.time() - (res.get("receive_picks_pending") or 0) < 1800:   # 만드는 중(서버가 다시 시작됐으면 30분 뒤 다시)
+            return {"pending": True}
+        res["receive_picks_pending"] = time.time()
+        self.save_match(job_id, res)
+
+        def step():
+            picks = self._receive_picks(video, res)
+            cur = self.load_match(job_id) or res
+            cur.pop("receive_picks_pending", None)
+            if picks is not None:
+                cur["receive_picks"] = picks
+            self.save_match(job_id, cur)
+        self.pick_pool.submit(step)
+        return {"pending": True}
 
     def update_match(self, job_id: str, settings: dict, overrides: dict, res: dict | None = None) -> dict:
         """팀 이름·우리 코트·점수 수정을 저장하고, 원본이 남아 있으면 모음 영상을 다시 만든다."""
@@ -1354,6 +1404,13 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
         # 모음 영상은 점수를 고칠 때마다 같은 이름으로 다시 만든다 → 주소에 v가 없으면 매번 새로 확인
         cache = "private, max-age=86400" if v else "private, no-cache"
         return FileResponse(path, media_type="video/mp4", headers={"Cache-Control": cache})
+
+    @app.post("/api/jobs/{job_id}/receive-picks")
+    def match_receive_picks(request: Request, job_id: str):
+        """이미 분석한 경기에 '앱의 픽'(리시브 선수 짐작) 만들기. 몇 분 걸리고, 끝나면 결과에 붙는다."""
+        gate.check(request)
+        check_id(job_id)
+        return jobs.make_receive_picks(job_id)
 
     @app.get("/api/jobs/{job_id}/frame")
     def match_frame(request: Request, job_id: str, t: float):

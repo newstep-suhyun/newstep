@@ -3197,7 +3197,9 @@ function renderMatch(id, body) {
   // 리시브 기록: 상대 서브마다 처음 받은 선수를 코치가 고른다. 앱은 받는 순간 장면과 추천 번호를 보여 준다
   let rcvShowAll = false;
   const contacts = {};
-  const contactOf = (r) => contacts[r.id] || (contacts[r.id] = receiveContact(r, m.flights_all || []));
+  const autoPick = (rid) => m.receive_picks?.picks?.[String(rid)] || null;      // 서버가 영상으로 짐작한 '앱의 픽'
+  const contactOf = (r) => contacts[r.id] || (contacts[r.id] = autoPick(r.id)?.t != null
+    ? { t: autoPick(r.id).t, pos: autoPick(r.id).pos } : receiveContact(r, m.flights_all || []));
   const playAround = (t, caption) => {
     if (!srcUrl) return openViewer(`api/jobs/${id}/frame?t=${t.toFixed(1)}`, caption);
     const v = el("video", { src: `${srcUrl}#t=${Math.max(0, t - 2.5).toFixed(1)},${(t + 3).toFixed(1)}`, controls: true, autoplay: true, playsinline: true });
@@ -3224,14 +3226,18 @@ function renderMatch(id, body) {
       placeholder: "예: 7 김효경, 2 박준홍, 85 이병호", "aria-label": "우리 팀 명단(등번호 이름)" });
     input.addEventListener("change", () => { settings.roster = parseRoster(input.value); paint(); });
     const items = known.filter((k) => rcvShowAll || k.no == null).map(({ s, c, no }) => {
-      const sug = no == null ? suggestReceiver(c, s.our, known) : null;
+      const ap = autoPick(s.id), sug = ap ? ap.pick ?? null : no == null ? suggestReceiver(c, s.our, known) : null;
       const chip = (v, label) => el("button", { type: "button",
         class: `chip${no === v ? " on" : ""}${sug === v ? " suggest" : ""}`, "aria-pressed": no === v ? "true" : "false",
-        onclick: () => pick(s.id, v) }, (no === v ? "✓ " : sug === v ? "추천 " : "") + label);
+        onclick: () => pick(s.id, v) }, (no === v ? "✓ " : "") + label + (sug === v ? " · 앱 픽" : ""));
+      const pickName = (v) => v == null ? "모르겠음" : `${v}${(roster.find((p) => p.no === v) || {}).name ? ` ${roster.find((p) => p.no === v).name}` : ""}`
+        + (roster.length && !roster.some((p) => p.no === v) ? " (명단에 없는 번호)" : "");
       const res = s.winner ? (s.winner === "us" ? `${n.us} 득점` : `${n.them} 득점`) : "득점 모름";
       return el("div", { class: "rcv-row" },
         el("div", { class: "small" }, el("b", {}, `${s.set || 1}세트 ${s.before[0]}:${s.before[1]}`),
-          el("span", { class: "muted" }, ` · 원본 ${clock(c.t)} · ${res}`)),
+          el("span", { class: "muted" }, ` · 원본 ${clock(c.t)} · ${res}`),
+          ap ? el("div", { class: "muted" }, `🤖 앱의 픽: ${pickName(ap.pick)}`, no != null && ap.pick != null
+            ? (ap.pick === no ? " ✅ 맞음" : " ❌ 다름") : "") : null),
         el("button", { type: "button", class: "thumb rcv-thumb", "aria-label": `${clock(c.t)} 받는 장면 보기`,
           onclick: () => playAround(c.t, `${s.set || 1}세트 ${s.before[0]}:${s.before[1]} · 상대 서브를 처음 받은 선수를 골라 주세요`) },
           el("img", { src: `api/jobs/${id}/frame?t=${c.t.toFixed(1)}`, alt: "", loading: "lazy", width: 320, height: 180,
@@ -3240,9 +3246,21 @@ function renderMatch(id, body) {
         el("div", { class: "chips" }, ...roster.map((p) => chip(p.no, `${p.no}${p.name ? ` ${p.name}` : ""}`)), chip(-1, "안 건드림")));
     });
     const stats = receiveStats(known);
+    const judged = known.filter((k) => k.no != null && autoPick(k.s.id));
+    const right = judged.filter((k) => (autoPick(k.s.id).pick ?? null) === k.no).length;
+    const picksNote = m.receive_picks
+      ? el("p", { class: "small" }, judged.length ? `🤖 앱의 픽 정확도: 고른 ${judged.length}개 중 ${right}개 맞음 (${Math.round((right / judged.length) * 100)}%)`
+        : "🤖 장면마다 앱이 짐작한 선수(앱의 픽)를 함께 보여 드려요. 직접 고르면 맞았는지 세어 드려요.")
+      : m.receive_picks_pending ? el("p", { class: "muted small" }, "🤖 앱의 픽을 만들고 있어요(몇 분 걸려요). 잠시 뒤 새로고침해 주세요.")
+      : body.can_rerender ? el("button", { type: "button", class: "btn ghost small", onclick: async (e) => {
+        e.target.disabled = true;
+        const { res } = await api(`api/jobs/${id}/receive-picks`, { method: "POST" });
+        e.target.replaceWith(el("p", { class: "muted small" }, res.ok ? "🤖 앱의 픽을 만들고 있어요(몇 분 걸려요). 잠시 뒤 새로고침해 주세요." : "앱의 픽을 만들지 못했어요."));
+      } }, "🤖 앱의 픽 만들기") : null;
     receiveCard.replaceChildren(...[
       el("h2", {}, "🙋 리시브 기록"),
-      el("p", { class: "muted small" }, `${n.them} 서브 ${rows.length}개 중 ${done}개를 골랐어요. 장면을 누르면 받는 순간 앞뒤 영상이 나와요. '추천'은 앞에서 고른 선수 자리를 보고 앱이 짐작한 번호예요.`),
+      el("p", { class: "muted small" }, `${n.them} 서브 ${rows.length}개 중 ${done}개를 골랐어요. 장면을 누르면 받는 순간 앞뒤 영상이 나와요.`),
+      picksNote,
       el("label", { class: "small" }, "우리 팀 명단 (등번호 이름, 쉼표로 구분)"), input,
       roster.length ? null : el("p", { class: "note-warn small" }, "명단을 먼저 넣으면 장면마다 번호를 눌러 고를 수 있어요."),
       stats.length ? el("table", { class: "rcv-stats" },

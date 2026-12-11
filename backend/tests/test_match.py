@@ -1735,3 +1735,39 @@ console.log("ok");
 """
     r = subprocess.run(["node", "-e", code], capture_output=True, text=True)
     assert r.returncode == 0 and r.stdout.strip() == "ok", r.stderr
+
+
+def test_receive_targets_and_picks_endpoint(tmp_path, monkeypatch):
+    """앱의 픽: 상대 서브 랠리만 골라 짐작하고, 이미 분석한 경기에도 나중에 붙일 수 있다."""
+    seen = []
+    monkeypatch.setattr(server, "analyze_match", fake_analyze_match)
+    monkeypatch.setattr(server, "match_rerender", fake_rerender)
+    monkeypatch.setattr(server, "pick_receivers", lambda video, rallies: seen.append(rallies) or
+                        {"picks": {str(r["id"]): {"t": r["start"] + 1, "pos": None, "pick": 7, "how": "test"} for r in rallies},
+                         "spots": {}})
+    c = TestClient(server.create_app(data_dir=tmp_path / "d", archive_dir=tmp_path / "a"))
+    up = c.post("/api/uploads", json={"filename": "s.mp4", "size": 0, "stream": True, "kind": "match",
+                                      "match": {"our_side": "near"}}).json()["upload_id"]
+    c.put(f"/api/uploads/{up}?offset=0", content=b"x" * 10)
+    c.post(f"/api/uploads/{up}/complete", json={"size": 10})
+    got = wait_done(c, up)["match"]
+    them = [x["id"] for x in got["score"] if x["server"] == "them" and not x.get("after_end")]
+    assert [r["id"] for r in seen[0]] == them and all(r["our"] in ("near", "far") for r in seen[0])
+    assert set(got["receive_picks"]["picks"]) == {str(i) for i in them}
+    # 나중에 다시 만들기(원본이 남아 있을 때)
+    r = c.post(f"/api/jobs/{up}/receive-picks")
+    assert r.status_code == 200 and r.json()["pending"]
+    for _ in range(100):
+        m = c.get(f"/api/jobs/{up}").json()["match"]
+        if not m.get("receive_picks_pending"):
+            break
+        time.sleep(0.05)
+    assert len(seen) == 2 and m["receive_picks"]["picks"]
+
+
+def test_pick_receivers_skips_unreadable_video(tmp_path):
+    from volleycoach import receivepick
+    bad = tmp_path / "x.mp4"
+    bad.write_bytes(b"x" * 10)
+    assert receivepick.pick_receivers(bad, [{"id": 1, "start": 1, "end": 5, "our": "near"}]) == {"picks": {}, "spots": {}}
+    assert receivepick.pick_receivers(bad, []) == {"picks": {}, "spots": {}}
