@@ -3388,8 +3388,9 @@
       "player": 7,
       "name": "김효경",
       "point": "us",
-      "confidence": "low",
-      "note": "33번 뒤에서 받음. 등번호가 가려 7번으로 추정(28번일 수도)"
+      "confidence": "medium",
+      "note": "패스하지 않고 서브를 바로 한 손으로 상대 코트에 넘김(17:21.5). 에이퀵이 걷어 올려 랠리가 17:50까지 이어지고 독존 득점",
+      "kind": "direct"
      }
     ],
     "receives_note": "리시브 정답 초안: 4강 1세트 에이퀵 서브 14개. 화면으로 첫 터치 선수를 봄(Claude). confidence low/medium은 사용자 확인 필요"
