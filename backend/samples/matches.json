@@ -2009,6 +2009,606 @@
     "notes": "not_rallies: 몸풀기·선수 소개·작전 타임(8:25, 17:10, 22:46~23:13, 26:52~27:17)·세트 사이·경기 끝 호루라기. 10:41~10:56 랠리(사용자 득점표로 찾음) · 사용자 확인: 16:21 스카이 서브, 16:40 작전 타임(16:40~17:33) · 사용자 득점표(세트별 득점 순서)로 득점 팀 확정. 7:55는 작전 타임 시작(7:58~8:50 벤치)이라 랠리 아님"
    },
    "note": "사용자: 경기 전체 영상, 우리 팀(연두색 번호)이 21:18, 21:10으로 이김"
+  },
+  {
+   "id": "namhae-qf",
+   "file": "nh_sa.mp4",
+   "desc": "2026 남해보물섬기 8강 독존 vs 사천사남. 독존 쪽 코트 옆 낮은 카메라(1280px). 반대쪽에서 찍은 영상 nh_sa2.mp4도 있음(소리로 맞춘 시차: 본 영상 = 반대쪽 - 47.08초). 경기 전 몸풀기·정렬·악수 포함(첫 서브 2:57쯤)",
+   "settings": {
+    "us": "독존",
+    "them": "사천사남",
+    "our_side": "far",
+    "sets_total": 2
+   },
+   "second": {
+    "file": "nh_sa2.mp4",
+    "lag": -47.08
+   },
+   "checked_by": "사용자(득점표 전체) + claude(서브 시각 화면 확인)",
+   "note": "사용자 득점표: 독존 21:16, 21:11. 작전 타임 1세트 15:11·17:15, 2세트 4:1·15:9. 흰색 유니폼이 독존",
+   "truth": {
+    "complete": true,
+    "not_rallies": [
+     36.0
+    ],
+    "sets": [
+     {
+      "no": 1,
+      "final": [
+       21,
+       16
+      ]
+     },
+     {
+      "no": 2,
+      "final": [
+       21,
+       11
+      ]
+     }
+    ],
+    "rallies": [
+     {
+      "t": 176.8,
+      "side": "far",
+      "set": 1,
+      "serve": "us",
+      "point": "us",
+      "note": "화면 확인"
+     },
+     {
+      "t": 218.1,
+      "side": "far",
+      "set": 1,
+      "serve": "us",
+      "point": "them",
+      "note": "화면 확인"
+     },
+     {
+      "t": 244.3,
+      "side": "near",
+      "set": 1,
+      "serve": "them",
+      "point": "them",
+      "note": "화면 확인"
+     },
+     {
+      "t": 266.0,
+      "side": "near",
+      "set": 1,
+      "serve": "them",
+      "point": "us",
+      "note": "화면 확인"
+     },
+     {
+      "t": 288.9,
+      "side": "far",
+      "set": 1,
+      "serve": "us",
+      "point": "them",
+      "note": "두 영상 중 늦은 랠리 시작"
+     },
+     {
+      "t": 311.3,
+      "side": "near",
+      "set": 1,
+      "serve": "them",
+      "point": "us",
+      "note": "화면 확인"
+     },
+     {
+      "t": 333.4,
+      "side": "far",
+      "set": 1,
+      "serve": "us",
+      "point": "us",
+      "note": "화면 확인"
+     },
+     {
+      "t": 348.1,
+      "side": "far",
+      "set": 1,
+      "serve": "us",
+      "point": "them",
+      "note": "두 영상 중 늦은 랠리 시작"
+     },
+     {
+      "t": 374.3,
+      "side": "near",
+      "set": 1,
+      "serve": "them",
+      "point": "us",
+      "note": "화면 확인"
+     },
+     {
+      "t": 393.9,
+      "side": "far",
+      "set": 1,
+      "serve": "us",
+      "point": "them",
+      "note": "화면 확인"
+     },
+     {
+      "t": 423.5,
+      "side": "near",
+      "set": 1,
+      "serve": "them",
+      "point": "us",
+      "note": "화면 확인"
+     },
+     {
+      "t": 437.3,
+      "side": "far",
+      "set": 1,
+      "serve": "us",
+      "point": "us",
+      "note": "두 영상 중 늦은 랠리 시작"
+     },
+     {
+      "t": 468.1,
+      "side": "far",
+      "set": 1,
+      "serve": "us",
+      "point": "us",
+      "note": "두 영상 중 늦은 랠리 시작"
+     },
+     {
+      "t": 489.2,
+      "side": "far",
+      "set": 1,
+      "serve": "us",
+      "point": "them",
+      "note": "화면 확인"
+     },
+     {
+      "t": 505.9,
+      "side": "near",
+      "set": 1,
+      "serve": "them",
+      "point": "us",
+      "note": "화면 확인"
+     },
+     {
+      "t": 537.4,
+      "side": "far",
+      "set": 1,
+      "serve": "us",
+      "point": "them",
+      "note": "화면 확인"
+     },
+     {
+      "t": 560.0,
+      "side": "near",
+      "set": 1,
+      "serve": "them",
+      "point": "us",
+      "note": "화면 확인"
+     },
+     {
+      "t": 577.0,
+      "side": "far",
+      "set": 1,
+      "serve": "us",
+      "point": "them",
+      "note": "화면 확인"
+     },
+     {
+      "t": 601.4,
+      "side": "near",
+      "set": 1,
+      "serve": "them",
+      "point": "us",
+      "note": "두 영상 중 늦은 랠리 시작"
+     },
+     {
+      "t": 629.0,
+      "side": "far",
+      "set": 1,
+      "serve": "us",
+      "point": "them",
+      "note": "화면 확인"
+     },
+     {
+      "t": 655.0,
+      "side": "near",
+      "set": 1,
+      "serve": "them",
+      "point": "us",
+      "note": "화면 확인"
+     },
+     {
+      "t": 690.0,
+      "side": "far",
+      "set": 1,
+      "serve": "us",
+      "point": "us",
+      "note": "화면 확인"
+     },
+     {
+      "t": 711.0,
+      "side": "far",
+      "set": 1,
+      "serve": "us",
+      "point": "them",
+      "note": "두 영상 중 늦은 랠리 시작"
+     },
+     {
+      "t": 733.3,
+      "side": "near",
+      "set": 1,
+      "serve": "them",
+      "point": "them",
+      "note": "두 영상 중 늦은 랠리 시작"
+     },
+     {
+      "t": 752.1,
+      "side": "near",
+      "set": 1,
+      "serve": "them",
+      "point": "us",
+      "note": "화면 확인"
+     },
+     {
+      "t": 765.3,
+      "side": "far",
+      "set": 1,
+      "serve": "us",
+      "point": "us",
+      "note": "화면 확인"
+     },
+     {
+      "t": 853.4,
+      "side": "far",
+      "set": 1,
+      "serve": "us",
+      "point": "us",
+      "note": "화면 확인"
+     },
+     {
+      "t": 883.5,
+      "side": "far",
+      "set": 1,
+      "serve": "us",
+      "point": "us",
+      "note": "두 영상 중 늦은 랠리 시작"
+     },
+     {
+      "t": 901.2,
+      "side": "far",
+      "set": 1,
+      "serve": "us",
+      "point": "them",
+      "note": "두 영상 중 늦은 랠리 시작"
+     },
+     {
+      "t": 924.8,
+      "side": "near",
+      "set": 1,
+      "serve": "them",
+      "point": "them",
+      "note": "두 영상 중 늦은 랠리 시작"
+     },
+     {
+      "t": 989.8,
+      "side": "near",
+      "set": 1,
+      "serve": "them",
+      "point": "them",
+      "note": "화면 확인"
+     },
+     {
+      "t": 1026.5,
+      "side": "near",
+      "set": 1,
+      "serve": "them",
+      "point": "them",
+      "note": "화면 확인"
+     },
+     {
+      "t": 1101.5,
+      "side": "near",
+      "set": 1,
+      "serve": "them",
+      "point": "us",
+      "note": "화면 확인"
+     },
+     {
+      "t": 1121.8,
+      "side": "far",
+      "set": 1,
+      "serve": "us",
+      "point": "them",
+      "note": "두 영상 중 늦은 랠리 시작"
+     },
+     {
+      "t": 1138.7,
+      "side": "near",
+      "set": 1,
+      "serve": "them",
+      "point": "us",
+      "note": "두 영상 중 늦은 랠리 시작"
+     },
+     {
+      "t": 1160.7,
+      "side": "far",
+      "set": 1,
+      "serve": "us",
+      "point": "us",
+      "note": "화면 확인"
+     },
+     {
+      "t": 1175.9,
+      "side": "far",
+      "set": 1,
+      "serve": "us",
+      "point": "us",
+      "note": "화면 확인"
+     },
+     {
+      "t": 1337.6,
+      "side": "far",
+      "set": 2,
+      "serve": "them",
+      "point": "us",
+      "note": "두 영상 중 늦은 랠리 시작"
+     },
+     {
+      "t": 1363.5,
+      "side": "near",
+      "set": 2,
+      "serve": "us",
+      "point": "them",
+      "note": "화면 확인"
+     },
+     {
+      "t": 1386.4,
+      "side": "far",
+      "set": 2,
+      "serve": "them",
+      "point": "us",
+      "note": "화면 확인"
+     },
+     {
+      "t": 1405.6,
+      "side": "near",
+      "set": 2,
+      "serve": "us",
+      "point": "us",
+      "note": "두 영상 중 늦은 랠리 시작"
+     },
+     {
+      "t": 1426.6,
+      "side": "near",
+      "set": 2,
+      "serve": "us",
+      "point": "us",
+      "note": "두 영상 중 늦은 랠리 시작"
+     },
+     {
+      "t": 1493.8,
+      "side": "near",
+      "set": 2,
+      "serve": "us",
+      "point": "them",
+      "note": "화면 확인"
+     },
+     {
+      "t": 1512.7,
+      "side": "far",
+      "set": 2,
+      "serve": "them",
+      "point": "us",
+      "note": "두 영상 중 늦은 랠리 시작"
+     },
+     {
+      "t": 1537.2,
+      "side": "near",
+      "set": 2,
+      "serve": "us",
+      "point": "them",
+      "note": "화면 확인"
+     },
+     {
+      "t": 1550.3,
+      "side": "far",
+      "set": 2,
+      "serve": "them",
+      "point": "us",
+      "note": "두 영상 중 늦은 랠리 시작"
+     },
+     {
+      "t": 1571.9,
+      "side": "near",
+      "set": 2,
+      "serve": "us",
+      "point": "us",
+      "note": "두 영상 중 늦은 랠리 시작"
+     },
+     {
+      "t": 1599.7,
+      "side": "near",
+      "set": 2,
+      "serve": "us",
+      "point": "us",
+      "note": "두 영상 중 늦은 랠리 시작"
+     },
+     {
+      "t": 1629.6,
+      "side": "near",
+      "set": 2,
+      "serve": "us",
+      "point": "them",
+      "note": "화면 확인"
+     },
+     {
+      "t": 1653.2,
+      "side": "far",
+      "set": 2,
+      "serve": "them",
+      "point": "us",
+      "note": "화면 확인"
+     },
+     {
+      "t": 1677.5,
+      "side": "near",
+      "set": 2,
+      "serve": "us",
+      "point": "them",
+      "note": "화면 확인"
+     },
+     {
+      "t": 1698.4,
+      "side": "far",
+      "set": 2,
+      "serve": "them",
+      "point": "us",
+      "note": "화면 확인"
+     },
+     {
+      "t": 1728.5,
+      "side": "near",
+      "set": 2,
+      "serve": "us",
+      "point": "us",
+      "note": "화면 확인"
+     },
+     {
+      "t": 1767.0,
+      "side": "near",
+      "set": 2,
+      "serve": "us",
+      "point": "them",
+      "note": "화면 확인"
+     },
+     {
+      "t": 1799.2,
+      "side": "far",
+      "set": 2,
+      "serve": "them",
+      "point": "us",
+      "note": "화면 확인"
+     },
+     {
+      "t": 1821.0,
+      "side": "near",
+      "set": 2,
+      "serve": "us",
+      "point": "them",
+      "note": "화면 확인"
+     },
+     {
+      "t": 1847.6,
+      "side": "far",
+      "set": 2,
+      "serve": "them",
+      "point": "us",
+      "note": "화면 확인"
+     },
+     {
+      "t": 1874.2,
+      "side": "near",
+      "set": 2,
+      "serve": "us",
+      "point": "them",
+      "note": "두 영상 중 늦은 랠리 시작"
+     },
+     {
+      "t": 1894.3,
+      "side": "far",
+      "set": 2,
+      "serve": "them",
+      "point": "them",
+      "note": "두 영상 중 늦은 랠리 시작"
+     },
+     {
+      "t": 1922.9,
+      "side": "far",
+      "set": 2,
+      "serve": "them",
+      "point": "us",
+      "note": "두 영상 중 늦은 랠리 시작"
+     },
+     {
+      "t": 1941.7,
+      "side": "near",
+      "set": 2,
+      "serve": "us",
+      "point": "us",
+      "note": "두 영상 중 늦은 랠리 시작"
+     },
+     {
+      "t": 2005.9,
+      "side": "near",
+      "set": 2,
+      "serve": "us",
+      "point": "us",
+      "note": "두 영상 중 늦은 랠리 시작"
+     },
+     {
+      "t": 2045.0,
+      "side": "near",
+      "set": 2,
+      "serve": "us",
+      "point": "them",
+      "note": "두 영상 중 늦은 랠리 시작"
+     },
+     {
+      "t": 2091.3,
+      "side": "far",
+      "set": 2,
+      "serve": "them",
+      "point": "us",
+      "note": "두 영상 중 늦은 랠리 시작"
+     },
+     {
+      "t": 2116.3,
+      "side": "near",
+      "set": 2,
+      "serve": "us",
+      "point": "us",
+      "note": "화면 확인"
+     },
+     {
+      "t": 2134.3,
+      "side": "near",
+      "set": 2,
+      "serve": "us",
+      "point": "us",
+      "note": "두 영상 중 늦은 랠리 시작"
+     },
+     {
+      "t": 2158.4,
+      "side": "near",
+      "set": 2,
+      "serve": "us",
+      "point": "them",
+      "note": "두 영상 중 늦은 랠리 시작"
+     },
+     {
+      "t": 2170.8,
+      "side": "far",
+      "set": 2,
+      "serve": "them",
+      "point": "us",
+      "note": "두 영상 중 늦은 랠리 시작"
+     },
+     {
+      "t": 2198.0,
+      "side": "near",
+      "set": 2,
+      "serve": "us",
+      "point": "us",
+      "note": "두 영상 중 늦은 랠리 시작"
+     }
+    ],
+    "checks": [],
+    "first_serve": 176.8,
+    "sides_by_set": {
+     "1": "독존 먼 쪽(흰색)",
+     "2": "독존 앞쪽(흰색)"
+    },
+    "notes": "득점 순서는 사용자 득점표. 서브 팀 = 앞 랠리 득점 팀. 서브 시각은 두 영상(본·반대쪽) 랠리 시작 중 늦은 쪽, 엇갈린 39곳은 화면에서 서브 순간 확인(먼 쪽 서브는 반대쪽 영상으로). not_rallies: 0:36 몸풀기"
+   }
   }
  ]
 }
