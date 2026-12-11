@@ -1730,6 +1730,34 @@ def align_points(res: dict, points: list) -> dict:
             "missed": {"before": before, "after": after}}
 
 
+GUESS_UNFINISHED = 6      # 세트 수 짐작: 끝나는 점수가 안 된 채 끝난 세트(마지막 세트 빼고) 하나를 이만큼 '세트 끝난 뒤 랠리'로 친다
+GUESS_MARGIN = 3          # 짐작한 세트 수가 '모름'보다 이만큼은 더 잘 맞아야 쓴다
+
+
+def guess_sets(res: dict) -> int | None:
+    """영상에 든 세트 수를 사용자가 안 알려 줬을 때: 2·3세트로 나눠 보고(가장 긴 쉼으로) 점수가 더 말이 되면 그 수.
+    말이 되는 정도: 세트가 끝난 뒤에 남는 랠리 수 + 끝나는 점수가 안 됐는데 끝난 세트(마지막 세트 빼고).
+    쉬는 시간 규칙만으로 나누면 코트 교대에도 코트 안에 사람이 남은 영상(남해 결승)에서 세트를 엉뚱하게 나눈다."""
+    st = res.get("settings") or {}
+    if st.get("sets_total") or st.get("points") or st.get("set_starts"):
+        return None
+
+    def cost(n):
+        r = {**res, "settings": {**st, "sets_total": n}}
+        score_match(r)
+        if n and len(r["sets"]) != n:
+            return None
+        after = sum(1 for x in r["score"] if x.get("after_end") and not x.get("warmup"))
+        unfinished = sum(not set_over(*x["final"], x["target"]) for x in r["sets"][:-1])
+        return after + GUESS_UNFINISHED * unfinished
+
+    base = cost(None)
+    best = min(((c, n) for n in (2, 3) if (c := cost(n)) is not None), default=None)
+    if base is None or best is None or best[0] + GUESS_MARGIN > base:
+        return None
+    return best[1]
+
+
 def score_match(res: dict) -> dict:
     """결과(res)의 점수·세트·최종 점수를 다시 센다."""
     st = res["settings"]
@@ -2377,6 +2405,12 @@ def analyze_match(video_path: str | Path, out_dir: str | Path, settings: dict, o
     except Exception:
         log.exception("set end trim failed")
     add_whistle_rallies(result, rallies, whistles, video_path, out_dir)
+    try:
+        n_sets = guess_sets(result)            # 세트 수를 모르면 점수가 가장 말이 되는 세트 수를 짐작한다
+        if n_sets:
+            result["settings"]["sets_total"] = result["sets_guessed"] = n_sets
+    except Exception:
+        log.exception("set count guess failed")
     try:
         result["layout"] = layout_groups(result)   # 세트마다 한 장면 물어 서브 쪽 정하기(코트 모서리 없을 때)
     except Exception:

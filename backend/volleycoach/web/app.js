@@ -3188,6 +3188,8 @@ function renderMatch(id, body) {
       el("p", { class: "muted small center" }, multi ? (done ? "" : `마지막 ${lastSet.no}세트는 끝나는 점수가 안 됐어요`)
         : done ? `${fin[0] > fin[1] ? n.us : n.them} 세트 승리` : "세트 끝을 찾지 못했어요 · 아래에서 고쳐 주세요",
         unknown ? ` · 득점 팀 모름 ${unknown}개` : ""),
+      m.sets_guessed && settings.sets_total === m.sets_guessed ? el("p", { class: "note-warn small" },
+        `영상에 세트가 ${m.sets_guessed}개 있는 것 같아서 가장 길게 쉰 곳으로 세트를 나눴어요. 다르면 아래 '팀 정보 고치기'에서 세트 수를 골라 주세요.`) : null,
       el("p", { class: "muted small" }, "한 영상에 여러 세트를 이어 찍어도 돼요. 쉬는 시간으로 세트를 나누고 세트마다 코트를 바꿔서 세요(3세트는 8점에서도 교대). 세트가 잘못 나뉘었으면 새 세트 첫 랠리에서 '🏁 여기부터 새 세트'를 눌러 주세요(첫 랠리에 누르면 그 앞은 경기 전 몸풀기로 빠져요)."),
       el("p", { class: "muted small" }, "서브하는 쪽으로 득점 팀을 자동으로 알아낸 결과예요. 틀린 랠리는 아래 목록에서 눌러 고쳐 주세요."),
       layoutBox(),

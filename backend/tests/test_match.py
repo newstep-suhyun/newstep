@@ -1528,3 +1528,29 @@ def test_layout_answers_setting(tmp_path, monkeypatch):
     r = c.post(f"/api/jobs/{up}/match", json={"settings": {"layout_answers": {"3": "far"}}, "overrides": {}})
     assert r.status_code == 200
     assert wait_done(c, up)["match"]["settings"]["layout_answers"] == {"3": "far"}
+
+
+def _guess_match(fake_split: bool):
+    """두 세트(21:0, 21:0) 영상. fake_split이면 1세트 끝 무렵에도 긴 쉼이 있다(쉬는 시간 규칙이 헷갈리는 경우)."""
+    rallies, t, k = [], 0.0, 0
+    for s in range(2):
+        for j in range(21):
+            rallies.append({"id": k, "start": t, "end": t + 8, "serve_side": "near" if s == 0 else "far", "sure": True})
+            k += 1
+            t += 20 if not (fake_split and s == 0 and j == 16) else 130
+        t += 150                                   # 세트 사이
+    return {"settings": {"our_side": "near", "set_no": None, "sets_total": None}, "rallies": rallies, "overrides": {}}
+
+
+def test_guess_sets_only_when_much_better():
+    res = _guess_match(False)
+    assert match.guess_sets(res) is None           # 쉬는 시간 규칙으로 이미 두 세트가 맞게 나뉜다
+    res["settings"]["sets_total"] = 2
+    assert match.guess_sets(res) is None           # 사용자가 알려 준 세트 수는 그대로
+    res = _guess_match(True)
+    # 1세트 17:0에서 길게 쉼(작전 타임): 쉬는 시간 규칙은 세트 끝 가까운 점수라 여기서 세트를 자른다
+    base = match.score_match({**res, "settings": dict(res["settings"])})
+    assert [x["final"] for x in base["sets"]] != [[21, 0], [21, 0]]
+    assert match.guess_sets(res) == 2
+    res["settings"]["sets_total"] = 2
+    assert [x["final"] for x in match.score_match(res)["sets"]] == [[21, 0], [21, 0]]
