@@ -3278,14 +3278,16 @@ function renderMatch(id, body) {
   const rp = el("dialog", { class: "rally-player rcv-player" },
     el("form", { method: "dialog" }, el("button", { class: "close", "aria-label": "닫기" }, "✕")), rpV, rpClock, rpInfo);
   rp.addEventListener("close", () => { rpV.pause(); rp.rid = null; });
-  rpV.addEventListener("error", () => {           // 모음 영상 직접 주소가 안 되면 앱 주소로 한 번 더
-    if (hlPath && rpV.dataset.src === body.highlight_url) { rpV.dataset.src = `${hlPath}?v=${Date.now()}`; rpV.src = rpV.dataset.src; }
+  // 장면마다 서버가 잘라 준 작은 영상(10초 안팎)을 통째로 받아 반복한다: 긴 영상을 앞뒤로 옮기면 폰에서 자주 멈췄다
+  rpV.loop = true;
+  rpV.addEventListener("error", () => {
+    rpClock.textContent = "⚠️ 장면 영상을 불러오지 못했어요. '↺ 서브부터'를 누르거나 잠시 뒤 다시 열어 주세요.";
   });
-  rpV.addEventListener("loadedmetadata", () => { if (rpWin) rpV.currentTime = rpWin.a; rpV.playbackRate = rpRate; });
+  rpV.addEventListener("waiting", () => { rpClock.textContent = "⏳ 장면 영상을 받는 중…"; });
+  rpV.addEventListener("loadedmetadata", () => { rpV.playbackRate = rpRate; });
   rpV.addEventListener("ratechange", () => { if (rpV.playbackRate !== rpRate) rpV.playbackRate = rpRate; });
   rpV.addEventListener("timeupdate", () => {
     if (!rpWin) return;
-    if (rpV.currentTime >= rpWin.b || rpV.currentTime < rpWin.a - 1) rpV.currentTime = rpWin.a;      // 이 장면만 반복
     const d = rpWin.t - rpV.currentTime;
     rpClock.textContent = (d > 0.15 ? `⏱ 앱이 짐작한 받는 순간까지 ${d.toFixed(1)}초` : d > -0.35 ? "🎯 앱이 짐작한 받는 순간"
       : `짐작한 받는 순간 뒤 ${(-d).toFixed(1)}초`) + " · 틀리면 영상 그대로 보고 골라 주세요";
@@ -3296,7 +3298,7 @@ function renderMatch(id, body) {
     const r = byRally[rid], c = contactOf(r);
     // 받는 순간은 짐작이라 틀릴 수 있다: 서브 8초 규정 안(랠리 시작 뒤 9초)까지는 늘 보여 준다
     let a = Math.max(0, r.start - 0.5, c.t - 6), b = Math.min(r.end + 0.5, Math.max(a + 2, c.t + 2.5, r.start + 9));
-    if (srcUrl) return { a, b, t: c.t, orig: c.t, src: srcUrl };
+    if (srcUrl) return { a, b, t: c.t, orig: c.t, name: "source.mp4" };
     if (!hlSrc) return null;
     const seg = parts.find((q) => q.a - 0.05 <= c.t && c.t <= q.b + 0.05)
       || parts.find((q) => q.a <= r.start + 0.01 && r.start <= q.b);
@@ -3304,7 +3306,7 @@ function renderMatch(id, body) {
     const t = Math.min(Math.max(c.t, seg.a), seg.b);
     a = Math.max(a, seg.a); b = Math.min(b, seg.b);
     const map = (x) => seg.at + (x - seg.a);
-    return { a: map(a), b: map(Math.max(b, a + 1)), t: map(t), orig: c.t, src: hlSrc };
+    return { a: map(a), b: map(Math.max(b, a + 1)), t: map(t), orig: c.t, name: m.highlight.file || "highlight.mp4" };
   };
   const canClip = () => !!(srcUrl || (hlSrc && parts.length));
   const paintRp = () => {
@@ -3325,8 +3327,11 @@ function renderMatch(id, body) {
       el("p", {}, el("b", {}, `${s.set || 1}세트 ${s.before[0]}:${s.before[1]}`), ` · 원본 ${clock(rpWin.orig)} · ${res}`,
         el("span", { class: "muted" }, ` · ${i + 1} / ${ids.length}`)),
       el("div", { class: "seg" }, speed(1, "1배"), speed(0.5, "0.5배"), speed(0.25, "0.25배"),
-        el("button", { type: "button", class: "chip", onclick: () => { rpV.currentTime = Math.max(rpWin.a, rpWin.t - 1); rpV.play().catch(() => {}); } }, "🎯 받기 1초 전"),
-        el("button", { type: "button", class: "chip", onclick: () => { rpV.currentTime = rpWin.a; rpV.play().catch(() => {}); } }, "↺ 서브부터")),
+        el("button", { type: "button", class: "chip", onclick: () => { rpV.currentTime = Math.max(0, rpWin.t - 1); rpV.play().catch(() => {}); } }, "🎯 받기 1초 전"),
+        el("button", { type: "button", class: "chip", onclick: () => {
+          if (rpV.error) { const u = rpV.dataset.src; rpV.src = `${u}&r=${Date.now()}`; }
+          rpV.currentTime = 0; rpV.play().catch(() => {});
+        } }, "↺ 서브부터")),
       ap ? el("p", { class: "small" }, `🤖 앱의 픽: ${ctx.nameOf(ap.pick)}`, ap.sure ? el("b", { class: "sure-badge" }, " 확실") : null) : null,
       el("p", { class: "small" }, "상대 서브를 처음 받은 선수를 누르면 다음 장면으로 넘어가요."),
       el("div", { class: "chips" }, ...ctx.roster.map((p) => chip(p.no, `${p.no}${p.name ? ` ${p.name}` : ""}`)), chip(-1, "안 건드림")),
@@ -3355,13 +3360,30 @@ function renderMatch(id, body) {
     const next = ids.slice(i + 1).find(left) ?? ids.slice(0, i).find(left);
     if (next != null) openRcv(next); else rp.close();
   };
+  const clipUrl = (name, a, b) => `api/jobs/${id}/clip?src=${name}&a=${a.toFixed(1)}&b=${b.toFixed(1)}`;
+  const prefetched = new Set();
+  const prefetchNext = (rid) => {                   // 다음 안 고른 장면을 서버가 미리 잘라 두게(넘길 때 바로 나오게)
+    const ids = (rcvCtx?.known || []).filter((k) => k.no == null && k.s.id !== rid).map((k) => k.s.id);
+    const i = (rcvCtx?.known || []).findIndex((k) => k.s.id === rid);
+    const next = ids.find((x) => rcvCtx.known.findIndex((k) => k.s.id === x) > i) ?? ids[0];
+    const w = next != null && rcvWin(next);
+    if (!w) return;
+    const url = clipUrl(w.name, Math.round(w.a * 10) / 10, Math.round(w.b * 10) / 10);
+    if (prefetched.has(url)) return;
+    prefetched.add(url);
+    fetch(url, { credentials: "same-origin" }).then((res) => res.ok && res.blob()).catch(() => prefetched.delete(url));
+  };
   const openRcv = (rid) => {
     const r = byRally[rid], w = rcvWin(rid);
     if (!w && rp.open) rp.close();
     if (!w) return openViewer(`api/jobs/${id}/frame?t=${contactOf(r).t.toFixed(1)}`, "이 장면은 영상이 남아 있지 않아 받는 순간 사진만 보여 드려요.");
-    rp.rid = rid; rpWin = w;
-    if (rpV.dataset.src !== w.src) { rpV.dataset.src = w.src; rpV.src = w.src; }
-    else rpV.currentTime = rpWin.a;
+    rp.rid = rid;
+    const a = Math.round(w.a * 10) / 10, b = Math.round(w.b * 10) / 10;
+    rpWin = { a: 0, b: b - a, t: w.t - a, orig: w.orig };
+    const url = clipUrl(w.name, a, b);
+    if (rpV.dataset.src !== url) { rpV.dataset.src = url; rpV.src = url; rpClock.textContent = "⏳ 장면 영상을 받는 중…"; }
+    else rpV.currentTime = 0;
+    prefetchNext(rid);
     rpV.playbackRate = rpRate;
     rpV.play().catch(() => {});
     paintRp();

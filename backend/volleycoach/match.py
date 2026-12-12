@@ -1960,6 +1960,29 @@ def frame_at(video_path: str | Path, t: float, out: Path, side: int = 720) -> bo
     return bool(cv2.imwrite(str(out), frame, [cv2.IMWRITE_JPEG_QUALITY, 82]))
 
 
+def clip_between(video_path: str | Path, a: float, b: float, out: Path, height: int = 720) -> bool:
+    """영상의 a~b초를 작은 mp4로(리시브 장면 반복 보기). 폰이 긴 영상을 앞뒤로 옮기며 받다가 멈추지 않게,
+    한 장면을 통째로 한 번에 받게 한다. 소리는 뺀다. 만들면 True."""
+    out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_name(out.stem + ".tmp.mp4")
+    cmd = ["ffmpeg", "-y", "-v", "error", "-nostdin", "-ss", f"{max(0.0, a):.2f}", "-i", str(Path(video_path).resolve()),
+           "-t", f"{max(0.1, b - a):.2f}", "-an", "-vf", f"scale=-2:'min({height},ih)'",
+           "-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-g", "15", "-pix_fmt", "yuv420p",
+           "-movflags", "+faststart", "-f", "mp4", str(tmp)]
+    try:
+        subprocess.run(cmd, check=True, capture_output=True, timeout=120)
+    except (subprocess.SubprocessError, OSError):
+        log.exception("clip failed: %s %.2f-%.2f", video_path, a, b)
+        tmp.unlink(missing_ok=True)
+        return False
+    if not tmp.exists() or tmp.stat().st_size == 0:
+        tmp.unlink(missing_ok=True)
+        return False
+    tmp.replace(out)
+    return True
+
+
 def save_thumbs(video_path: str | Path, rallies: list[dict], out_dir: Path) -> None:
     """랠리마다 서브 순간 작은 사진(rally_N.jpg). 랠리 목록에서 고칠 때 보는 용도."""
     cap = cv2.VideoCapture(str(video_path))

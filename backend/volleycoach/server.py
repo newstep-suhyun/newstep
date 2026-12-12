@@ -42,6 +42,7 @@ from .match import (
     split_rally,
     thumb_at,
     frame_at,
+    clip_between,
     with_layout,
 )
 from .match import rerender as match_rerender
@@ -66,6 +67,7 @@ ALLOWED_EXT = {".mp4", ".mov", ".m4v", ".webm", ".avi", ".3gp", ".mkv"}
 JOB_ID = re.compile(r"^[0-9a-f]{32}$")
 IMAGE_NAME = re.compile(r"^[a-z]+(_[a-z0-9]+)*\.jpg$")
 MEDIA_NAME = re.compile(r"^[a-z]+\.mp4$")
+CLIP_KEEP = 200          # 리시브 장면 작은 영상(장면당 1MB 안팎)은 서버에 최근 이만큼만 둔다
 SOURCE_NAME = "source.mp4"      # 원본 영상을 가리키는 이름(파일은 input.*)
 SHARE_TOKEN = re.compile(r"^[A-Za-z0-9_-]{20,40}$")
 KEEP_JOBS = 50          # 오래된 분석 결과는 이 개수만 남기고 삭제
@@ -1359,8 +1361,8 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
             raise HTTPException(404)
         return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
 
-    def media_file(job_id: str, name: str, download: bool = False, v: str = "", rng: str | None = None):
-        """슬로우 영상(mp4). 구간 요청(Range)을 지원해 원하는 장면으로 바로 이동할 수 있다."""
+    def media_path(job_id: str, name: str) -> Path:
+        """영상 이름(source.mp4 = 경기 원본, 그 밖 = 결과 영상)의 실제 파일 위치."""
         if not MEDIA_NAME.match(name):
             raise HTTPException(404)
         path = jobs.result_dir(job_id) / name
@@ -1370,6 +1372,36 @@ def create_app(data_dir: Path = DATA_DIR, coach: str = "template", access_code: 
                 raise HTTPException(404, "원본 영상이 서버에 남아 있지 않아요.")
         elif not path.exists() and jobs.archive:          # 큰 영상은 보관 폴더에만 있다
             path = jobs.archive / job_id / name
+        return path
+
+    clip_locks: dict[str, threading.Lock] = {}
+
+    @app.get("/api/jobs/{job_id}/clip")
+    def match_clip(request: Request, job_id: str, src: str, a: float, b: float):
+        """원본(source.mp4)이나 모음 영상의 a~b초를 작은 영상으로(리시브 장면 반복 보기). 한 번 만든 건 다시 쓴다."""
+        gate.check(request)
+        check_id(job_id)
+        a, b = round(a, 1), round(b, 1)
+        if not (0 <= a < b <= 86400 and b - a <= 20):
+            raise HTTPException(400, "구간이 올바르지 않습니다.")
+        cache = jobs.root.parent / "clipcache"           # 임시 폴더(메모리)를 아끼려고 최근 CLIP_KEEP개만 남긴다
+        out = cache / f"{job_id}_{src.split('.')[0]}_{int(a * 10)}_{int(b * 10)}.mp4"
+        with clip_locks.setdefault(out.name, threading.Lock()):     # 같은 장면을 두 번 만들지 않게
+            if not out.exists():
+                video = media_path(job_id, src)
+                if not video.exists():
+                    raise HTTPException(404, "영상 파일을 찾지 못했어요.")
+                if not clip_between(video, a, b, out):
+                    raise HTTPException(500, "장면 영상을 만들지 못했어요.")
+                old = sorted(cache.glob("*.mp4"), key=lambda f: f.stat().st_mtime)[:-CLIP_KEEP]
+                for f in old:
+                    f.unlink(missing_ok=True)
+        clip_locks.pop(out.name, None)
+        return FileResponse(out, media_type="video/mp4", headers={"Cache-Control": "private, max-age=86400"})
+
+    def media_file(job_id: str, name: str, download: bool = False, v: str = "", rng: str | None = None):
+        """슬로우 영상(mp4). 구간 요청(Range)을 지원해 원하는 장면으로 바로 이동할 수 있다."""
+        path = media_path(job_id, name)
         if not path.exists() or path.stat().st_size == 0:
             log.warning("media missing: job=%s name=%s local=%s archive=%s", job_id, name,
                         (jobs.result_dir(job_id) / name).exists(),

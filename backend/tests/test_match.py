@@ -1692,6 +1692,21 @@ def test_frame_at_and_endpoint(tmp_path, monkeypatch):
     assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg" and r.content[:2] == b"\xff\xd8"
     assert c.get(f"/api/jobs/{up}/frame?t=-1").status_code == 400
     assert c.get(f"/api/jobs/{up}/frame?t=50").status_code == 404
+    # 리시브 장면 반복 보기용 작은 영상: 원본 구간을 잘라 주고, 같은 구간은 다시 쓴다
+    r = c.get(f"/api/jobs/{up}/clip?src=source.mp4&a=0.5&b=2.5")
+    assert r.status_code == 200 and r.headers["content-type"] == "video/mp4" and b"ftyp" in r.content[:32]
+    import cv2 as _cv2
+    clips = list((tmp_path / "d" / "clipcache").glob("*.mp4"))
+    assert len(clips) == 1
+    cap = _cv2.VideoCapture(str(clips[0]))
+    n, h = cap.get(_cv2.CAP_PROP_FRAME_COUNT), cap.get(_cv2.CAP_PROP_FRAME_HEIGHT)
+    cap.release()
+    assert 55 <= n <= 65 and h == 720                       # 2초 x 30fps, 높이 720
+    assert c.get(f"/api/jobs/{up}/clip?src=source.mp4&a=0.5&b=2.5").status_code == 200
+    assert len(list((tmp_path / "d" / "clipcache").glob("*.mp4"))) == 1
+    assert c.get(f"/api/jobs/{up}/clip?src=source.mp4&a=3&b=1").status_code == 400
+    assert c.get(f"/api/jobs/{up}/clip?src=source.mp4&a=0&b=60").status_code == 400
+    assert c.get(f"/api/jobs/{up}/clip?src=../x.mp4&a=0&b=1").status_code == 404
 
 
 def _js_funcs(*names):
