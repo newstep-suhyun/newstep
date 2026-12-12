@@ -2438,8 +2438,10 @@ async function sendSecond(file, { board, court2 }) {
 function courtPicker(video, onChange, opt = {}) {
   const canvas = el("canvas", { class: "court-canvas", hidden: true });
   const note = el("p", { class: "muted small" }, "선택 사항이에요. 하면 서브한 팀(점수)을 더 정확하게 맞혀요.");
-  const redo = el("button", { class: "btn ghost small", type: "button", hidden: true, onclick: () => grab() }, "↺ 다시 찍기");
-  let pts = [], frame = null;
+  const redo = el("button", { class: "btn ghost small", type: "button", hidden: true, onclick: () => grab() }, "↺ 처음부터");
+  const back = el("button", { class: "btn ghost small", type: "button", hidden: true,
+    onclick: () => { pts.pop(); draw(); status(); } }, "↶ 마지막 점 지우기");
+  let pts = [], frame = null, drag = null;
   const draw = () => {
     const g = canvas.getContext("2d"), w = canvas.width, h = canvas.height;
     g.drawImage(frame, 0, 0, w, h);
@@ -2452,13 +2454,26 @@ function courtPicker(video, onChange, opt = {}) {
       g.beginPath(); ring.forEach(([x, y], i) => (i ? g.lineTo : g.moveTo).call(g, x * w, y * h)); g.closePath(); g.fill(); g.stroke();
     }
     pts.forEach(([x, y], i) => {
-      g.fillStyle = "#ff3b30"; g.beginPath(); g.arc(x * w, y * h, Math.max(6, w / 70), 0, 7); g.fill();
+      g.fillStyle = drag?.i === i ? "#ffd600" : "#ff3b30"; g.beginPath(); g.arc(x * w, y * h, Math.max(6, w / 70), 0, 7); g.fill();
+      g.strokeStyle = "#fff"; g.lineWidth = Math.max(1.5, w / 600); g.stroke();
       g.fillStyle = "#fff"; g.font = `bold ${Math.max(14, w / 30)}px sans-serif`; g.fillText(String(i + 1), x * w + w / 60, y * h - w / 60);
     });
+    if (drag) {               // 끄는 동안: 손가락에 가린 곳을 반대쪽 위 모서리에 크게(돋보기)
+      const [x, y] = pts[drag.i], R = Math.round(w / 7), Z = 3;
+      const cx = x < 0.5 ? w - R - 8 : R + 8, cy = R + 8;
+      g.save(); g.beginPath(); g.arc(cx, cy, R, 0, 7); g.clip();
+      const fw = frame.width, fh = frame.height, sw = (2 * R / Z) * fw / w, sh = (2 * R / Z) * fh / h;
+      g.drawImage(frame, x * fw - sw / 2, y * fh - sh / 2, sw, sh, cx - R, cy - R, 2 * R, 2 * R);
+      g.strokeStyle = "#ff3b30"; g.lineWidth = 2;
+      g.beginPath(); g.moveTo(cx - 12, cy); g.lineTo(cx + 12, cy); g.moveTo(cx, cy - 12); g.lineTo(cx, cy + 12); g.stroke();
+      g.restore();
+      g.strokeStyle = "#fff"; g.lineWidth = 3; g.beginPath(); g.arc(cx, cy, R, 0, 7); g.stroke();
+    }
   };
   const status = () => {
-    if (pts.length < 4) note.textContent = `코트 바깥 선의 모서리 4곳을 눌러 주세요 (${pts.length}/4) · 먼 쪽 모서리는 네트 너머 끝이에요. 화면 밖이면 대략 그쪽 끝을 눌러도 돼요.`;
-    else note.textContent = "✅ 코트 위치를 기억했어요. 노란 칸이 코트와 맞지 않으면 '다시 찍기'를 눌러요.";
+    if (pts.length < 4) note.textContent = `코트 바깥 선의 모서리 4곳을 눌러 주세요 (${pts.length}/4) · 먼 쪽 모서리는 네트 너머 끝이에요. 화면 밖이면 대략 그쪽 끝을 눌러도 돼요. 잘못 눌렀으면 점을 끌어서 옮기면 돼요.`;
+    else note.textContent = "✅ 코트 위치를 기억했어요. 노란 칸이 코트와 안 맞으면 빨간 점을 끌어서 모서리에 맞춰 주세요(끄는 동안 위쪽에 크게 보여요).";
+    back.hidden = !pts.length;
     onChange(pts.length === 4 ? pts.map(([x, y]) => [Math.round(x * 1000) / 1000, Math.round(y * 1000) / 1000]) : null);
   };
   const grab = () => {
@@ -2469,20 +2484,48 @@ function courtPicker(video, onChange, opt = {}) {
     frame.getContext("2d").drawImage(video, 0, 0);
     const side = Math.min(1280, video.videoWidth);
     canvas.width = side; canvas.height = Math.round(side * video.videoHeight / video.videoWidth);
-    pts = []; canvas.hidden = false; redo.hidden = false; start.hidden = true;
+    pts = []; drag = null; canvas.hidden = false; redo.hidden = false; start.hidden = true;
     draw(); status();
   };
-  canvas.addEventListener("click", (e) => {
-    if (pts.length >= 4) return;
+  // 누르면 점 찍기, 이미 있는 점 근처를 누르면 그 점을 끌어 옮기기(새로 찍은 점도 손을 떼기 전까지 끌 수 있다)
+  const at = (e) => {
     const b = canvas.getBoundingClientRect();
-    pts.push([Math.min(1, Math.max(0, (e.clientX - b.left) / b.width)), Math.min(1, Math.max(0, (e.clientY - b.top) / b.height))]);
-    draw(); status();
+    return [Math.min(1, Math.max(0, (e.clientX - b.left) / b.width)), Math.min(1, Math.max(0, (e.clientY - b.top) / b.height)), b];
+  };
+  canvas.addEventListener("pointerdown", (e) => {
+    const [x, y, b] = at(e);
+    let best = -1, bd = 32;                                   // 손가락 굵기쯤(화면 픽셀)
+    pts.forEach(([px, py], i) => {
+      const d = Math.hypot((px - x) * b.width, (py - y) * b.height);
+      if (d < bd) { bd = d; best = i; }
+    });
+    if (best < 0) {
+      if (pts.length >= 4) return;
+      pts.push([x, y]); best = pts.length - 1;
+    }
+    drag = { i: best, id: e.pointerId };
+    canvas.setPointerCapture(e.pointerId);
+    e.preventDefault();
+    draw();
   });
+  canvas.addEventListener("pointermove", (e) => {
+    if (!drag || e.pointerId !== drag.id) return;
+    const [x, y] = at(e);
+    pts[drag.i] = [x, y];
+    draw();
+  });
+  const end = (e) => {
+    if (!drag || e.pointerId !== drag.id) return;
+    drag = null;
+    draw(); status();
+  };
+  canvas.addEventListener("pointerup", end);
+  canvas.addEventListener("pointercancel", end);
   const start = el("button", { class: "btn ghost small", type: "button", onclick: grab }, "📐 코트 네 모서리 누르기");
   return el("div", { class: "court-pick" },
     el("h3", {}, opt.title || "코트 위치 알려 주기"),
     el("p", { class: "muted small" }, "코트 전체가 잘 보이는 장면에서 멈추고 아래 버튼을 눌러요."),
-    el("div", { class: "trim-row" }, start, redo), canvas, note);
+    el("div", { class: "trim-row" }, start, back, redo), canvas, note);
 }
 
 // 4MB 조각 하나 올리기. 끊기면 몇 번 다시 시도하고, 서버가 받은 위치를 돌려준다
@@ -2813,7 +2856,9 @@ function renderMatch(id, body) {
   app.replaceChildren(head, saveBar, videoCard, statsCard, receiveCard, listCard, editCard,
     el("p", { class: "center" }, el("a", { href: "#/match", class: "btn ghost" }, "← 경기 분석 처음으로")));
 
-  const dirty = () => JSON.stringify(settings) !== saved.settings || JSON.stringify(overrides) !== saved.overrides;
+  // 명단·리시브 기록은 고를 때마다 저장되니 '고친 내용'에서 뺀다
+  const noNotes = (o) => { const { roster, receives, ...rest } = o || {}; return JSON.stringify(rest); };
+  const dirty = () => noNotes(settings) !== noNotes(JSON.parse(saved.settings || "{}")) || JSON.stringify(overrides) !== saved.overrides;
   const cur = { byId: {}, names: {} }, tags = {};
   const setWinner = (rid, v) => {
     const key = String(rid), s = cur.byId[rid], ov = overrides[key];
@@ -3194,8 +3239,10 @@ function renderMatch(id, body) {
     ].filter(Boolean));
     return box;
   };
-  // 리시브 기록: 상대 서브마다 처음 받은 선수를 코치가 고른다. 앱은 받는 순간 장면과 추천 번호를 보여 준다
-  let rcvShowAll = false;
+  // 리시브 기록: 상대 서브마다 처음 받은 선수를 코치가 고른다. 앱은 받는 순간 장면과 '앱의 픽'을 보여 준다.
+  // 고를 때마다 서버에 바로 저장(중간에 멈춰도 됨). 저장이 안 되면 이 기기에 보관했다가 다시 저장한다.
+  let rcvOnlyLeft = false;
+  const rcvOpen = new Set(), rcvHistory = [];
   const contacts = {};
   const autoPick = (rid) => m.receive_picks?.picks?.[String(rid)] || null;      // 서버가 영상으로 짐작한 '앱의 픽'
   const contactOf = (r) => contacts[r.id] || (contacts[r.id] = autoPick(r.id)?.t != null
@@ -3208,43 +3255,105 @@ function renderMatch(id, body) {
     d.addEventListener("close", () => { v.pause(); d.remove(); });
     app.append(d); d.showModal();
   };
+  const draftKey = `rcv-draft-${id}`;
+  const rcvSnap = () => ({ roster: settings.roster || null, receives: settings.receives || null });
+  const rcvStatus = el("p", { class: "muted small rcv-status" });
+  let rcvTimer = null;
+  const showRcvStatus = (state) => {
+    rcvStatus.textContent = { pending: "💾 저장 준비 중…", saving: "💾 저장 중…", saved: "💾 자동 저장됨 · 중간에 그만둬도 고른 데까지 남아요",
+      failed: "⚠️ 지금은 서버에 저장하지 못했어요. 이 기기에 보관해 두고 잠시 뒤 다시 저장할게요." }[state] || "";
+    rcvStatus.className = `small rcv-status ${state === "failed" ? "note-warn" : "muted"}`;
+  };
+  const rcvSave = async () => {
+    const snap = rcvSnap();
+    showRcvStatus("saving");
+    try {
+      const { res } = await api(`api/jobs/${id}/match`, { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ settings: snap, overrides: JSON.parse(saved.overrides || "{}") }) });
+      if (!res.ok) throw new Error(String(res.status));
+      saved.settings = JSON.stringify({ ...JSON.parse(saved.settings || "{}"), ...snap });
+      if (JSON.stringify(rcvSnap()) === JSON.stringify(snap)) try { localStorage.removeItem(draftKey); } catch { /* 저장소 없음 */ }
+      showRcvStatus("saved");
+      saveBar.hidden = !dirty();
+    } catch (e) {
+      if (e instanceof NeedCode) throw e;
+      showRcvStatus("failed");
+      clearTimeout(rcvTimer); rcvTimer = setTimeout(rcvSave, 20000);
+    }
+  };
+  const queueRcvSave = () => {
+    try { localStorage.setItem(draftKey, JSON.stringify(rcvSnap())); } catch { /* 저장소 없음 */ }
+    showRcvStatus("pending");
+    clearTimeout(rcvTimer); rcvTimer = setTimeout(rcvSave, 1200);
+  };
+  try {                     // 지난번에 저장하지 못하고 나간 기록이 이 기기에 있으면 이어서
+    const d = JSON.parse(localStorage.getItem(draftKey) || "null");
+    if (d && JSON.stringify(d) !== JSON.stringify(rcvSnap())) {
+      settings.roster = d.roster; settings.receives = d.receives;
+      setTimeout(queueRcvSave, 0);
+    }
+  } catch { /* 저장소 없음 */ }
   const paintReceives = (score, n) => {
     const roster = settings.roster || [];
     const ans = settings.receives || {};
     const rows = score.filter((s) => s.server === "them" && !s.after_end && !s.warmup && overrides[String(s.id)] !== "skip" && byRally[s.id]);
     if (!rows.length) { receiveCard.replaceChildren(); receiveCard.hidden = true; return; }
     receiveCard.hidden = false;
-    const pick = (rid, no) => {
+    const setAns = (rid, no) => {
       const cur = { ...(settings.receives || {}) };
-      if (cur[String(rid)] === no) delete cur[String(rid)]; else cur[String(rid)] = no;
+      if (no == null) delete cur[String(rid)]; else cur[String(rid)] = no;
       settings.receives = Object.keys(cur).length ? cur : null;
+    };
+    const pick = (rid, no) => {
+      const prev = (settings.receives || {})[String(rid)] ?? null;
+      const next = prev === no ? null : no;           // 같은 번호를 다시 누르면 지우기
+      rcvHistory.push({ rid, prev });
+      setAns(rid, next);
+      rcvOpen.delete(rid);
+      queueRcvSave();
       paint();
+    };
+    const undo = () => {
+      const h = rcvHistory.pop();
+      if (!h) return;
+      setAns(h.rid, h.prev);
+      rcvOpen.add(h.rid);                              // 되돌린 장면은 펼쳐서 다시 고를 수 있게
+      queueRcvSave();
+      paint();
+      requestAnimationFrame(() => receiveCard.querySelector(`[data-rid="${h.rid}"]`)?.scrollIntoView({ block: "center" }));
     };
     const done = rows.filter((s) => ans[String(s.id)] != null).length;
     const known = rows.map((s) => ({ s, c: contactOf(byRally[s.id]), no: ans[String(s.id)] }));
     const input = el("input", { type: "text", value: roster.map((p) => `${p.no} ${p.name}`.trim()).join(", "),
       placeholder: "예: 7 김효경, 2 박준홍, 85 이병호", "aria-label": "우리 팀 명단(등번호 이름)" });
-    input.addEventListener("change", () => { settings.roster = parseRoster(input.value); paint(); });
-    const items = known.filter((k) => rcvShowAll || k.no == null).map(({ s, c, no }) => {
+    input.addEventListener("change", () => { settings.roster = parseRoster(input.value); queueRcvSave(); paint(); });
+    const nameOf = (v) => v === -1 ? "안 건드림" : v == null ? "모르겠음"
+      : `${v}${(roster.find((p) => p.no === v) || {}).name ? ` ${roster.find((p) => p.no === v).name}` : ""}`
+        + (roster.length && !roster.some((p) => p.no === v) ? " (명단에 없는 번호)" : "");
+    const items = known.filter((k) => !rcvOnlyLeft || k.no == null || rcvOpen.has(k.s.id)).map(({ s, c, no }) => {
       const ap = autoPick(s.id), sug = ap ? ap.pick ?? null : no == null ? suggestReceiver(c, s.our, known) : null;
+      const res = s.winner ? (s.winner === "us" ? `${n.us} 득점` : `${n.them} 득점`) : "득점 모름";
+      const verdict = no != null && ap && ap.pick != null ? (ap.pick === no ? " ✅ 앱의 픽 맞음" : " ❌ 앱의 픽 다름") : "";
+      const head = el("div", { class: "small" }, el("b", {}, `${s.set || 1}세트 ${s.before[0]}:${s.before[1]}`),
+        el("span", { class: "muted" }, ` · 원본 ${clock(c.t)} · ${res}`));
+      if (no != null && !rcvOpen.has(s.id)) {         // 고른 장면은 한 줄로 접는다(눌러서 바꾸기)
+        return el("div", { class: "rcv-row done", "data-rid": s.id }, head,
+          el("div", { class: "rcv-done" }, el("span", {}, `✓ ${nameOf(no)}`), el("span", { class: "muted small" }, verdict),
+            el("button", { type: "button", class: "btn ghost small", onclick: () => { rcvOpen.add(s.id); paint(); } }, "✏️ 바꾸기")));
+      }
       const chip = (v, label) => el("button", { type: "button",
         class: `chip${no === v ? " on" : ""}${sug === v ? " suggest" : ""}`, "aria-pressed": no === v ? "true" : "false",
         onclick: () => pick(s.id, v) }, (no === v ? "✓ " : "") + label + (sug === v ? (ap?.sure ? " · 앱 픽(확실)" : " · 앱 픽") : ""));
-      const pickName = (v) => v == null ? "모르겠음" : `${v}${(roster.find((p) => p.no === v) || {}).name ? ` ${roster.find((p) => p.no === v).name}` : ""}`
-        + (roster.length && !roster.some((p) => p.no === v) ? " (명단에 없는 번호)" : "");
-      const res = s.winner ? (s.winner === "us" ? `${n.us} 득점` : `${n.them} 득점`) : "득점 모름";
-      return el("div", { class: "rcv-row" },
-        el("div", { class: "small" }, el("b", {}, `${s.set || 1}세트 ${s.before[0]}:${s.before[1]}`),
-          el("span", { class: "muted" }, ` · 원본 ${clock(c.t)} · ${res}`),
-          ap ? el("div", { class: "muted" }, `🤖 앱의 픽: ${pickName(ap.pick)}`,
-            ap.sure ? el("b", { class: "sure-badge" }, " 확실") : null, no != null && ap.pick != null
-            ? (ap.pick === no ? " ✅ 맞음" : " ❌ 다름") : "") : null),
+      return el("div", { class: "rcv-row", "data-rid": s.id }, head,
+        ap ? el("div", { class: "muted small" }, `🤖 앱의 픽: ${nameOf(ap.pick)}`,
+          ap.sure ? el("b", { class: "sure-badge" }, " 확실") : null, verdict) : null,
         el("button", { type: "button", class: "thumb rcv-thumb", "aria-label": `${clock(c.t)} 받는 장면 보기`,
           onclick: () => playAround(c.t, `${s.set || 1}세트 ${s.before[0]}:${s.before[1]} · 상대 서브를 처음 받은 선수를 골라 주세요`) },
           el("img", { src: `api/jobs/${id}/frame?t=${c.t.toFixed(1)}`, alt: "", loading: "lazy", width: 320, height: 180,
             onerror: (e) => { e.target.closest(".rcv-thumb").hidden = true; } }),
           srcUrl ? el("span", { class: "play-badge" }, "▶") : null),
-        el("div", { class: "chips" }, ...roster.map((p) => chip(p.no, `${p.no}${p.name ? ` ${p.name}` : ""}`)), chip(-1, "안 건드림")));
+        el("div", { class: "chips" }, ...roster.map((p) => chip(p.no, `${p.no}${p.name ? ` ${p.name}` : ""}`)), chip(-1, "안 건드림")),
+        no != null ? el("button", { type: "button", class: "btn ghost small", onclick: () => { rcvOpen.delete(s.id); paint(); } }, "접기") : null);
     });
     const stats = receiveStats(known);
     const judged = known.filter((k) => k.no != null && autoPick(k.s.id));
@@ -3261,21 +3370,31 @@ function renderMatch(id, body) {
         const { res } = await api(`api/jobs/${id}/receive-picks`, { method: "POST" });
         e.target.replaceWith(el("p", { class: "muted small" }, res.ok ? "🤖 앱의 픽을 만들고 있어요(몇 분 걸려요). 잠시 뒤 새로고침해 주세요." : "앱의 픽을 만들지 못했어요."));
       } }, "🤖 앱의 픽 만들기") : null;
+    const last = rcvHistory[rcvHistory.length - 1];
+    const lastRow = last && rows.find((s) => s.id === last.rid);
+    const tools = roster.length ? el("div", { class: "rcv-tools" },
+      el("button", { type: "button", class: "btn ghost small", disabled: !last, onclick: undo },
+        lastRow ? `↶ 되돌리기 (${lastRow.set || 1}세트 ${lastRow.before[0]}:${lastRow.before[1]})` : "↶ 되돌리기"),
+      done < rows.length ? el("button", { type: "button", class: "btn ghost small", onclick: () => {
+        const k = known.find((x) => x.no == null);
+        receiveCard.querySelector(`[data-rid="${k.s.id}"]`)?.scrollIntoView({ block: "start" });
+      } }, "⏭ 안 고른 첫 장면으로") : null,
+      done ? el("button", { type: "button", class: "btn ghost small", onclick: () => { rcvOnlyLeft = !rcvOnlyLeft; paint(); } },
+        rcvOnlyLeft ? `고른 장면도 보기 (${done}개)` : "안 고른 장면만 보기") : null) : null;
     receiveCard.replaceChildren(...[
       el("h2", {}, "🙋 리시브 기록"),
-      el("p", { class: "muted small" }, `${n.them} 서브 ${rows.length}개 중 ${done}개를 골랐어요. 장면을 누르면 받는 순간 앞뒤 영상이 나와요.`),
+      el("p", { class: "muted small" }, `${n.them} 서브 ${rows.length}개 중 ${done}개를 골랐어요. 장면을 누르면 받는 순간 앞뒤 영상이 나와요. 고를 때마다 저장되니 중간에 그만둬도 돼요.`),
       picksNote,
       el("label", { class: "small" }, "우리 팀 명단 (등번호 이름, 쉼표로 구분)"), input,
       roster.length ? null : el("p", { class: "note-warn small" }, "명단을 먼저 넣으면 장면마다 번호를 눌러 고를 수 있어요."),
       stats.length ? el("table", { class: "rcv-stats" },
         el("thead", {}, el("tr", {}, el("th", {}, "선수"), el("th", {}, "받은 수"), el("th", {}, `받은 뒤 ${n.us} 득점`))),
         el("tbody", {}, ...stats.map((x) => el("tr", {},
-          el("td", {}, x.no === -1 ? "안 건드림" : `${x.no} ${(roster.find((p) => p.no === x.no) || {}).name || ""}`),
+          el("td", {}, nameOf(x.no)),
           el("td", {}, String(x.n)), el("td", {}, `${x.won}/${x.n} (${Math.round((x.won / x.n) * 100)}%)`))))) : null,
+      tools, rcvStatus,
       roster.length ? el("div", {}, ...items) : null,
-      roster.length && done ? el("button", { type: "button", class: "btn ghost small", onclick: () => { rcvShowAll = !rcvShowAll; paint(); } },
-        rcvShowAll ? "고른 장면 숨기기" : `고른 장면도 보기 (${done}개)`) : null,
-      roster.length && !items.length ? el("p", { class: "small" }, "✅ 모두 골랐어요. '리시브 기록 저장'을 눌러 주세요.") : null,
+      roster.length && done === rows.length ? el("p", { class: "small" }, "✅ 모두 골랐어요. 자동으로 저장돼요.") : null,
     ].filter(Boolean));
   };
   const reviewBox = () => {

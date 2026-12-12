@@ -240,7 +240,7 @@ dialog#viewer .close { position: absolute; right: .5rem; top: .5rem; background:
 .trim-row { display: flex; gap: .5rem; flex-wrap: wrap; margin: .5rem 0; }
 .court-pick { border-top: 1px solid var(--line, #e3e3e3); margin-top: .8rem; padding-top: .6rem; }
 .court-pick h3 { margin: 0 0 .2rem; font-size: 1rem; }
-.court-canvas { width: 100%; height: auto; border-radius: 10px; display: block; cursor: crosshair; touch-action: manipulation; margin: .4rem 0; }
+.court-canvas { width: 100%; height: auto; border-radius: 10px; display: block; cursor: crosshair; touch-action: none; margin: .4rem 0; }
 .trim-bar { position: relative; height: 10px; border-radius: 5px; background: color-mix(in srgb, currentColor 15%, transparent); margin: .6rem 0 .2rem; }
 .trim-bar span { position: absolute; top: 0; bottom: 0; border-radius: 5px; background: #f5a524; min-width: 4px; }
 .trim-range { width: 100%; }
@@ -426,3 +426,7 @@ dialog.rally-player .diag { margin: .3rem .9rem 0; color: #b8c0d0; word-break: b
 .rcv-stats { width: 100%; border-collapse: collapse; margin: .5rem 0; font-size: .9rem; }
 .rcv-stats th, .rcv-stats td { text-align: left; padding: .2rem .4rem; border-bottom: 1px solid var(--line, #e3e3e3); }
 .sure-badge { color: #0a7a3d; }
+.rcv-row.done { padding-bottom: .3rem; }
+.rcv-done { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-top: .2rem; }
+.rcv-tools { display: flex; flex-wrap: wrap; gap: .4rem; margin: .5rem 0 .2rem; }
+.rcv-status { margin: .2rem 0; }
