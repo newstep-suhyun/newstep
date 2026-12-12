@@ -3497,13 +3497,16 @@ function renderMatch(id, body) {
     rcvCtx = { known, roster, n, nameOf, pick };
     if (rp.open && rp.rid != null) paintRp();
     const stats = receiveStats(known);
-    const judged = known.filter((k) => k.no != null && autoPick(k.s.id));
+    // 앱이 '모르겠음'이라고 한 장면은 맞음·틀림에 넣지 않고 따로 센다
+    const judged = known.filter((k) => k.no != null && autoPick(k.s.id) && autoPick(k.s.id).pick != null);
+    const unsure = known.filter((k) => k.no != null && autoPick(k.s.id) && autoPick(k.s.id).pick == null).length;
     const right = judged.filter((k) => (autoPick(k.s.id).pick ?? null) === k.no).length;
     const sureJ = judged.filter((k) => autoPick(k.s.id).sure);
     const sureR = sureJ.filter((k) => autoPick(k.s.id).pick === k.no).length;
     const picksNote = m.receive_picks
-      ? el("p", { class: "small" }, judged.length ? `🤖 앱의 픽 정확도: 고른 ${judged.length}개 중 ${right}개 맞음 (${Math.round((right / judged.length) * 100)}%)`
-          + (sureJ.length ? ` · '확실' 표시 ${sureJ.length}개 중 ${sureR}개 맞음` : "")
+      ? el("p", { class: "small" }, judged.length || unsure ? (judged.length ? `🤖 앱의 픽 정확도: 앱이 짐작한 ${judged.length}개 중 ${right}개 맞음 (${Math.round((right / judged.length) * 100)}%)`
+          + (sureJ.length ? ` · '확실' 표시 ${sureJ.length}개 중 ${sureR}개 맞음` : "") : "🤖 앱이 짐작한 장면이 아직 없어요")
+          + (unsure ? ` · 앱이 '모르겠음'이라고 한 장면 ${unsure}개` : "")
         : "🤖 장면마다 앱이 짐작한 선수(앱의 픽)를 함께 보여 드려요. 직접 고르면 맞았는지 세어 드려요.")
       : m.receive_picks_pending ? el("p", { class: "muted small" }, "🤖 앱의 픽을 만들고 있어요(몇 분 걸려요). 잠시 뒤 새로고침해 주세요.")
       : body.can_rerender ? el("button", { type: "button", class: "btn ghost small", onclick: async (e) => {
@@ -3520,6 +3523,15 @@ function renderMatch(id, body) {
         const k = known.find((x) => x.no == null);
         receiveCard.querySelector(`[data-rid="${k.s.id}"]`)?.scrollIntoView({ block: "start" });
       } }, "⏭ 안 고른 첫 장면으로") : null,
+      done ? el("button", { type: "button", class: "btn ghost small", onclick: async (e) => {
+        const text = [`${n.us} 리시브 기록 (${n.them} 서브 ${rows.length}개)`,
+          ...known.map(({ s, c, no }) => { const ap = autoPick(s.id);
+            return `${s.set || 1}세트 ${s.before[0]}:${s.before[1]} · 원본 ${clock(c.t)} · ${s.winner === "us" ? n.us : s.winner === "them" ? n.them : "?"} 득점 · 받은 선수 ${nameOf(no)}`
+              + (ap ? ` · 앱의 픽 ${nameOf(ap.pick)}${ap.sure ? "(확실)" : ""}` : ""); }),
+          "", ...stats.map((x) => `${nameOf(x.no)}: 받은 수 ${x.n}, 받은 뒤 ${n.us} 득점 ${x.won}/${x.n}`)].join("\n");
+        try { await navigator.clipboard.writeText(text); e.target.textContent = "✅ 복사했어요"; }
+        catch { prompt("아래 글을 길게 눌러 복사해 주세요.", text); }
+      } }, "📋 기록 복사") : null,
       done ? el("button", { type: "button", class: "btn ghost small", onclick: () => { rcvOnlyLeft = !rcvOnlyLeft; paint(); } },
         rcvOnlyLeft ? `고른 장면도 보기 (${done}개)` : "안 고른 장면만 보기") : null) : null;
     receiveCard.replaceChildren(...[
