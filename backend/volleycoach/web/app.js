@@ -2048,7 +2048,9 @@ function setsOf(score) {
 function receiveContact(r, flights) {
   const fl = flights.filter((f) => f[0] >= r.start - 0.5 && f[0] <= r.end).sort((a, b) => a[0] - b[0]);
   if (!fl.length) return { t: r.start + 1.5, pos: null };
-  const sv = fl[0];
+  // 서버가 공을 튀기면 공이 서버 손으로 돌아와 같은 자리에서 다시 날기 시작한다: 그런 건 서브가 아니다
+  const back = (f) => fl.some((g) => g !== f && g[0] > f[0] && g[0] <= f[0] + 1.5 && Math.hypot(g[2] - f[2], g[3] - f[3]) < 0.06);
+  const sv = fl.find((f) => !back(f)) || fl[0];
   const nx = fl.find((f) => f !== sv && f[0] >= sv[1] - 0.1 && f[0] <= sv[1] + 0.8);
   return nx ? { t: nx[0], pos: [nx[2], nx[3]] } : { t: sv[1], pos: null };
 }
@@ -3269,7 +3271,7 @@ function renderMatch(id, body) {
   const contactOf = (r) => contacts[r.id] || (contacts[r.id] = autoPick(r.id)?.t != null
     ? { t: autoPick(r.id).t, pos: autoPick(r.id).pos } : receiveContact(r, m.flights_all || []));
   // 리시브 장면 보기 창: 서브부터 받은 뒤 2.5초까지만 반복, 느리게 보기, 보면서 바로 번호를 고르면 다음 장면으로
-  let rcvCtx = null, rpWin = null, rpRate = 1;
+  let rcvCtx = null, rpWin = null, rpRate = 1, rpHold = false;
   const rpV = el("video", { controls: true, playsinline: true, preload: "metadata" });
   const rpClock = el("p", { class: "small rp-clock" });
   const rpInfo = el("div", { class: "pinfo" });
@@ -3285,13 +3287,15 @@ function renderMatch(id, body) {
     if (!rpWin) return;
     if (rpV.currentTime >= rpWin.b || rpV.currentTime < rpWin.a - 1) rpV.currentTime = rpWin.a;      // 이 장면만 반복
     const d = rpWin.t - rpV.currentTime;
-    rpClock.textContent = d > 0.15 ? `⏱ 받는 순간까지 ${d.toFixed(1)}초` : d > -0.35 ? "🎯 지금 받는 순간(쯤)" : `받은 뒤 ${(-d).toFixed(1)}초`;
+    rpClock.textContent = (d > 0.15 ? `⏱ 앱이 짐작한 받는 순간까지 ${d.toFixed(1)}초` : d > -0.35 ? "🎯 앱이 짐작한 받는 순간"
+      : `짐작한 받는 순간 뒤 ${(-d).toFixed(1)}초`) + " · 틀리면 영상 그대로 보고 골라 주세요";
     rpClock.classList.toggle("now", d <= 0.15 && d > -0.35);
   });
   // 원본이 서버에 없으면(분석 6시간 뒤·최근 2경기만 보관) 계속 남는 랠리 모음 영상에서 같은 구간을 보여 준다
   const rcvWin = (rid) => {
     const r = byRally[rid], c = contactOf(r);
-    let a = Math.max(0, r.start - 0.5, c.t - 6), b = Math.max(a + 2, c.t + 2.5);
+    // 받는 순간은 짐작이라 틀릴 수 있다: 서브 8초 규정 안(랠리 시작 뒤 9초)까지는 늘 보여 준다
+    let a = Math.max(0, r.start - 0.5, c.t - 6), b = Math.min(r.end + 0.5, Math.max(a + 2, c.t + 2.5, r.start + 9));
     if (srcUrl) return { a, b, t: c.t, orig: c.t, src: srcUrl };
     if (!hlSrc) return null;
     const seg = parts.find((q) => q.a - 0.05 <= c.t && c.t <= q.b + 0.05)
@@ -3305,7 +3309,7 @@ function renderMatch(id, body) {
   const canClip = () => !!(srcUrl || (hlSrc && parts.length));
   const paintRp = () => {
     const ctx = rcvCtx, k = ctx && ctx.known.find((x) => x.s.id === rp.rid);
-    if (!k) return rp.close();
+    if (!k) return rpHold ? null : rp.close();
     const { s, no } = k, n = ctx.n, ap = autoPick(s.id);
     const ids = ctx.known.map((x) => x.s.id), i = ids.indexOf(s.id);
     const res = s.winner ? (s.winner === "us" ? `${n.us} 득점` : `${n.them} 득점`) : "득점 모름";
@@ -3326,12 +3330,34 @@ function renderMatch(id, body) {
       ap ? el("p", { class: "small" }, `🤖 앱의 픽: ${ctx.nameOf(ap.pick)}`, ap.sure ? el("b", { class: "sure-badge" }, " 확실") : null) : null,
       el("p", { class: "small" }, "상대 서브를 처음 받은 선수를 누르면 다음 장면으로 넘어가요."),
       el("div", { class: "chips" }, ...ctx.roster.map((p) => chip(p.no, `${p.no}${p.name ? ` ${p.name}` : ""}`)), chip(-1, "안 건드림")),
+      el("details", { class: "split-box" }, el("summary", {}, "장면이 이상해요 (우리 서브였거나 랠리가 아니에요)"),
+        el("p", { class: "small" }, `9인제는 앞 랠리를 이긴 팀이 서브해요. ${n.us}이(가) 서브했다면 앞 랠리를 ${n.us} 득점으로 고쳐요.`),
+        el("div", { class: "pnav" },
+          el("button", { type: "button", class: "btn small", onclick: () => rpFix(s.id, ids, i, "ours") }, `🙋 ${n.us.slice(0, 6)} 서브였어요`),
+          el("button", { type: "button", class: "btn ghost small", onclick: () => rpFix(s.id, ids, i, "skip") }, "🚫 랠리 아님")),
+        el("p", { class: "muted small" }, "점수가 바뀌니 다 고른 뒤 아래 '저장'을 눌러 주세요.")),
       el("div", { class: "pnav" },
         el("button", { type: "button", class: "btn ghost small", disabled: i <= 0, onclick: () => openRcv(ids[i - 1]) }, "◀ 이전"),
         el("button", { type: "button", class: "btn ghost small", disabled: i >= ids.length - 1, onclick: () => openRcv(ids[i + 1]) }, "다음 ▶"))].filter(Boolean));
   };
+  // 상대 서브가 아닌 장면: 우리가 서브했으면 앞 랠리 득점 팀을 우리로, 랠리가 아니면 '랠리 아님'. 그다음 안 고른 장면으로
+  const rpFix = (rid, ids, i, how) => {
+    if (how === "ours") {
+      const act = rallies.filter((r) => overrides[String(r.id)] !== "skip");
+      const k = act.findIndex((r) => r.id === rid);
+      const prev = k > 0 ? act[k - 1] : null;
+      if (!prev || cur.byId[prev.id]?.set !== cur.byId[rid]?.set) return alert("세트 첫 랠리라 앞 랠리가 없어요. 아래 랠리 목록에서 이 랠리의 서브 쪽을 고쳐 주세요.");
+      overrides[String(prev.id)] = "us";
+    } else overrides[String(rid)] = "skip";
+    rpHold = true;                                   // 다시 그리는 동안 창을 닫지 않는다
+    try { paint(); } finally { rpHold = false; }
+    const left = (x) => x !== rid && rcvCtx.known.some((k) => k.s.id === x && k.no == null);
+    const next = ids.slice(i + 1).find(left) ?? ids.slice(0, i).find(left);
+    if (next != null) openRcv(next); else rp.close();
+  };
   const openRcv = (rid) => {
     const r = byRally[rid], w = rcvWin(rid);
+    if (!w && rp.open) rp.close();
     if (!w) return openViewer(`api/jobs/${id}/frame?t=${contactOf(r).t.toFixed(1)}`, "이 장면은 영상이 남아 있지 않아 받는 순간 사진만 보여 드려요.");
     rp.rid = rid; rpWin = w;
     if (rpV.dataset.src !== w.src) { rpV.dataset.src = w.src; rpV.src = w.src; }
