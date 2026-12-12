@@ -3268,13 +3268,66 @@ function renderMatch(id, body) {
   const autoPick = (rid) => m.receive_picks?.picks?.[String(rid)] || null;      // 서버가 영상으로 짐작한 '앱의 픽'
   const contactOf = (r) => contacts[r.id] || (contacts[r.id] = autoPick(r.id)?.t != null
     ? { t: autoPick(r.id).t, pos: autoPick(r.id).pos } : receiveContact(r, m.flights_all || []));
-  const playAround = (t, caption) => {
-    if (!srcUrl) return openViewer(`api/jobs/${id}/frame?t=${t.toFixed(1)}`, caption);
-    const v = el("video", { src: `${srcUrl}#t=${Math.max(0, t - 2.5).toFixed(1)},${(t + 3).toFixed(1)}`, controls: true, autoplay: true, playsinline: true });
-    const d = el("dialog", { class: "rally-player" },
-      el("form", { method: "dialog" }, el("button", { class: "close", "aria-label": "닫기" }, "✕")), v, el("p", { class: "small" }, caption));
-    d.addEventListener("close", () => { v.pause(); d.remove(); });
-    app.append(d); d.showModal();
+  // 리시브 장면 보기 창: 서브부터 받은 뒤 2.5초까지만 반복, 느리게 보기, 보면서 바로 번호를 고르면 다음 장면으로
+  let rcvCtx = null, rpWin = null, rpRate = 1;
+  const rpV = el("video", { controls: true, playsinline: true, preload: "metadata" });
+  const rpClock = el("p", { class: "small rp-clock" });
+  const rpInfo = el("div", { class: "pinfo" });
+  const rp = el("dialog", { class: "rally-player rcv-player" },
+    el("form", { method: "dialog" }, el("button", { class: "close", "aria-label": "닫기" }, "✕")), rpV, rpClock, rpInfo);
+  rp.addEventListener("close", () => { rpV.pause(); rp.rid = null; });
+  rpV.addEventListener("loadedmetadata", () => { if (rpWin) rpV.currentTime = rpWin.a; rpV.playbackRate = rpRate; });
+  rpV.addEventListener("ratechange", () => { if (rpV.playbackRate !== rpRate) rpV.playbackRate = rpRate; });
+  rpV.addEventListener("timeupdate", () => {
+    if (!rpWin) return;
+    if (rpV.currentTime >= rpWin.b || rpV.currentTime < rpWin.a - 1) rpV.currentTime = rpWin.a;      // 이 장면만 반복
+    const d = rpWin.t - rpV.currentTime;
+    rpClock.textContent = d > 0.15 ? `⏱ 받는 순간까지 ${d.toFixed(1)}초` : d > -0.35 ? "🎯 지금 받는 순간(쯤)" : `받은 뒤 ${(-d).toFixed(1)}초`;
+    rpClock.classList.toggle("now", d <= 0.15 && d > -0.35);
+  });
+  const rcvWin = (rid) => {
+    const r = byRally[rid], c = contactOf(r);
+    const a = Math.max(0, r.start - 0.5, c.t - 6);
+    return { a, b: Math.max(a + 2, c.t + 2.5), t: c.t };
+  };
+  const paintRp = () => {
+    const ctx = rcvCtx, k = ctx && ctx.known.find((x) => x.s.id === rp.rid);
+    if (!k) return rp.close();
+    const { s, no } = k, n = ctx.n, ap = autoPick(s.id);
+    const ids = ctx.known.map((x) => x.s.id), i = ids.indexOf(s.id);
+    const res = s.winner ? (s.winner === "us" ? `${n.us} 득점` : `${n.them} 득점`) : "득점 모름";
+    const speed = (r, label) => el("button", { type: "button", class: `chip${rpRate === r ? " on" : ""}`, onclick: () => {
+      rpRate = r; rpV.playbackRate = r; paintRp();
+    } }, label);
+    const chip = (v, label) => el("button", { type: "button", class: `chip${no === v ? " on" : ""}${ap && ap.pick === v ? " suggest" : ""}`,
+      onclick: () => {
+        const nextId = ctx.pick(s.id, v);
+        if (nextId != null) openRcv(nextId); else if (rcvCtx.known.every((x) => x.no != null)) { rp.close(); } else paintRp();
+      } }, (no === v ? "✓ " : "") + label + (ap && ap.pick === v ? (ap.sure ? " · 앱 픽(확실)" : " · 앱 픽") : ""));
+    rpInfo.replaceChildren(...[
+      el("p", {}, el("b", {}, `${s.set || 1}세트 ${s.before[0]}:${s.before[1]}`), ` · 원본 ${clock(rpWin.t)} · ${res}`,
+        el("span", { class: "muted" }, ` · ${i + 1} / ${ids.length}`)),
+      el("div", { class: "seg" }, speed(1, "1배"), speed(0.5, "0.5배"), speed(0.25, "0.25배"),
+        el("button", { type: "button", class: "chip", onclick: () => { rpV.currentTime = Math.max(rpWin.a, rpWin.t - 1); rpV.play().catch(() => {}); } }, "🎯 받기 1초 전"),
+        el("button", { type: "button", class: "chip", onclick: () => { rpV.currentTime = rpWin.a; rpV.play().catch(() => {}); } }, "↺ 서브부터")),
+      ap ? el("p", { class: "small" }, `🤖 앱의 픽: ${ctx.nameOf(ap.pick)}`, ap.sure ? el("b", { class: "sure-badge" }, " 확실") : null) : null,
+      el("p", { class: "small" }, "상대 서브를 처음 받은 선수를 누르면 다음 장면으로 넘어가요."),
+      el("div", { class: "chips" }, ...ctx.roster.map((p) => chip(p.no, `${p.no}${p.name ? ` ${p.name}` : ""}`)), chip(-1, "안 건드림")),
+      el("div", { class: "pnav" },
+        el("button", { type: "button", class: "btn ghost small", disabled: i <= 0, onclick: () => openRcv(ids[i - 1]) }, "◀ 이전"),
+        el("button", { type: "button", class: "btn ghost small", disabled: i >= ids.length - 1, onclick: () => openRcv(ids[i + 1]) }, "다음 ▶"))].filter(Boolean));
+  };
+  const openRcv = (rid) => {
+    const r = byRally[rid];
+    if (!srcUrl) return openViewer(`api/jobs/${id}/frame?t=${contactOf(r).t.toFixed(1)}`, "원본 영상이 서버에 남아 있지 않아 받는 순간 사진만 보여 드려요.");
+    rp.rid = rid; rpWin = rcvWin(rid);
+    if (rpV.dataset.src !== srcUrl) { rpV.dataset.src = srcUrl; rpV.src = srcUrl; }
+    else rpV.currentTime = rpWin.a;
+    rpV.playbackRate = rpRate;
+    rpV.play().catch(() => {});
+    paintRp();
+    if (!rp.isConnected) app.append(rp);
+    if (!rp.open) rp.showModal();
   };
   const draftKey = `rcv-draft-${id}`;
   const rcvSnap = () => ({ roster: settings.roster || null, receives: settings.receives || null });
@@ -3333,6 +3386,9 @@ function renderMatch(id, body) {
       rcvOpen.delete(rid);
       queueRcvSave();
       paint();
+      if (next == null) return null;                   // 다음에 고를 장면(안 고른 것 중 이 장면 뒤 첫 번째, 없으면 앞쪽)
+      const ids = rows.map((x) => x.id), left = (x) => (settings.receives || {})[String(x)] == null;
+      return ids.slice(ids.indexOf(rid) + 1).find(left) ?? ids.find(left) ?? null;
     };
     const undo = () => {
       const h = rcvHistory.pop();
@@ -3369,13 +3425,16 @@ function renderMatch(id, body) {
         ap ? el("div", { class: "muted small" }, `🤖 앱의 픽: ${nameOf(ap.pick)}`,
           ap.sure ? el("b", { class: "sure-badge" }, " 확실") : null, verdict) : null,
         el("button", { type: "button", class: "thumb rcv-thumb", "aria-label": `${clock(c.t)} 받는 장면 보기`,
-          onclick: () => playAround(c.t, `${s.set || 1}세트 ${s.before[0]}:${s.before[1]} · 상대 서브를 처음 받은 선수를 골라 주세요`) },
+          onclick: () => openRcv(s.id) },
           el("img", { src: `api/jobs/${id}/frame?t=${c.t.toFixed(1)}`, alt: "", loading: "lazy", width: 320, height: 180,
             onerror: (e) => { e.target.closest(".rcv-thumb").hidden = true; } }),
           srcUrl ? el("span", { class: "play-badge" }, "▶") : null),
+        srcUrl ? el("button", { type: "button", class: "btn ghost small", onclick: () => openRcv(s.id) }, "▶ 받는 장면 영상 (서브~받은 뒤 반복·느리게)") : null,
         el("div", { class: "chips" }, ...roster.map((p) => chip(p.no, `${p.no}${p.name ? ` ${p.name}` : ""}`)), chip(-1, "안 건드림")),
         no != null ? el("button", { type: "button", class: "btn ghost small", onclick: () => { rcvOpen.delete(s.id); paint(); } }, "접기") : null);
     });
+    rcvCtx = { known, roster, n, nameOf, pick };
+    if (rp.open && rp.rid != null) paintRp();
     const stats = receiveStats(known);
     const judged = known.filter((k) => k.no != null && autoPick(k.s.id));
     const right = judged.filter((k) => (autoPick(k.s.id).pick ?? null) === k.no).length;
@@ -3404,7 +3463,7 @@ function renderMatch(id, body) {
         rcvOnlyLeft ? `고른 장면도 보기 (${done}개)` : "안 고른 장면만 보기") : null) : null;
     receiveCard.replaceChildren(...[
       el("h2", {}, "🙋 리시브 기록"),
-      el("p", { class: "muted small" }, `${n.them} 서브 ${rows.length}개 중 ${done}개를 골랐어요. 장면을 누르면 받는 순간 앞뒤 영상이 나와요. 고를 때마다 저장되니 중간에 그만둬도 돼요.`),
+      el("p", { class: "muted small" }, `${n.them} 서브 ${rows.length}개 중 ${done}개를 골랐어요. 장면을 누르면 서브부터 받은 뒤까지만 반복해서 보여 주고, 보면서 바로 번호를 고를 수 있어요. 고를 때마다 저장되니 중간에 그만둬도 돼요.`),
       picksNote,
       el("label", { class: "small" }, "우리 팀 명단 (등번호 이름, 쉼표로 구분)"), input,
       roster.length ? null : el("p", { class: "note-warn small" }, "명단을 먼저 넣으면 장면마다 번호를 눌러 고를 수 있어요."),

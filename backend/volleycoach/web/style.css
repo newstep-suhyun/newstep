@@ -434,3 +434,6 @@ dialog.rally-player .split-box { margin: .5rem 0; padding: .4rem .6rem; border: 
 dialog.rally-player .split-box summary { cursor: pointer; font-weight: 600; }
 dialog.rally-player .split-box .pnav { flex-wrap: wrap; margin: .4rem 0; }
 dialog.rally-player .split-box .pnav .btn { flex: 1 1 45%; }
+dialog.rcv-player .rp-clock { margin: .3rem 0 0; padding: 0 1rem; color: #cbd5e1; font-variant-numeric: tabular-nums; }
+dialog.rcv-player .rp-clock.now { color: #fde047; font-weight: 700; }
+dialog.rcv-player .chips .chip { color: #0f172a; }
