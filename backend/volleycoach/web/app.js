@@ -2989,11 +2989,41 @@ function renderMatch(id, body) {
     openViewer(`api/jobs/${id}/images/rally_${rid}.jpg`, `${tag} · 원본 ${clock(r.start)} · 원본 영상이 서버에 남아 있지 않아 사진만 보여 드려요. ${dirty() ? "위의 '저장하고 영상 다시 만들기'를 누르면" : "'랠리 아님'을 풀고 저장하면"} 모음 영상에 들어가요.`);
   };
   const order = () => player.queue || rallies.map((r) => r.id).filter(canPlay);
+  // 붙은 랠리 나누기: 랠리 가운데에서 들린 서브 호루라기를 나눌 곳으로 먼저 보여 주고, 없으면 멈춘 곳에서 나눈다
+  const splitHints = (rid) => {
+    const r = byRally[rid];
+    return (m.whistles || []).filter((w) => w.kind === "serve" && w.t > r.start + 3 && w.t < r.end - 2).map((w) => w.t);
+  };
+  const splitHere = (rid) => {
+    const at = pv.dataset.mode === "source" ? pv.currentTime : origAt(pv.currentTime), r = byRally[rid];
+    if (at === null || at < r.start + 1 || at > r.end - 1) {
+      return alert("'▶ 랠리 처음부터'로 보다가 뒤 랠리의 서브를 넣는 순간에 영상을 멈추고 눌러 주세요(랠리 처음·끝 1초 안은 안 돼요).");
+    }
+    if (confirm(`원본 ${clock(at)}에서 나눌까요? 이 장면부터 새 랠리가 돼요.`)) editRallies("split", rid, Math.round(at * 100) / 100);
+  };
+  const splitBox = (rid, review) => {
+    const hints = splitHints(rid), first = rallies[0]?.id === rid;
+    const body = [
+      el("p", { class: "muted small" }, hints.length
+        ? "가운데에서 서브 호루라기가 들렸어요. 그 서브부터 새 랠리로 나누면 돼요."
+        : "뒤 랠리의 서브를 넣는 순간에서 영상을 멈추고 '멈춘 곳에서 나누기'를 눌러 주세요."),
+      el("div", { class: "pnav" },
+        ...hints.map((t) => el("button", { type: "button", class: "btn small", onclick: () => {
+          if (confirm(`원본 ${clock(t)} 서브 호루라기에서 나눌까요? 이 서브부터 새 랠리가 돼요.`)) editRallies("split", rid, Math.round(t * 100) / 100);
+        } }, `✂️ ${clock(t)}에서 나누기`)),
+        el("button", { type: "button", class: "btn ghost small", onclick: () => splitHere(rid) }, "✂️ 멈춘 곳에서 나누기"),
+        first ? null : el("button", { type: "button", class: "btn ghost small", onclick: () => {
+          if (confirm("이 랠리를 앞 랠리와 하나로 합칠까요?")) editRallies("merge", rid);
+        } }, "⤒ 앞 랠리와 합치기")),
+      el("p", { class: "muted small" }, "나누면 점수를 다시 세요. 확인은 다시 '헷갈리는 랠리 확인하기'로 이어서 하면 돼요.")];
+    return el("details", { class: "split-box", open: !review && hints.length > 0 ? true : null },
+      el("summary", {}, hints.length ? `✂️ 랠리 두 개가 붙어 있어요? (가운데 서브 호루라기 ${hints.length}번)` : "✂️ 랠리 두 개가 붙어 있어요? / 하나가 둘로 잘렸어요?"), ...body);
+  };
   // 확인이 필요한 랠리: 실제 점수에 맞추려고 바꾼 것, 서브 쪽 판정이 애매한 것, 주심 신호와 다른 것, 노게임 같은 것
   const checked = new Set();
   const fitChanged = (rid) => { const c = settings.fit?.changed || {}; return c[rid] != null && overrides[String(rid)] === c[rid]; };
   const doubtful = () => rallies.filter((r) => canPlay(r.id) && !checked.has(r.id) && (fitChanged(r.id)
-    || (!overrides[String(r.id)] && !cur.byId[r.id]?.after_end && (r.sure === false || r.no_whistle || r.board_disagree || (r.ref && !r.ref.agree) || r.no_game != null))))
+    || (!overrides[String(r.id)] && !cur.byId[r.id]?.after_end && (r.sure === false || r.no_whistle || r.board_disagree || (r.ref && !r.ref.agree) || r.no_game != null || splitHints(r.id).length))))
     .map((r) => r.id);
   const startReview = () => {
     const q = doubtful();
@@ -3011,6 +3041,8 @@ function renderMatch(id, body) {
         player.loopFrom != null ? (pv.dataset.mode === "source" ? " · 랠리 끝 ~ 다음 서브 전까지(심판 신호 포함) 반복해요" : " · 랠리 끝 몇 초를 반복해서 보여 줘요") : " · 랠리 전체") : null,
       review && pv.dataset.mode === "source" ? el("p", { class: "muted small" },
         "공이 화면 밖으로 나가 안 보이면: ① 모여서 하이파이브하는 팀 ② 주심이 팔을 뻗는 쪽 ③ 마지막에 나오는 다음 서브를 넣는 팀이 득점 팀이에요.") : null,
+      review && splitHints(rid).length ? el("p", { class: "note-warn small" },
+        "랠리 가운데에서 서브 호루라기가 들렸어요. 랠리 두 개가 붙어 있으면 아래 ✂️ 나누기 버튼을 눌러 주세요.") : null,
       review && fitV ? el("p", { class: "note-warn small" }, fitV === "skip"
         ? "실제 점수에 맞추려고 '랠리 아님'으로 뺐어요. 진짜 랠리였나요?"
         : `실제 점수에 맞추려고 ${fitV === "us" ? n.us : n.them} 득점으로 바꿨어요. 맞나요?`) : null,
@@ -3021,17 +3053,7 @@ function renderMatch(id, body) {
         el("button", { type: "button", class: !skip && s?.winner === "us" ? "on us" : "", onclick: () => setWinner(rid, "us") }, `${n.us.slice(0, 6)} 득점`),
         el("button", { type: "button", class: !skip && s?.winner === "them" ? "on them" : "", onclick: () => setWinner(rid, "them") }, `${n.them.slice(0, 6)} 득점`),
         el("button", { type: "button", class: skip ? "on" : "", onclick: () => setWinner(rid, "skip") }, "랠리 아님")),
-      review ? null : el("div", { class: "pnav" },
-        el("button", { type: "button", class: "btn ghost small", onclick: () => {
-          const at = pv.dataset.mode === "source" ? pv.currentTime : origAt(pv.currentTime), r = byRally[rid];
-          if (at === null || at < r.start + 1 || at > r.end - 1) {
-            return alert("나눌 곳에서 영상을 멈춰 주세요. 뒤 랠리의 서브를 넣는 순간이 좋아요(랠리 처음·끝 1초 안은 안 돼요).");
-          }
-          if (confirm(`원본 ${clock(at)}에서 나눌까요? 이 장면부터 새 랠리가 돼요.`)) editRallies("split", rid, Math.round(at * 100) / 100);
-        } }, "✂️ 여기서 나누기"),
-        rallies[0]?.id !== rid ? el("button", { type: "button", class: "btn ghost small", onclick: () => {
-          if (confirm("이 랠리를 앞 랠리와 하나로 합칠까요?")) editRallies("merge", rid);
-        } }, "⤒ 앞 랠리와 합치기") : null),
+      splitBox(rid, review),
       review ? el("div", { class: "pnav" },
         el("button", { type: "button", class: "btn small", onclick: () => {
           checked.add(rid);
@@ -3039,7 +3061,6 @@ function renderMatch(id, body) {
         } }, i < ids.length - 1 ? "✓ 맞아요 · 다음" : "✓ 맞아요 · 끝"),
         el("button", { type: "button", class: "btn ghost small", onclick: () => playRally(rid, player.loopFrom == null) },
           player.loopFrom != null ? "▶ 랠리 처음부터" : "🔁 끝부분만")) : null,
-      review ? null : el("p", { class: "muted small" }, "랠리 두 개가 붙어 있으면 뒤 랠리의 서브 장면에서 멈추고 '여기서 나누기'를 눌러 주세요. 하나가 둘로 잘렸으면 뒤쪽에서 '앞 랠리와 합치기'."),
       el("div", { class: "pnav" },
         el("button", { type: "button", class: "btn ghost small", disabled: i <= 0, onclick: () => playRally(ids[i - 1], review) }, "◀ 이전"),
         review ? null : el("button", { type: "button", class: "btn ghost small", onclick: () => playRally(rid) }, "↺ 다시"),
