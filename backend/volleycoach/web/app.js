@@ -3276,6 +3276,9 @@ function renderMatch(id, body) {
   const rp = el("dialog", { class: "rally-player rcv-player" },
     el("form", { method: "dialog" }, el("button", { class: "close", "aria-label": "닫기" }, "✕")), rpV, rpClock, rpInfo);
   rp.addEventListener("close", () => { rpV.pause(); rp.rid = null; });
+  rpV.addEventListener("error", () => {           // 모음 영상 직접 주소가 안 되면 앱 주소로 한 번 더
+    if (hlPath && rpV.dataset.src === body.highlight_url) { rpV.dataset.src = `${hlPath}?v=${Date.now()}`; rpV.src = rpV.dataset.src; }
+  });
   rpV.addEventListener("loadedmetadata", () => { if (rpWin) rpV.currentTime = rpWin.a; rpV.playbackRate = rpRate; });
   rpV.addEventListener("ratechange", () => { if (rpV.playbackRate !== rpRate) rpV.playbackRate = rpRate; });
   rpV.addEventListener("timeupdate", () => {
@@ -3285,11 +3288,21 @@ function renderMatch(id, body) {
     rpClock.textContent = d > 0.15 ? `⏱ 받는 순간까지 ${d.toFixed(1)}초` : d > -0.35 ? "🎯 지금 받는 순간(쯤)" : `받은 뒤 ${(-d).toFixed(1)}초`;
     rpClock.classList.toggle("now", d <= 0.15 && d > -0.35);
   });
+  // 원본이 서버에 없으면(분석 6시간 뒤·최근 2경기만 보관) 계속 남는 랠리 모음 영상에서 같은 구간을 보여 준다
   const rcvWin = (rid) => {
     const r = byRally[rid], c = contactOf(r);
-    const a = Math.max(0, r.start - 0.5, c.t - 6);
-    return { a, b: Math.max(a + 2, c.t + 2.5), t: c.t };
+    let a = Math.max(0, r.start - 0.5, c.t - 6), b = Math.max(a + 2, c.t + 2.5);
+    if (srcUrl) return { a, b, t: c.t, orig: c.t, src: srcUrl };
+    if (!hlSrc) return null;
+    const seg = parts.find((q) => q.a - 0.05 <= c.t && c.t <= q.b + 0.05)
+      || parts.find((q) => q.a <= r.start + 0.01 && r.start <= q.b);
+    if (!seg) return null;
+    const t = Math.min(Math.max(c.t, seg.a), seg.b);
+    a = Math.max(a, seg.a); b = Math.min(b, seg.b);
+    const map = (x) => seg.at + (x - seg.a);
+    return { a: map(a), b: map(Math.max(b, a + 1)), t: map(t), orig: c.t, src: hlSrc };
   };
+  const canClip = () => !!(srcUrl || (hlSrc && parts.length));
   const paintRp = () => {
     const ctx = rcvCtx, k = ctx && ctx.known.find((x) => x.s.id === rp.rid);
     if (!k) return rp.close();
@@ -3305,7 +3318,7 @@ function renderMatch(id, body) {
         if (nextId != null) openRcv(nextId); else if (rcvCtx.known.every((x) => x.no != null)) { rp.close(); } else paintRp();
       } }, (no === v ? "✓ " : "") + label + (ap && ap.pick === v ? (ap.sure ? " · 앱 픽(확실)" : " · 앱 픽") : ""));
     rpInfo.replaceChildren(...[
-      el("p", {}, el("b", {}, `${s.set || 1}세트 ${s.before[0]}:${s.before[1]}`), ` · 원본 ${clock(rpWin.t)} · ${res}`,
+      el("p", {}, el("b", {}, `${s.set || 1}세트 ${s.before[0]}:${s.before[1]}`), ` · 원본 ${clock(rpWin.orig)} · ${res}`,
         el("span", { class: "muted" }, ` · ${i + 1} / ${ids.length}`)),
       el("div", { class: "seg" }, speed(1, "1배"), speed(0.5, "0.5배"), speed(0.25, "0.25배"),
         el("button", { type: "button", class: "chip", onclick: () => { rpV.currentTime = Math.max(rpWin.a, rpWin.t - 1); rpV.play().catch(() => {}); } }, "🎯 받기 1초 전"),
@@ -3318,10 +3331,10 @@ function renderMatch(id, body) {
         el("button", { type: "button", class: "btn ghost small", disabled: i >= ids.length - 1, onclick: () => openRcv(ids[i + 1]) }, "다음 ▶"))].filter(Boolean));
   };
   const openRcv = (rid) => {
-    const r = byRally[rid];
-    if (!srcUrl) return openViewer(`api/jobs/${id}/frame?t=${contactOf(r).t.toFixed(1)}`, "원본 영상이 서버에 남아 있지 않아 받는 순간 사진만 보여 드려요.");
-    rp.rid = rid; rpWin = rcvWin(rid);
-    if (rpV.dataset.src !== srcUrl) { rpV.dataset.src = srcUrl; rpV.src = srcUrl; }
+    const r = byRally[rid], w = rcvWin(rid);
+    if (!w) return openViewer(`api/jobs/${id}/frame?t=${contactOf(r).t.toFixed(1)}`, "이 장면은 영상이 남아 있지 않아 받는 순간 사진만 보여 드려요.");
+    rp.rid = rid; rpWin = w;
+    if (rpV.dataset.src !== w.src) { rpV.dataset.src = w.src; rpV.src = w.src; }
     else rpV.currentTime = rpWin.a;
     rpV.playbackRate = rpRate;
     rpV.play().catch(() => {});
@@ -3428,8 +3441,8 @@ function renderMatch(id, body) {
           onclick: () => openRcv(s.id) },
           el("img", { src: `api/jobs/${id}/frame?t=${c.t.toFixed(1)}`, alt: "", loading: "lazy", width: 320, height: 180,
             onerror: (e) => { e.target.closest(".rcv-thumb").hidden = true; } }),
-          srcUrl ? el("span", { class: "play-badge" }, "▶") : null),
-        srcUrl ? el("button", { type: "button", class: "btn ghost small", onclick: () => openRcv(s.id) }, "▶ 받는 장면 영상 (서브~받은 뒤 반복·느리게)") : null,
+          canClip() ? el("span", { class: "play-badge" }, "▶") : null),
+        canClip() ? el("button", { type: "button", class: "btn ghost small", onclick: () => openRcv(s.id) }, "▶ 받는 장면 영상 (서브~받은 뒤 반복·느리게)") : null,
         el("div", { class: "chips" }, ...roster.map((p) => chip(p.no, `${p.no}${p.name ? ` ${p.name}` : ""}`)), chip(-1, "안 건드림")),
         no != null ? el("button", { type: "button", class: "btn ghost small", onclick: () => { rcvOpen.delete(s.id); paint(); } }, "접기") : null);
     });
